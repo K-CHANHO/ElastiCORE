@@ -121,9 +121,9 @@ public class IndexColumnsTest {
         assertFalse(without.contains("@Index("), without);
     }
 
-    /** Issue 320: layered with ddd-state added sets the initial state only, and says what is not written. */
+    /** Issue 320: with ddd-state added, the initial state only, said; the plain layered bundle writes it all. */
     @Test
-    @DisplayName("a lifecycle on a root without a behaviour class says its commands are not written")
+    @DisplayName("ddd-state added says its commands are not written; the plain layered bundle writes them")
     public void aLifecycleWithoutItsCommandsIsSaid() throws Exception {
         String model = String.join(
                 "\n",
@@ -153,6 +153,7 @@ public class IndexColumnsTest {
                 "        revoke:  APPROVED -> REVOKED",
                 "        delete:  REJECTED, REVOKED",
                 "");
+        // ddd-state added: not a plain layered selection, so it is as it was - the initial state only, and said.
         File project = project("jpa", model);
         String log = generate(project, null, "elasticore.publisher.rules.add=ddd-state");
         assertTrue(
@@ -169,16 +170,10 @@ public class IndexColumnsTest {
                 log.contains("Device states.status.delete: written only for a root with a behaviour class (a root"
                         + " that is not @editable"),
                 log);
-        // Without the rule set, the warning says what adding it gives.
+        // The plain layered bundle writes the lifecycle in the CoreService (issue 320): nothing says it is left out.
         String plain = generate(project("jpa", model), null);
-        assertTrue(
-                plain.contains(
-                        "The jpa-springboot-v3 bundle does not carry ddd-state, and adding it to this bundle sets"
-                                + " the initial state only: the commands, the moves they check, @stamp and the delete: guard are"
-                                + " written for a root with a behaviour class - a root that is not @editable, with architecture ="
-                                + " 'ddd' or 'hexagonal'."),
-                plain);
-        assertFalse(plain.contains("or add the rule set"), plain);
+        assertFalse(plain.contains("does not carry ddd-state"), plain);
+        assertFalse(plain.contains("Device declares states:"), plain);
     }
 
     /** commands: on a root the server writes no command for. */
