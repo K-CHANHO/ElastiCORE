@@ -18,6 +18,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 
@@ -110,6 +112,13 @@ public class ValidateTest {
                         "      name: string(40) @search(like)\n      note: string(80)"));
         assertEquals(0, run(project, true, false, log), log[0]);
         assertTrue(report(project).contains("## Not checked - no ElastiCORE header"), report(project));
+        JsonNode json = json(project);
+        List<JsonNode> unchecked = findings(json, "notChecked");
+        assertTrue(!unchecked.isEmpty(), json.toString());
+        assertEquals(json.get("counts").get("notChecked").asInt(), unchecked.size(), json.toString());
+        for (JsonNode f : unchecked) {
+            assertFalse(f.get("fails").asBoolean() || f.get("strictFails").asBoolean(), json.toString());
+        }
         assertTrue(report(project).contains("VdItem.java"), report(project));
     }
 
@@ -186,6 +195,13 @@ public class ValidateTest {
                         .getBytes(StandardCharsets.UTF_8));
         assertEquals(0, run(project, true, false, log), log[0]);
         assertTrue(report(project).contains("Edited by you"), report(project));
+        JsonNode json = json(project);
+        assertEquals("PASSED", json.get("result").asText(), json.toString());
+        List<JsonNode> edited = findings(json, "edited");
+        assertEquals(1, edited.size(), json.toString());
+        assertTrue(edited.get(0).get("file").asText().endsWith("VdItemService.java"), json.toString());
+        assertFalse(edited.get(0).get("fails").asBoolean(), json.toString());
+        assertEquals(1, json.get("counts").get("edited").asInt(), json.toString());
         assertTrue(report(project).contains("VdItemService.java"), report(project));
     }
 
@@ -195,6 +211,15 @@ public class ValidateTest {
         String[] log = new String[1];
         assertEquals(1, run(project, true, false, log), log[0]);
         assertTrue(report(project).contains("## Model check failures"), report(project));
+        JsonNode json = json(project);
+        assertEquals("FAILED", json.get("result").asText(), json.toString());
+        List<JsonNode> failures = findings(json, "modelCheckFailure");
+        assertTrue(!failures.isEmpty(), json.toString());
+        assertEquals(json.get("counts").get("modelCheckFailures").asInt(), failures.size(), json.toString());
+        for (JsonNode f : failures) {
+            assertTrue(f.get("fails").asBoolean() && f.get("strictFails").asBoolean(), json.toString());
+            assertFalse(f.get("message").asText().contains("\n"), json.toString());
+        }
         assertFalse(find(project, "VdItem.java") != null, "nothing generated");
     }
 
@@ -217,6 +242,161 @@ public class ValidateTest {
         assertEquals(0, run(project, true, false, log), log[0]);
         assertTrue(report(project).contains("keeps no generated source in its tree"), report(project));
         assertTrue(find(project, "VdItem.java") == null, "nothing written");
+        JsonNode json = json(project);
+        assertTrue(json.get("counts").get("notCounted").asInt() > 0, json.toString());
+        assertEquals(0, json.get("counts").get("stale").asInt(), json.toString());
+    }
+
+    @Test
+    public void aCleanProjectWritesAPassedJsonReport() throws Exception {
+        File project = project("elcore-validate-json", MODEL);
+        String[] log = new String[1];
+        assertEquals(0, run(project, false, false, log), log[0]);
+        Map<String, String> before = tree(project);
+        assertEquals(0, run(project, true, false, log), log[0]);
+        assertEquals(before, tree(project), "the validation wrote nothing but its reports");
+
+        JsonNode json = json(project);
+        assertEquals(1, json.get("version").asInt(), json.toString());
+        assertEquals("PASSED", json.get("result").asText(), json.toString());
+        assertFalse(json.get("strict").asBoolean(), json.toString());
+        assertFalse(json.get("generationFailed").asBoolean(), json.toString());
+        assertEquals(0, json.get("reasons").size(), json.toString());
+        assertEquals(0, json.get("findings").size(), json.toString());
+        JsonNode counts = json.get("counts");
+        assertTrue(counts.get("upToDate").asInt() > 0, json.toString());
+        for (String k : new String[] {
+            "modelCheckFailures",
+            "stale",
+            "noLongerProduced",
+            "migrations",
+            "conflicts",
+            "dslWarnings",
+            "edited",
+            "notChecked",
+            "removedDsl",
+            "notes",
+            "notCounted"
+        }) {
+            assertEquals(0, counts.get(k).asInt(), k + " in " + json);
+        }
+        // validate.md is as it was: the JSON is written beside it, not instead of it.
+        assertEquals(
+                "# elcoreValidate\n\n**Passed.** Nothing was written but this report.\n\nUp to date: "
+                        + counts.get("upToDate").asInt()
+                        + " file(s). DSL warnings: 0 (they fail only with -Pstrict).\n",
+                report(project));
+    }
+
+    @Test
+    public void aDslWarningIsAFindingThatFailsOnlyWhenStrict() throws Exception {
+        File project = project(
+                "elcore-validate-json-warn",
+                MODEL.replace("@search(like)", "@search(ilike)")
+                        .replace(
+                                "      name: string(40)",
+                                "      code: string(10) @length(min=2\n      name: string(40)"));
+        String[] log = new String[1];
+        assertEquals(0, run(project, false, false, log), log[0]);
+        assertEquals(0, run(project, true, false, log), log[0]);
+        JsonNode json = json(project);
+        assertEquals("PASSED", json.get("result").asText(), json.toString());
+        assertEquals(2, json.get("counts").get("dslWarnings").asInt(), json.toString());
+        List<JsonNode> warnings = findings(json, "dslWarning");
+        assertEquals(2, warnings.size(), json.toString());
+        boolean bracket = false;
+        for (JsonNode w : warnings) {
+            String message = w.get("message").asText();
+            assertTrue(log[0].contains(message), "the console's text: " + message);
+            assertFalse(w.get("fails").asBoolean(), json.toString());
+            assertTrue(w.get("strictFails").asBoolean(), json.toString());
+            assertTrue(w.get("file") == null, json.toString());
+            bracket |= message.contains("@length( is not closed");
+        }
+        assertTrue(bracket, "the unclosed bracket is a finding: " + json);
+        String md = report(project);
+
+        assertEquals(1, run(project, true, true, log), log[0]);
+        json = json(project);
+        assertEquals("FAILED", json.get("result").asText(), json.toString());
+        assertTrue(json.get("strict").asBoolean(), json.toString());
+        assertEquals("2 DSL warning(s) (-Pstrict)", json.get("reasons").get(0).asText(), json.toString());
+        for (JsonNode w : findings(json, "dslWarning"))
+            assertTrue(w.get("fails").asBoolean(), json.toString());
+        assertEquals(
+                md.replace("**Passed.**", "**Failed:** 2 DSL warning(s) (-Pstrict).")
+                        .replace("(they fail only with -Pstrict)", "(fail with -Pstrict)"),
+                report(project),
+                "validate.md as before");
+    }
+
+    @Test
+    public void aStaleFileIsAFindingThatFails() throws Exception {
+        File project = project("elcore-validate-json-stale", MODEL);
+        String[] log = new String[1];
+        assertEquals(0, run(project, false, false, log), log[0]);
+        model(
+                project,
+                MODEL.replace(
+                        "      name: string(40) @search(like)",
+                        "      name: string(40) @search(like)\n      note: string(80)"));
+        assertEquals(1, run(project, true, false, log), log[0]);
+        JsonNode json = json(project);
+        assertEquals("FAILED", json.get("result").asText(), json.toString());
+        List<JsonNode> stale = findings(json, "stale");
+        assertEquals(json.get("counts").get("stale").asInt(), stale.size(), json.toString());
+        List<String> files = new ArrayList<String>();
+        for (JsonNode s : stale) {
+            files.add(s.get("file").asText());
+            assertTrue(s.get("fails").asBoolean() && s.get("strictFails").asBoolean(), json.toString());
+            assertTrue(s.get("message") == null, json.toString());
+            // The same list as validate.md's.
+            assertTrue(report(project).contains("- `" + s.get("file").asText() + "`\n"), s.toString());
+        }
+        assertTrue(files.contains("src/main/java/io/acme/shop/entity/VdItem.java"), files.toString());
+        assertTrue(json.get("reasons").get(0).asText().endsWith("generated file(s) not up to date"), json.toString());
+
+        // Taken out of the DSL: the files no longer produced, each a finding too.
+        assertEquals(0, run(project, false, false, log), log[0]);
+        model(project, MODEL.replace("  VdItem:", "  VdOther:").replace("itemId", "otherId"));
+        assertEquals(1, run(project, true, false, log), log[0]);
+        json = json(project);
+        List<JsonNode> removed = findings(json, "noLongerProduced");
+        assertTrue(!removed.isEmpty(), json.toString());
+        assertEquals(json.get("counts").get("noLongerProduced").asInt(), removed.size(), json.toString());
+    }
+
+    @Test
+    public void aRunThatStopsLeavesNoEarlierJsonReport() throws Exception {
+        File project = project("elcore-validate-json-old", MODEL);
+        String[] log = new String[1];
+        assertEquals(0, run(project, true, false, log), log[0]);
+        File json = new File(project, "build/elasticore/validate.json");
+        assertTrue(json.isFile(), log[0]);
+        // Both generations asked for: the run stops before it reports.
+        extra.put("elasticore.rules.v2", "true");
+        try {
+            assertEquals(1, run(project, true, false, log), log[0]);
+        } finally {
+            extra.clear();
+        }
+        assertFalse(json.exists(), "an earlier report does not stand for this run");
+    }
+
+    private static JsonNode json(File project) throws IOException {
+        File f = new File(project, "build/elasticore/validate.json");
+        assertTrue(f.isFile(), "no JSON report");
+        String text = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+        assertFalse(text.contains("\r"), "LF line ends on every system");
+        return new ObjectMapper().readTree(text);
+    }
+
+    private static List<JsonNode> findings(JsonNode json, String kind) {
+        List<JsonNode> out = new ArrayList<JsonNode>();
+        for (JsonNode f : json.get("findings")) {
+            if (kind.equals(f.get("kind").asText())) out.add(f);
+        }
+        return out;
     }
 
     /** Properties of the next runs, beside the ones every run sets. */
@@ -250,6 +430,16 @@ public class ValidateTest {
             assertTrue(report.contains("1 migration(s) not written yet"), report);
             assertTrue(report.contains("## Migrations the build would write"), report);
             assertTrue(report.contains("schema-state.json"), report);
+            JsonNode json = json(project);
+            List<JsonNode> migrations = findings(json, "migration");
+            assertEquals(json.get("counts").get("migrations").asInt(), migrations.size(), json.toString());
+            boolean state = false;
+            for (JsonNode m : migrations) {
+                assertTrue(m.get("fails").asBoolean(), json.toString());
+                String file = m.get("file").asText();
+                state |= file.startsWith("src/main/resources/db/migration/postgresql/V") && file.endsWith(".sql");
+            }
+            assertTrue(state, json.toString());
             assertTrue(
                     log[0].contains("    migration    src/main/resources/db/migration/schema-state.json  WROTE"),
                     log[0]);
@@ -418,8 +608,8 @@ public class ValidateTest {
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                 String path = root.relativize(file).toString().replace('\\', '/');
-                // The report is the one file a validation writes.
-                if (!path.equals("build/elasticore/validate.md")) {
+                // The reports are the files a validation writes.
+                if (!path.equals("build/elasticore/validate.md") && !path.equals("build/elasticore/validate.json")) {
                     out.put(path, new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
                 }
                 return FileVisitResult.CONTINUE;
