@@ -1852,7 +1852,8 @@ public final class RulesGenRunner {
             generateDtos(domainDirName, model);
             if (!typescript) warnUnenforced(model);
             // env.yml config: maxPageSize bounds the 3.0 code's search DTOs, a domain of no entity's too: a value that
-            // is no number is said once - here, as a domain of no entity never reaches generateSupportTypes.
+            // is no number is said once - here, as a domain of no entity never gets past generateSupportTypes' early
+            // return (a Java run does not call it).
             if ((v3 || kotlin) && !typescript) {
                 String problem = SpecFactory.domainMaxPageSizeProblem(domainDirName, model);
                 if (problem != null) io.elasticore.base.model.pub.rules.SourceCode.dslWarnOnce(problem);

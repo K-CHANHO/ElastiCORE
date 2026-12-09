@@ -24,11 +24,11 @@
   of 20 and 30; `lots`, the warning once and 1000 kept; 300 in `blueprint/env.yml`, then 60 in the domain's `env.yml`,
   which wins. `theTwoXOutputHasNoDomainDefault`: in the 2.x-compatible output 80 writes no `maxPageSize()`, and `lots`
   is not said. Without the maximum on the entity's spec the export still asked for `setPageSize(size)`; with the old
-  `entity != null` guard the search DTO of no entity kept no maximum. Each of the 13 outputs the test generates (Java
-  and Kotlin; JPA, MyBatis, MongoDB; layered, ddd, hexagonal) also runs with 80: the search DTO of an entity and the
-  one of no entity say 80, the entity's own 50 stays. `aDomainOfNoEntityIsWarnedToo`: `lots` in a domain whose only
-  model is a search DTO is said once, in Java and Kotlin. Tests: elasticore-base, -springboot3 and -springboot4
-  (3302 passed, the guide tests among them), template-ddd (356), the pet store (206), template-kt (249).
+  `entity != null` guard the search DTO of no entity kept no maximum. Each of the 18 outputs the test generates (Java
+  and Kotlin; JPA, MyBatis and MongoDB, each in layered, ddd and hexagonal) also runs with 80: the search DTO of an
+  entity and the one of no entity say 80, the entity's own 50 stays. `aDomainOfNoEntityIsWarnedToo`: `lots` in a
+  domain whose only model is a search DTO is said once, in Java and Kotlin. Tests: elasticore-base, -springboot3 and
+  -springboot4 (3307 passed, the guide tests among them), template-ddd (356), the pet store (206), template-kt (249).
   `elcoreRulesCheck -Pstrict` 158 MATCH / 0 DIFF / 2 ACCEPTED, `elcoreTreeCheck` 0 differ / 0 missing / 0 extra.
 - Files: `SpecFactory`, `RulesGenRunner` (the domain's run, after its DTOs), `ControllerBaseRules`
   (`exposeProblems`), `EntitySpec`, `SearchDtoFileRules`, `v3/java_PageableObject.tmpl`, `kt/java_PageableObject.tmpl`

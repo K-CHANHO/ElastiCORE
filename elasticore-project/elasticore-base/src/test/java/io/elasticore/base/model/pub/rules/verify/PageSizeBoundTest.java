@@ -116,6 +116,16 @@ public class PageSizeBoundTest {
     }
 
     @Test
+    public void javaDddMongo() throws Exception {
+        javaAlike("mongo", "ddd");
+    }
+
+    @Test
+    public void javaHexagonalMongo() throws Exception {
+        javaAlike("mongo", "hexagonal");
+    }
+
+    @Test
     public void kotlinLayeredMyBatis() throws Exception {
         kotlinAlike("mybatis", "layered");
     }
@@ -123,6 +133,11 @@ public class PageSizeBoundTest {
     @Test
     public void kotlinHexagonalMyBatis() throws Exception {
         kotlinAlike("mybatis", "hexagonal");
+    }
+
+    @Test
+    public void kotlinDddMyBatis() throws Exception {
+        kotlinAlike("mybatis", "ddd");
     }
 
     @Test
@@ -143,6 +158,16 @@ public class PageSizeBoundTest {
     @Test
     public void kotlinLayeredMongo() throws Exception {
         kotlinAlike("mongo", "layered");
+    }
+
+    @Test
+    public void kotlinDddMongo() throws Exception {
+        kotlinAlike("mongo", "ddd");
+    }
+
+    @Test
+    public void kotlinHexagonalMongo() throws Exception {
+        kotlinAlike("mongo", "hexagonal");
     }
 
     private void javaAlike(String mode, String architecture) throws Exception {
