@@ -3361,6 +3361,11 @@ public final class RulesGenRunner {
     private void generateSupportTypes(String domainDirName, ECoreModel model,
                                       List<EntitySpec> specs) {
         if (specs.isEmpty()) return;
+        // env.yml config: maxPageSize bounds the 3.0 code's searches: a value that is no number is said once.
+        if ((v3 || kotlin) && !typescript) {
+            String problem = SpecFactory.domainMaxPageSizeProblem(domainDirName, model);
+            if (problem != null) io.elasticore.base.model.pub.rules.SourceCode.dslWarnOnce(problem);
+        }
         io.elasticore.base.model.pub.rules.DomainSpec domain =
                 SpecFactory.fromDomain(domainDirName, model, specs);
         emitDomain(domain, "views",

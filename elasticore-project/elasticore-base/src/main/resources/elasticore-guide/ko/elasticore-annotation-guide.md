@@ -28,12 +28,14 @@ Product:
 AuditLog:
   meta: entity @expose(pageSize=50, maxPageSize=200)   # 기본 50 건씩, 최대 200 건
 ```
+- 3.1 부터 도메인이 스스로 말하지 않는 모든 엔티티의 상한을 정합니다: 그 `env.yml` 이나 `blueprint/env.yml` 의
+  `config: maxPageSize: 200` (`elasticore-env-guide.md` 6-7). 엔티티 자신의 `maxPageSize` 가 이깁니다.
 - 상한은 검색 자신의 기본 페이지 크기보다 작아지지 않습니다: `@expose(2000)` 은 2000 까지 받으므로, `pageSize` 를
   적지 않은 검색도 그대로 답합니다.
 - 검색 DTO 가 `maxPageSize()`(`PageableObject` 의 것을 덮어씀, 1000 이 아닐 때만 생성)로 상한을 말하고
   `getPageable()` 이 검사하므로, JPA·MyBatis·MongoDB 와 검색 DTO 로 페이지를 넘기는 포트까지 모든 검색에 상한이 걸립니다.
 - `POST /export`(`methods="...,export"`)는 `maxPageSize` 보다 크지 않은 페이지로 행을 읽습니다. 내보내기 행 수 한도는 그대로입니다.
-- 1 이상의 정수가 아닌 값은 DSL 경고이고, 검색은 1000 을 유지합니다.
+- 1 이상의 정수가 아닌 값은 DSL 경고이고, 검색은 도메인의 상한을, 그것도 없으면 1000 을 유지합니다.
 - 거절의 `code` 는 `page.size-max`(1 보다 작으면 `page.size-min`, 음수 페이지는 `page.number-min`)이고, 영어 문장은
   도메인의 `<domain>-messages.properties` 에 있어 옆에 둔 번역이 그 문장을 말합니다
   (`elasticore-rule-guide.md` "코드 체계").
@@ -1320,7 +1322,7 @@ dto:
     meta: dto @searchable(entity=User, pageSize=25)
 ```
 pageSize 지정시 `PageableObject` 인터페이스 구현. 자동 생성 필드: `pageNumber`(기본0), `pageSize`(설정값), `sortCode`.
-요청의 `pageSize` 는 엔티티의 `@expose(maxPageSize=N)`, 없으면 1000 까지입니다 (3.0 코드. [@expose(maxPageSize=N)](#exposemaxpagesizen---검색이-답하는-가장-큰-페이지) 참고).
+요청의 `pageSize` 는 엔티티의 `@expose(maxPageSize=N)`, 없으면 도메인의 `config: maxPageSize`, 그것도 없으면 1000 까지입니다 (3.0 코드. [@expose(maxPageSize=N)](#exposemaxpagesizen---검색이-답하는-가장-큰-페이지) 참고).
 엔티티의 도메인에 선언하세요: 검색 DTO 는 그 도메인에서만 검색됩니다. `entity` 가 다른 도메인에 있는 것은 `toSpec` 을 받지 못하고,
 빌드가 그렇게 알립니다(v3): `[search] OrderSearchDTO @searchable(entity=PurchaseOrder): PurchaseOrder is declared in domain 'shop', ... Declare OrderSearchDTO in domain 'shop'.`
 검색하는 필드(`@service` 엔티티의 검색 DTO 도 같습니다): 선언한 필드, 엔티티 자신의 필드는 그 필드에 `@search` 가 있을 때만, 엔티티가 `@extend` 로 상속한 필드는 어느 도메인이든 `@expose` 엔티티의 검색 DTO 에 같은 필드가 있을 때입니다 - 그래서 같은 부모를 상속한 다른 엔티티에 `@expose` 를 붙이면 그 필드들이 더해집니다. `@expose` 엔티티의 검색 DTO 는 모든 필드를 검색합니다. 부모의 필드를 빼려면 부모의 그 필드에 `@searchBypass` 를 적습니다. 그러면 `@expose` 의 것을 포함한 모든 검색 DTO 에서 빠집니다.
@@ -1664,7 +1666,7 @@ port:
 - `@fetchjoin`: 항상 함께 조회하는 연관 엔티티에 사용. count 쿼리에서 자동 제외됨.
 - `table.autoJoin=true` (env.yml): 모든 엔티티 참조 필드에 fetchjoin 자동 적용. 개별 지정 불필요.
 - `@cascade(ALL)`: 생명주기가 동일한 엔티티에만 사용. 대량 컬렉션에서는 성능 영향 고려.
-- `@pageable` / `@expose` pageSize: 과도한 값 설정시 메모리 사용량 증가. 요청은 한 페이지에 1000 건, 또는 `@expose(maxPageSize=N)` 까지만 받습니다 (3.0 코드).
+- `@pageable` / `@expose` pageSize: 과도한 값 설정시 메모리 사용량 증가. 요청은 한 페이지에 1000 건, 또는 `@expose(maxPageSize=N)` 이나 도메인의 `config: maxPageSize` 까지만 받습니다 (3.0 코드).
 
 ### 검색 조건 선택
 - **정확한 코드/ID 검색**: `eq` 또는 `=` (기본값)

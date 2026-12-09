@@ -70,6 +70,12 @@ public class PageSizeBoundTest {
             "    fields:",
             "      wrongId: long @id @sequence",
             "      name: string(30)!",
+            "",
+            "  PbDump:",
+            "    meta: entity @expose(methods=\"read,search,export\")",
+            "    fields:",
+            "      dumpId: long @id @sequence",
+            "      name: string(30)!",
             "");
 
     private final List<File> projects = new ArrayList<File>();
@@ -255,6 +261,147 @@ public class PageSizeBoundTest {
         assertTrue(plain.matches("(?s).*public int maxPageSize\\(\\) \\{\\s+return 1000;.*"), plain);
         assertTrue(found(project, "PbSmallSrchDTO.java")
                 .matches("(?s).*public int maxPageSize\\(\\) \\{\\s+return 50;.*"));
+    }
+
+    /**
+     * env.yml config: maxPageSize is the maximum of the domain's searches whose entity says none: its search DTO says
+     * it, and its export asks for pages no larger. An entity's own @expose(maxPageSize=N) wins, smaller or larger, and a
+     * search's default page above it is its maximum still.
+     */
+    @Test
+    public void aDomainDefaultBoundsTheSearchesThatSayNone() throws Exception {
+        File project = project("jpa");
+        domainConfig(project, "    maxPageSize: 80\n");
+        searchOfNoEntity(project);
+        ByteArrayOutputStream log = new ByteArrayOutputStream();
+        assertEquals(0, run(project, "java", "layered", "elasticore.rules.v3", log));
+
+        assertEquals(Integer.valueOf(80), maximumOf(found(project, "PbPlainSrchDTO.java")));
+        assertEquals(Integer.valueOf(50), maximumOf(found(project, "PbSmallSrchDTO.java")));
+        assertEquals(Integer.valueOf(100), maximumOf(found(project, "PbExportSrchDTO.java")));
+        assertEquals(Integer.valueOf(2000), maximumOf(found(project, "PbWideSrchDTO.java")));
+        assertEquals(Integer.valueOf(100), maximumOf(found(project, "PbBelowSrchDTO.java")));
+        // A search DTO that names no entity is a search of the domain too.
+        assertEquals(Integer.valueOf(80), maximumOf(found(project, "PbFreeSrchDTO.java")));
+        // An @expose(maxPageSize) that is no number says none: the domain's maximum, and the warning says so.
+        assertEquals(Integer.valueOf(80), maximumOf(found(project, "PbWrongSrchDTO.java")));
+        String out = new String(log.toByteArray(), StandardCharsets.UTF_8);
+        assertTrue(
+                out.contains("[PbWrong] @expose(maxPageSize=lots): maxPageSize is a whole number 1 or more; the search"
+                        + " answers pages of up to 80."),
+                out);
+        assertFalse(out.contains("config.maxPageSize"), out);
+
+        String dump = found(project, "PbDumpController.java");
+        assertTrue(dump.contains("searchDTO.setPageSize(Math.min(size, 80));"), dump);
+        String export = found(project, "PbExportController.java");
+        assertTrue(export.contains("searchDTO.setPageSize(Math.min(size, 100));"), export);
+
+        File kt = project("jpa");
+        domainConfig(kt, "    maxPageSize: 80\n");
+        assertEquals(0, run(kt, "kotlin", "layered", "elasticore.rules.v3", new ByteArrayOutputStream()));
+        assertTrue(found(kt, "PbPlainSrchDTO.kt").contains("override fun maxPageSize(): Int = 80"));
+        assertTrue(found(kt, "PbSmallSrchDTO.kt").contains("override fun maxPageSize(): Int = 50"));
+        String ktDump = found(kt, "PbDumpController.kt");
+        assertTrue(ktDump.contains("searchDTO.pageSize = minOf(size, 80)"), ktDump);
+    }
+
+    /** A domain maximum below a search's default page size: the default page is the maximum, as under @expose. */
+    @Test
+    public void aDomainDefaultBelowTheDefaultPageSize() throws Exception {
+        File project = project("jpa");
+        domainConfig(project, "    maxPageSize: 10\n");
+        searchOfNoEntity(project);
+        assertEquals(0, run(project, "java", "layered", "elasticore.rules.v3", new ByteArrayOutputStream()));
+        assertEquals(Integer.valueOf(20), maximumOf(found(project, "PbPlainSrchDTO.java")));
+        assertEquals(Integer.valueOf(30), maximumOf(found(project, "PbFreeSrchDTO.java")));
+        assertEquals(Integer.valueOf(2000), maximumOf(found(project, "PbWideSrchDTO.java")));
+        assertEquals(Integer.valueOf(50), maximumOf(found(project, "PbSmallSrchDTO.java")));
+    }
+
+    /** A domain maximum that is no whole number 1 or more is a DSL warning, said once, and the searches keep 1000. */
+    @Test
+    public void aDomainDefaultThatIsNotANumberIsSaid() throws Exception {
+        File project = project("jpa");
+        domainConfig(project, "    maxPageSize: lots\n");
+        searchOfNoEntity(project);
+        ByteArrayOutputStream log = new ByteArrayOutputStream();
+        assertEquals(0, run(project, "java", "layered", "elasticore.rules.v3", log));
+
+        String warning = "[pbdesk] env.yml config.maxPageSize=lots: maxPageSize is a whole number 1 or more; the"
+                + " searches answer pages of up to 1000.";
+        String out = new String(log.toByteArray(), StandardCharsets.UTF_8);
+        assertEquals(out.indexOf(warning), out.lastIndexOf(warning), out);
+        assertTrue(out.contains(warning), out);
+        assertNull(maximumOf(found(project, "PbPlainSrchDTO.java")));
+        assertNull(maximumOf(found(project, "PbFreeSrchDTO.java")));
+        assertEquals(Integer.valueOf(50), maximumOf(found(project, "PbSmallSrchDTO.java")));
+        assertTrue(found(project, "PbDumpController.java").contains("searchDTO.setPageSize(size);"));
+    }
+
+    /** blueprint/env.yml holds it for every domain of the folder; a domain's own env.yml wins. */
+    @Test
+    public void theDomainDefaultInTheRootEnvYml() throws Exception {
+        File project = project("jpa");
+        Files.write(
+                new File(project, "src/main/resources/blueprint/env.yml").toPath(),
+                "elasticore:\n  config:\n    maxPageSize: 300\n".getBytes(StandardCharsets.UTF_8));
+        assertEquals(0, run(project, "java", "layered", "elasticore.rules.v3", new ByteArrayOutputStream()));
+        assertEquals(Integer.valueOf(300), maximumOf(found(project, "PbPlainSrchDTO.java")));
+
+        domainConfig(project, "    maxPageSize: 60\n");
+        assertEquals(0, run(project, "java", "layered", "elasticore.rules.v3", new ByteArrayOutputStream()));
+        assertEquals(Integer.valueOf(60), maximumOf(found(project, "PbPlainSrchDTO.java")));
+    }
+
+    /** The 2.x-compatible output has no bound: config: maxPageSize writes nothing there, and is not checked there. */
+    @Test
+    public void theTwoXOutputHasNoDomainDefault() throws Exception {
+        File project = project("jpa");
+        domainConfig(project, "    maxPageSize: 80\n");
+        assertEquals(0, run(project, "java", "layered", "elasticore.rules.v2", new ByteArrayOutputStream()));
+        assertFalse(found(project, "PageableObject.java").contains("maxPageSize"));
+        assertFalse(found(project, "PbPlainSrchDTO.java").contains("maxPageSize"));
+
+        File wrong = project("jpa");
+        domainConfig(wrong, "    maxPageSize: lots\n");
+        ByteArrayOutputStream log = new ByteArrayOutputStream();
+        assertEquals(0, run(wrong, "java", "layered", "elasticore.rules.v2", log));
+        String out = new String(log.toByteArray(), StandardCharsets.UTF_8);
+        assertFalse(out.contains("config.maxPageSize"), out);
+    }
+
+    /** A search DTO that names no entity (@searchable without entity=), with a default page of 30. */
+    private static void searchOfNoEntity(File project) throws IOException {
+        Files.write(
+                new File(project, "src/main/resources/blueprint/pbdesk/model/dto.yml").toPath(),
+                String.join(
+                                "\n",
+                                "dto:",
+                                "  PbFreeSrchDTO:",
+                                "    meta: dto @searchable(pageSize=30)",
+                                "    fields:",
+                                "      name: string(30)",
+                                "")
+                        .getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** The number a search DTO's maxPageSize() returns, or null when it does not override it. */
+    private static Integer maximumOf(String searchDto) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                        "public int maxPageSize\\(\\) \\{\\s+return (\\d+);")
+                .matcher(searchDto);
+        return m.find() ? Integer.valueOf(m.group(1)) : null;
+    }
+
+    /** Adds a line under config: in the domain's env.yml. */
+    private static void domainConfig(File project, String line) throws IOException {
+        File env = new File(project, "src/main/resources/blueprint/pbdesk/env.yml");
+        String text = new String(Files.readAllBytes(env.toPath()), StandardCharsets.UTF_8);
+        Files.write(
+                env.toPath(),
+                text.replace("    j2ee: jakarta\n", "    j2ee: jakarta\n" + line)
+                        .getBytes(StandardCharsets.UTF_8));
     }
 
     @Test

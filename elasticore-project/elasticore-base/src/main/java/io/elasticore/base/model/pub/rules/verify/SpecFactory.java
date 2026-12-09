@@ -368,6 +368,8 @@ public final class SpecFactory {
         String name = entity.getIdentity().getName();
         EntitySpec spec = new EntitySpec(name);
         spec.configSource(configOf(model));
+        // The search's maximum, for the export to page within it.
+        spec.declaredMaxPageSize(declaredMaxPageSizeOf(entity, model));
 
         // Sibling entities of the domain: relation detection base
         ModelComponentItems<Entity> all = model.getEntityModels().getItems();
@@ -893,8 +895,8 @@ public final class SpecFactory {
             spec.dtoClassName(declaredName);
         }
         spec.searchPageSize(searchPageSizeOf(dto));
-        if (searchable && entity != null) spec.declaredMaxPageSize(maxPageSizeOf(entity));
         if (searchable) {
+            spec.declaredMaxPageSize(declaredMaxPageSizeOf(entity, model));
             spec.defaultSort(defaultSortOf(dto, entity));
             if (sortsShownOnly && entity != null) {
                 spec.sortableProperties(SortablePaths.of(entity, model, spec.defaultSort()));
@@ -1625,6 +1627,34 @@ public final class SpecFactory {
         }
         String pageable = dto.getMetaInfo().getMetaAnnotationValue("searchable.pageable");
         return "true".equals(pageable) ? Integer.valueOf(100) : null;
+    }
+
+    /**
+     * The largest page a search of the entity answers, as written: the entity's @expose(maxPageSize=N), else the
+     * domain's env.yml config: maxPageSize; null when neither is a whole number 1 or more.
+     */
+    private static Integer declaredMaxPageSizeOf(Entity entity, ECoreModel model) {
+        Integer own = entity == null ? null : maxPageSizeOf(entity);
+        return own != null ? own : domainMaxPageSizeOf(model);
+    }
+
+    /**
+     * The domain's env.yml config: maxPageSize (blueprint/env.yml's when the domain's says none), or null when it is
+     * not set or not a whole number 1 or more.
+     */
+    static Integer domainMaxPageSizeOf(ECoreModel model) {
+        return EntitySpec.maxPageSizeOf(
+                java.util.Collections.singletonMap("maxPageSize", model.getConfig("maxPageSize")));
+    }
+
+    /** The DSL warning for an env.yml config: maxPageSize that is no whole number 1 or more; null when there is none. */
+    static String domainMaxPageSizeProblem(String domainName, ECoreModel model) {
+        String value = model.getConfig("maxPageSize");
+        if (value == null || domainMaxPageSizeOf(model) != null) return null;
+        return String.format(
+                "[%s] env.yml config.maxPageSize=%s: maxPageSize is a whole number 1 or more; the searches answer pages"
+                        + " of up to %d.",
+                domainName, value, EntitySpec.DEFAULT_MAX_PAGE_SIZE);
     }
 
     /** The entity's @expose(maxPageSize=N), or null when it says none (or none that is a whole number 1 or more). */

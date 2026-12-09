@@ -28,12 +28,14 @@ public search needs no account. `maxPageSize` sets another maximum for one entit
 AuditLog:
   meta: entity @expose(pageSize=50, maxPageSize=200)   # pages of 50 by default, 200 at most
 ```
+- From 3.1 a domain sets one for every entity that says none: `config: maxPageSize: 200` in its `env.yml` or in
+  `blueprint/env.yml` (`elasticore-env-guide.md` 6-7). An entity's own `maxPageSize` wins.
 - The maximum is never below the search's own default page size: `@expose(2000)` answers up to 2000, so a search that
   names no `pageSize` still answers.
 - The search DTO says it in `maxPageSize()` (an override of `PageableObject`'s, written only when it is not 1000);
   `getPageable()` checks it, so every search - JPA, MyBatis, MongoDB, the ports that page with a search DTO - is bounded.
 - `POST /export` (`methods="...,export"`) reads the rows in pages no larger than `maxPageSize`; its own row limit is unchanged.
-- A value that is not a whole number 1 or more is a DSL warning, and the search keeps 1000.
+- A value that is not a whole number 1 or more is a DSL warning, and the search keeps the domain's maximum, else 1000.
 - The refusal's `code` is `page.size-max` (`page.size-min` below 1, `page.number-min` for a negative page); its English
   sentence is in the domain's `<domain>-messages.properties`, so a translation beside it says it
   (`elasticore-rule-guide.md` "The code scheme").
@@ -1320,7 +1322,7 @@ dto:
     meta: dto @searchable(entity=User, pageSize=25)
 ```
 With pageSize set, it implements the `PageableObject` interface. Generated fields: `pageNumber` (default 0), `pageSize` (the set value), `sortCode`.
-A request's `pageSize` is at most the entity's `@expose(maxPageSize=N)`, 1000 without it (3.0 code; see [@expose(maxPageSize=N)](#exposemaxpagesizen---the-largest-page-a-search-answers)).
+A request's `pageSize` is at most the entity's `@expose(maxPageSize=N)`, else the domain's `config: maxPageSize`, else 1000 (3.0 code; see [@expose(maxPageSize=N)](#exposemaxpagesizen---the-largest-page-a-search-answers)).
 Declare it in the domain of its entity: a search DTO is searched only there. One whose `entity` is in another domain gets no `toSpec`, and
 the build says so (v3): `[search] OrderSearchDTO @searchable(entity=PurchaseOrder): PurchaseOrder is declared in domain 'shop', ... Declare OrderSearchDTO in domain 'shop'.`
 Which fields it searches (as the search DTO of a `@service` entity does): the fields it declares, its entity's own fields only when they have a `@search` of their own, and the fields the entity inherits through `@extend` when the search DTO of some `@expose` entity, in any domain, has the same field - so `@expose` on another entity with the same parent adds them; the search DTO of an `@expose` entity searches every field. To keep a parent's field out, mark it `@searchBypass` on the parent: it then leaves every search DTO, the `@expose` one's too.
@@ -1664,7 +1666,7 @@ port:
 - `@fetchjoin`: Use it on related entities that you always load together. It is excluded from count queries automatically.
 - `table.autoJoin=true` (env.yml): Applies fetchjoin to every entity reference field automatically. No per-field setting is needed.
 - `@cascade(ALL)`: Use it only for entities with the same lifecycle. For large collections, consider the performance impact.
-- `@pageable` / `@expose` pageSize: An excessive value increases memory use. A request asks for at most 1000 rows a page, or `@expose(maxPageSize=N)` (3.0 code).
+- `@pageable` / `@expose` pageSize: An excessive value increases memory use. A request asks for at most 1000 rows a page, or `@expose(maxPageSize=N)`, or the domain's `config: maxPageSize` (3.0 code).
 
 ### Choosing a search condition
 - **Exact code/ID search**: `eq` or `=` (default)

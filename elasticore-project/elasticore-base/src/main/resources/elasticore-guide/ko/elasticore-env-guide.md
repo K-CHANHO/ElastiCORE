@@ -1303,6 +1303,22 @@ config:
   필드, 필수와 길이, 검색의 속성과 그 속성 하나로 하는 검색, 그리고 사람마다의 `actions` 와 그것이 허용하는 호출 하나와
   거부하는 호출 하나를 HTTP 로).
 
+## 6-7. 도메인의 검색이 답하는 가장 큰 페이지 (`maxPageSize`, 3.1)
+> **동작:** v3 (JPA, MyBatis, MongoDB), Kotlin, layered/ddd/hexagonal · **안 됨:** 2.x-compatible output (output = 'v2'), 2.x generator (상한 없음)
+
+```yaml
+config:
+  maxPageSize: 200         # 도메인의 모든 검색이 한 페이지에 200 행까지 답함 (기본 1000)
+```
+
+- 도메인에서 스스로 말하지 않는 모든 엔티티의 `@expose(maxPageSize=N)` 입니다(`elasticore-annotation-guide.md`): 검색
+  DTO 의 `maxPageSize()` 가 이 값을 돌려주고, `POST /export` 는 이보다 크지 않은 페이지로 읽습니다. 엔티티 자신의 값이 이깁니다(더 작든 크든).
+- 엔티티를 지정하지 않은 검색 DTO(`entity=` 없는 `@searchable(pageSize=30)`)도 이 값을 받고, 자신의 `pageSize` 보다 작아지지 않습니다.
+- 검색 자신의 기본 페이지 크기보다 작아지지 않습니다: `@expose(pageSize=300)` 인 엔티티는 300 까지 답합니다.
+- 도메인의 `env.yml` 에, 또는 폴더의 모든 도메인을 위해 `blueprint/env.yml` 에 씁니다(1-1 절). 도메인 자신의 값이 이깁니다.
+- 1 이상의 정수가 아닌 값은 `DSL_WARN`(`env.yml config.maxPageSize=lots: ...`)이고, 검색은 1000 을 유지합니다.
+- 예제: `PageSizeBoundTest`(50 과 100 인 엔티티와 엔티티 없는 검색 DTO 옆의 80, 기본 페이지 크기보다 작은 값, `blueprint/env.yml` 의 값, 숫자가 아닌 값).
+
 ## 7. apiPath 설정
 
 ```yaml
