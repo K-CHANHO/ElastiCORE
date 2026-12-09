@@ -133,6 +133,7 @@ public class LabelTranslationGenerationTest {
 
             Properties base = bundle(project, "desk-labels.properties");
             assertEquals("상품 이름", base.getProperty("ItemDTO.name"));
+            assertEquals("상품 이름", base.getProperty("ItemSrchDTO.name"));
             assertEquals("제목", base.getProperty("PostDTO.title"));
             assertEquals("내용", base.getProperty("PostDTO.body"));
             assertEquals("상태", base.getProperty("ItemDTO.status"));

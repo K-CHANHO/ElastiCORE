@@ -1198,7 +1198,7 @@ message codes (`Size.keyword`, `NotNull.customerDTO.login`, `NotNull` ...).
 an attribute left at its default (`Size`'s `min` 0) and `inclusive` left out, `{}` when there is none (`NotNull`, a `typeMismatch`, a constraint of your own).
 A message that says `{0}` (`Size.keyword={0}: up to {1} characters`) names the field by its label in the response language
 (`ProductSrchDTO.keyword` in the label bundle: `@label(en=...)`, the "--" text); without a label, the property name, as before.
-A field the DTO takes from its entity or `@template` has the label it has there; a field the DTO declares again needs its own label, or `{0}` says the property name.
+A field the DTO declares again needs its own label, or `{0}` says the property name.
 A nested path (`lines[0].quantity`) takes the element type's label (`OrderLineDTO.quantity`); a name the application gave the field
 in its messages (`keyword=...`, Spring's way) is kept. `field` and the `detail`/`errors` prefix stay the property path. Only a constraint's error of a
 field gets the label: a `typeMismatch` or a `@RequestParam` keeps the name.

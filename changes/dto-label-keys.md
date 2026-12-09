@@ -40,8 +40,9 @@
   revenue can be at most 100> but was: <annualRevenue can be at most 100>` until its label bundle had the line the
   build now writes. `prCheck` passes, `elcoreRulesCheck -Pstrict` 158 MATCH / 0 DIFF / 2 ACCEPTED, `elcoreTreeCheck` 0
   differ / 0 missing / 0 extra; tests: `elasticore-base` (2281), `elasticore-springboot3` (510),
-  `elasticore-springboot4` (511), the pet store (206), whose `petstore-labels_en.properties` gains `ItemDTO.unitCost`
-  and `ItemSrchDTO.unitCost`.
+  `elasticore-springboot4` (511), the pet store (206), whose `petstore-labels_en.properties` gains
+  `PurchaseOrderDTO.status`, `ItemDTO.unitCost` and `ItemSrchDTO.unitCost` beside the `PurchaseOrderSrchDTO.status` it
+  had.
 - Files: `LabelCatalog.java`, `LabelTranslationGenerationTest.java`, `FieldErrorValuesTest.java`,
   `elasticore-springboot3/src/test/resources/i18n/crm-labels.properties`, `crm-labels_en.properties`,
   `crm-labels_ko.properties`, `elasticore-guide/elasticore-rule-guide.md`,
