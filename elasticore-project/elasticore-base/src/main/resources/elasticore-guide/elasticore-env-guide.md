@@ -732,6 +732,7 @@ config:
   because the class has it: a value object without setters, a `@JsonProperty(access = WRITE_ONLY)` password (sent, never answered) and
   the scalars `Long`, `BigDecimal`, `Date`, `DateTime`, `Money` and so on follow the class. Then every `.graphqls` under `graphql/` -
   your own files too - is built into one schema; if it does not build, the build stops with the file and the reason.
+  A search input (`members(search)`) leaves out a property whose input type would clash with another class's (`RoleInput` of `Role` and of `RoleDTO`), and says so; the REST search takes it.
 - Refusals are GraphQL errors with the REST status and code in `extensions`: `NOT_FOUND` 404, `FORBIDDEN` 403, `BAD_REQUEST` 400,
   `CONFLICT` 409 (a duplicate, a stale version, a state that does not allow the command), `UNPROCESSABLE` 422. A refusal of
   the database or MongoDB says only its kind - code `unique`, `referenced`, `required`, `check`, `conflict` or `stale`, with
@@ -1148,6 +1149,7 @@ them in the same place breaks the dependency direction.
 The `domainService:` and `processManager:` sections are deprecated and removed in 3.1 (annotation guide, "domainService").
 
 It is used in the `package` declaration and the `import` statements of each generated class.
+With no `control` (and no `base` it is laid out from, 8.0) a domain's `@expose` entities get no REST controller, as in 2.x (and the TypeScript client no API for them), and the 3.0 code says so once with a DSL warning (`[shop] Product is @expose but namespace.control is not set - no controller is generated`); the GraphQL controllers, the `<Domain>ApiErrors` handler and the sign-in session controller are then written to the `service` package.
 
 **Recommended naming pattern:** `{base package}.{domain}.{type}`
 ```

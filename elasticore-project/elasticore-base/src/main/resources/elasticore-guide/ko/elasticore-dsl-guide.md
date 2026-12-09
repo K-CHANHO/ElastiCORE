@@ -275,7 +275,7 @@ YAML 이 다르게 읽기 때문입니다. 자세한 이유는 annotation guide 
 | `@search(like\|eq\|between\|in\|isnull)` | 검색 조건 (annotation-guide 참조). `isnull` 은 비어 있는지 검색 - 검색 속성 `<필드>Empty: Boolean` (v3 번들). `words:a, b.c` (콜론 뒤 공백 없이) - 여러 필드를 찾는 검색창 하나 (annotation-guide 4.2.2) |
 | `@updatable(false)` | 수정 불가 필드 |
 | `@readonly` / `@noinput` | 서버가 정하는 필드: 응답에는 나가고 요청으로는 받지 않음. v3 번들은 매퍼도 DTO -> 엔티티로 쓰지 않고 DTO 의 `@NotNull`·`@NotBlank` 를 뺌 (annotation-guide §2.2) |
-| `@ref(path)` | 다른 필드 참조 |
+| `@ref(path)` | 연관 엔티티의 필드 참조. 경로는 엔티티 이름이 아니라 이 엔티티의 연관 필드로 시작함(`model.id`, `customer.name`). 3.0 코드는 `@ref(Customer.name)` 을 `customer` 로 읽고, 엔티티에 `modelId` 가 있으면 `modelId @ref(Model.id)` 를 그 컬럼 그대로 복사하며, 각각 경고로 알림. 2.x 코드는 그런 필드를 매퍼에서 뺌. 연관 없이 다른 엔티티의 키를 담는 컬럼은 `@fk(Model.id)` |
 | `@dtype(type)` | DTO 변환 타입 지정 |
 | `@cascade(ALL\|PERSIST\|MERGE\|REMOVE)` | 연관관계 cascade |
 | `@OneToMany(mappedBy="field")` | 키를 가진 상대편 필드. schema.yml 은 이를 `@relation(mappedBy="field")` 로 보여 주지만 DSL 은 읽지 않음 |
@@ -836,6 +836,7 @@ Ossie 의 DataType 은 10개뿐입니다: `String`, `Integer`, `Decimal`, `Float
 - `datetime` 의 JSON 은 ISO 형식(`T`)이 아니라 `yyyy-MM-dd HH:mm:ss` 입니다 (ElastiCORE DTO 규약).
 - **표에 없는 타입은 쓰지 않습니다.** 같은 뜻을 이미 표의 타입이 말합니다: `short`·`byte` 는 `int`, `char` 는 `string(1)`,
   `OffsetDateTime`·`ZonedDateTime` 은 `timestamp`, UUID 키는 `string @id @genid` (길이를 주지 않으면 `UUID.randomUUID()`).
+- **타입의 괄호와 `!`**: 길이는 0 보다 큰 정수(`string(30)`), 정밀도와 소수 자릿수는 `p.s` 나 `p,s`(`decimal(10.2)`, `money(14,2)`), `!` 는 맨 뒤(`string(30)!`)이며, 그 사이에 공백을 두지 않습니다(`decimal(10,2)`). 3.0 코드(`elcore3`, `elcoreValidate -Pstrict` 는 실패)에서 그 밖의 형태는 필드를 짚는 DSL 경고입니다 - shift 를 누른 채 `1` 을 친 `string(!00)` 은 값을 하나도 받지 못하는 길이 0 의 필수 문자열로 읽혔습니다: `[shop] Product.memo: string(!00) - a ! inside the type is read as "required" and taken out; write it last, as in string(30)!`.
 - 위 표의 모든 타입은 `elasticore-template-ddd` 의 `catalog/model/reading.yml` 에서 생성·저장·HTTP 왕복으로
   검증됩니다 (`TypeRoundTripTest`; 쓸 때 걸러지는 `html` 은 `board` 의 `BoardHtmlTest`). 이전 버전에서는 `timestamp`, `clob`, `json`, `blob`, `decimal`(크기 없이)이
   엔티티에 DSL 단어 그대로 쓰여(`private timestamp at;`) 컴파일되지 않았습니다 - 3.0.260925 에서 고쳤습니다.

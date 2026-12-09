@@ -732,6 +732,7 @@ config:
   그래서 setter 없는 값 객체, `@JsonProperty(access = WRITE_ONLY)` 비밀번호(보내기만 하고 응답에는 없음),
   `Long`·`BigDecimal`·`Date`·`DateTime`·`Money` 같은 스칼라가 모두 클래스를 따릅니다. 이어서 `graphql/` 아래의 모든 `.graphqls`를
   (직접 쓴 파일 포함) 하나의 스키마로 빌드해 보고, 빌드되지 않으면 파일과 이유를 출력하고 빌드를 멈춥니다.
+  검색 입력(`members(search)`)에서는 입력 타입 이름이 다른 클래스의 것과 겹칠 속성(`Role`과 `RoleDTO`의 `RoleInput`)을 빼고 그렇다고 알립니다. REST 검색은 그 속성을 받습니다.
 - 거부는 GraphQL 오류가 되고, `extensions`에 REST와 같은 상태와 코드를 담습니다: `NOT_FOUND` 404, `FORBIDDEN` 403, `BAD_REQUEST` 400,
   `CONFLICT` 409(중복, 오래된 버전, 커맨드를 허용하지 않는 상태), `UNPROCESSABLE` 422. 데이터베이스나 MongoDB가 거부한
   것은 종류만 말합니다 - 코드 `unique`, `referenced`, `required`, `check`, `conflict`, `stale`과 REST API와 같은 문장. SQL,
@@ -1148,6 +1149,7 @@ namespace:
 `domainService:` 와 `processManager:` 섹션은 폐지 예정이며 3.1 에서 제거됩니다(애노테이션 가이드 "domainService").
 
 각 생성 클래스의 `package` 선언과 `import` 문에 사용된다.
+`control` 이 없는(그리고 그것을 펼쳐 줄 `base` 도 없는, 8.0) 도메인의 `@expose` 엔티티는 2.x 처럼 REST 컨트롤러를 받지 않고(TypeScript 클라이언트도 그 API 를 받지 않음), 3.0 코드는 DSL 경고로 한 번 알립니다(`[shop] Product is @expose but namespace.control is not set - no controller is generated`). 이때 GraphQL 컨트롤러, `<Domain>ApiErrors` 처리기, 로그인 세션 컨트롤러는 `service` 패키지에 쓰입니다.
 
 **네이밍 권장 패턴:** `{기본패키지}.{도메인}.{타입}`
 ```

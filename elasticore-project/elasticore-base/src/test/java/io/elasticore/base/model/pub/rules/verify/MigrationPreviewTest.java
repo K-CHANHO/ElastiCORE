@@ -90,6 +90,122 @@ public class MigrationPreviewTest {
         assertEquals("x();\n", MigrationPreview.addedLines("a\n", "a\nimport q;\n// c\n/* d */\n * e\nx();\n"));
     }
 
+    /** A run that stopped says why at the top, and what it did not reach is not checked (issue 481). */
+    @Test
+    public void aRunThatStoppedSaysWhyAtTheTop() {
+        MigrationPreview p = new MigrationPreview();
+        assertEquals(null, p.firstReason());
+        p.stopped(Collections.<String>emptyList(), 2, Arrays.asList("[elcore3] a.java: cannot be read", "b.java: x"));
+        String report = p.report("/p");
+        int top = report.indexOf("## The check did not finish\n\n2 artifact(s) could not be generated - the 3.0 build"
+                + " fails on them too. The notes of the run:\n\n- [elcore3] a.java: cannot be read\n- b.java: x\n\n");
+        assertTrue(top > 0 && top < report.indexOf("## Summary"), report);
+        assertTrue(
+                report.contains("## Removed - the 3.0 code does not produce them\n\nNot checked - the run stopped.\n"));
+        assertEquals("2 artifact(s) could not be generated", p.firstReason());
+        // The model check's failures come first, in one line each; the notes are not the reason then.
+        MigrationPreview q = new MigrationPreview();
+        q.stopped(Arrays.asList("[shop] one\nline", "[shop] two"), 0, Arrays.asList("a note"));
+        assertEquals("[shop] one line (and 1 more)", q.firstReason());
+        assertTrue(q.report("/p").contains("The model check failed (2)"), q.report("/p"));
+        assertTrue(!q.report("/p").contains("a note"), q.report("/p"));
+    }
+
+    /** A check that fails after the generation: the first note since is the reason the build is told (issue 481). */
+    @Test
+    public void aFailureAfterTheGenerationIsItsFirstNote() {
+        assertEquals(
+                "[elcore3] a.java: cannot be read",
+                RulesGenRunner.afterTheGeneration(
+                        1, Arrays.asList("generated", "[elcore3] a.java: cannot be read", "later"), 1));
+        assertEquals(
+                "2 file(s) could not be checked after the generation",
+                RulesGenRunner.afterTheGeneration(2, Arrays.asList("generated"), 1));
+    }
+
+    /** 2.x's gRPC client and the 3.0 one (issue 485): the dto: classes against the protobuf messages. */
+    @Test
+    public void aSignatureChangeIsTheMethodAsItWasAndAsItIs() {
+        String twoX = String.join(
+                "\n",
+                "//ecd:-1520553818H20251207233035_V2.2",
+                "package com.acme.rpc;",
+                "",
+                "public class OrderClient {",
+                "",
+                "    public OrderClient(@Value(\"${grpc.order.ip:localhost}\") String ip",
+                "                          ,@Value(\"${grpc.order.port:9090}\") int port) {",
+                "    }",
+                "    /*",
+                "     * public com.acme.rpc.dto.Gone gone() {",
+                "    */",
+                "    public com.acme.rpc.dto.PlaceResp place(com.acme.rpc.dto.PlaceReq input) {",
+                "        return null;",
+                "    }",
+                "    public TrackResp track(TrackReq request) {",
+                "        return null;",
+                "    }",
+                "    public com.acme.rpc.dto.PlaceResp ping() {",
+                "        return null;",
+                "    }",
+                "    public java.util.Map<String, Integer> counts(@Deprecated final java.util.List<String> keys, int max) {",
+                "        return null;",
+                "    }",
+                "    public void dropped(String x) {",
+                "    }",
+                "}",
+                "");
+        String v3 = String.join(
+                "\n",
+                "package com.acme.rpc;",
+                "",
+                "public class OrderClient {",
+                "    public PlaceResp place(PlaceReq request) {",
+                "        return null;",
+                "    }",
+                "    public  TrackResp  track( TrackReq other ) {",
+                "        return null;",
+                "    }",
+                "    public PlaceResp ping(_Empty request) {",
+                "        return null;",
+                "    }",
+                "    public java.util.Map<String,Integer> counts(java.util.List<String> names,",
+                "                                                int limit) {",
+                "        return null;",
+                "    }",
+                "    public void added() {",
+                "    }",
+                "}",
+                "");
+        assertEquals(
+                Arrays.asList(
+                        "`com.acme.rpc.dto.PlaceResp place(com.acme.rpc.dto.PlaceReq)` -> `PlaceResp place(PlaceReq)`",
+                        "`com.acme.rpc.dto.PlaceResp ping()` -> `PlaceResp ping(_Empty)`",
+                        "`void dropped(String)` -> none"),
+                MigrationPreview.changedSignatures(twoX, v3));
+        // The parameters' names and the spacing are no change; nor is a method only the new text has.
+        assertEquals(Collections.<String>emptyList(), MigrationPreview.changedSignatures(v3, v3 + "\n"));
+        assertEquals(
+                "java.util.Map<String,Integer> counts(java.util.List<String>, int)",
+                MigrationPreview.publicMethods(twoX).get("counts"));
+        // A constructor and a method named in a comment are not methods.
+        assertEquals(
+                Arrays.asList("place", "track", "ping", "counts", "dropped"),
+                new java.util.ArrayList<String>(
+                        MigrationPreview.publicMethods(twoX).keySet()));
+    }
+
+    /** 2.x's gRPC client is told by its text: the 2.x generator of 3.0 stamps _V3.0 as the 3.0 code does. */
+    @Test
+    public void a2xGrpcClientIsToldByItsText() {
+        assertTrue(RulesGenRunner.isTwoXClient("        Mapper.of(input, builder).execute();\n"));
+        assertTrue(RulesGenRunner.isTwoXClient("        _Empty.Builder builder = _Empty.newBuilder();\n"));
+        // The 3.0 code's client: the stub, called with the message.
+        assertTrue(!RulesGenRunner.isTwoXClient("        blockingStub = OrderGrpc.newBlockingStub(channel);\n"
+                + "        Resp response = blockingStub.place(request);\n"));
+        assertTrue(!RulesGenRunner.isTwoXClient("    /*\n     * calls Mapper.of(x) first\n    */\n"));
+    }
+
     @Test
     public void aRemovedFileYourCodeUsesComesFirst() {
         MigrationPreview p = new MigrationPreview();

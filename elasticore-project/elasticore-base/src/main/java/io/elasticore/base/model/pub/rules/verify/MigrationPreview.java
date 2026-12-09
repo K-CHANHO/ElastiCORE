@@ -191,6 +191,83 @@ final class MigrationPreview {
                 .find();
     }
 
+    /** A public method's head: the line's annotations, modifiers, return type and name, up to its "(". */
+    private static final Pattern PUBLIC_METHOD =
+            Pattern.compile("(?m)^[ \\t]*(?:@[\\w.]+(?:\\([^)]*\\))?\\s+)*public\\s+"
+                    + "(?:(?:static|final|synchronized|abstract|default)\\s+)*([\\w.$<>\\[\\]?, ]+?)\\s+(\\w+)\\s*\\(");
+
+    /**
+     * The public methods a Java source declares, by name: the return type, the name and the parameter types as
+     * written, without the parameter names, annotations, comments and spacing. Overloads share their name's entry.
+     */
+    static Map<String, String> publicMethods(String source) {
+        String text = RulesGenRunner.withoutComments(source.replace("\r\n", "\n"));
+        Map<String, String> out = new LinkedHashMap<String, String>();
+        Matcher m = PUBLIC_METHOD.matcher(text);
+        while (m.find()) {
+            int depth = 1;
+            int at = m.end();
+            while (at < text.length() && depth > 0) {
+                char c = text.charAt(at++);
+                if (c == '(') depth++;
+                else if (c == ')') depth--;
+            }
+            if (depth > 0) break;
+            List<String> types = new ArrayList<String>();
+            for (String p : topLevel(text.substring(m.end(), at - 1))) {
+                String t = p.replaceAll("@[\\w.]+(?:\\([^)]*\\))?", " ")
+                        .replaceAll("\\bfinal\\b", " ")
+                        .trim()
+                        .replaceAll("\\s+", " ");
+                if (t.isEmpty()) continue;
+                int space = t.lastIndexOf(' ');
+                types.add((space > 0 ? t.substring(0, space) : t).replace(" ", ""));
+            }
+            String name = m.group(2);
+            String signature = m.group(1).replaceAll("\\s+", "") + " " + name + "(" + String.join(", ", types) + ")";
+            String had = out.get(name);
+            out.put(name, had == null ? signature : had + " / " + signature);
+        }
+        return out;
+    }
+
+    /** A parameter list split at its commas, not those inside a type's angle brackets. */
+    private static List<String> topLevel(String params) {
+        List<String> out = new ArrayList<String>();
+        int depth = 0;
+        int from = 0;
+        for (int i = 0; i < params.length(); i++) {
+            char c = params.charAt(i);
+            if (c == '<' || c == '(') depth++;
+            else if (c == '>' || c == ')') depth--;
+            else if (c == ',' && depth == 0) {
+                out.add(params.substring(from, i));
+                from = i + 1;
+            }
+        }
+        out.add(params.substring(from));
+        return out;
+    }
+
+    /**
+     * The public methods of before that after declares otherwise or not at all (issue 485), each as
+     * "`before` -> `after`" ("-> none" for one that is gone), in before's order. A method only after has is no
+     * change for code written against before. Java sources: types are compared as written, so a type named by its
+     * full name in one and by its simple name in the other differs - as the dto: class of 2.x's gRPC client and
+     * the protobuf message of the 3.0 one do.
+     */
+    static List<String> changedSignatures(String before, String after) {
+        Map<String, String> was = publicMethods(before);
+        Map<String, String> now = publicMethods(after);
+        List<String> out = new ArrayList<String>();
+        for (Map.Entry<String, String> en : was.entrySet()) {
+            String is = now.get(en.getKey());
+            if (en.getValue().equals(is)) continue;
+            out.add("`" + en.getValue() + "` -> " + (is == null ? "none" : "`" + is + "`"));
+        }
+        return out;
+    }
+
     /** A generated file the run would delete: the DSL no longer produces it. */
     void removed(File file, String label) {
         removed.add(label);
@@ -233,6 +310,84 @@ final class MigrationPreview {
 
     void note(String text) {
         notes.add(text);
+    }
+
+    /** The model check's failures, when the run stopped on them; empty otherwise (issue 481). */
+    private final List<String> stoppedFailures = new ArrayList<String>();
+
+    /** The artifacts that could not be generated, when the run stopped on them (issue 481). */
+    private int stoppedFailed;
+
+    /** The run's notes, when it stopped because the generation failed (issue 481). */
+    private final List<String> stoppedNotes = new ArrayList<String>();
+
+    private boolean stopped;
+
+    /**
+     * The run stopped before the checks that follow the generation: the model
+     * check refused the model, or artifacts could not be generated. The report
+     * then says so at its top, in the console's words, and each section the run
+     * did not reach says it was not checked - rather than "None.".
+     */
+    void stopped(List<String> modelCheckFailures, int failedArtifacts, List<String> runNotes) {
+        this.stopped = true;
+        stoppedFailures.addAll(modelCheckFailures);
+        stoppedFailed = failedArtifacts;
+        if (failedArtifacts > 0) stoppedNotes.addAll(runNotes);
+    }
+
+    boolean isStopped() {
+        return stopped;
+    }
+
+    /** Why the run stopped, in one line - the first failure - or null when it did not. */
+    String firstReason() {
+        if (!stopped) return null;
+        if (!stoppedFailures.isEmpty()) {
+            return stoppedFailures.get(0).replace("\n", " ")
+                    + (stoppedFailures.size() > 1 ? " (and " + (stoppedFailures.size() - 1) + " more)" : "");
+        }
+        return stoppedFailed + " artifact(s) could not be generated";
+    }
+
+    /** What a section the run did not reach says. */
+    private static final String NOT_CHECKED = "Not checked - the run stopped.\n";
+
+    /** The top of a report of a run that stopped: why, then what the rest is. */
+    private void stoppedSection(StringBuilder b) {
+        b.append("## The check did not finish\n\n");
+        if (!stoppedFailures.isEmpty()) {
+            b.append("The model check failed (")
+                    .append(stoppedFailures.size())
+                    .append(") - the 3.0 build stops on this model too. Fix these and run the check again:\n\n");
+            for (String f : stoppedFailures)
+                b.append("- ").append(f.replace("\n", " ")).append('\n');
+            b.append('\n');
+        }
+        if (stoppedFailed > 0) {
+            b.append(stoppedFailed)
+                    .append(" artifact(s) could not be generated - the 3.0 build fails on them too.")
+                    .append(stoppedNotes.isEmpty() ? "\n\n" : " The notes of the run:\n\n");
+            for (String n : stoppedNotes)
+                b.append("- ").append(n.replace("\n", " ")).append('\n');
+            if (!stoppedNotes.isEmpty()) b.append('\n');
+        }
+        b.append("What follows is what was generated before the run stopped. The sections that say \"Not checked\"\n")
+                .append("were not looked at: what the build would remove or no longer write, and the code of yours\n")
+                .append("that uses it.\n\n");
+    }
+
+    /** gRPC clients whose methods the build changes (issue 485): noted under "Also", and counted. */
+    private int grpcClientsChanged;
+
+    /** A gRPC client whose methods change: its note, which the summary counts as well. */
+    void grpcClientChanged(String text) {
+        notes.add(text);
+        grpcClientsChanged++;
+    }
+
+    int grpcClientsChanged() {
+        return grpcClientsChanged;
     }
 
     private static Set<String> imports(String source) {
@@ -284,6 +439,7 @@ final class MigrationPreview {
                 .append(basePath)
                 .append("`. Nothing was written; this is what `elcore3` with\n")
                 .append("`elasticore { output = 'v3' }` would do now (elasticore-migration-guide.md).\n\n");
+        if (stopped) stoppedSection(b);
         b.append("## Summary\n\n");
         for (Map.Entry<String, Integer> en : counts().entrySet()) {
             b.append("- ")
@@ -293,18 +449,21 @@ final class MigrationPreview {
                     .append('\n');
         }
         b.append("- removed (the 3.0 code does not produce it): ")
-                .append(removed.size())
+                .append(stopped ? "not checked - the run stopped" : String.valueOf(removed.size()))
                 .append('\n');
         b.append("- removed or no longer written, and used by your code: ")
-                .append(usedLeftBehind())
+                .append(stopped ? "not checked - the run stopped" : String.valueOf(usedLeftBehind()))
                 .append('\n');
         b.append("- files that would lose an import your code may need: ")
                 .append(droppedImports.size())
                 .append('\n');
+        b.append("- gRPC clients whose methods change (under \"Also\"): ")
+                .append(stopped ? "not checked - the run stopped" : String.valueOf(grpcClientsChanged))
+                .append('\n');
 
         b.append("\n## Generated files the 3.0 build removes or no longer writes, that your code uses\n\n");
         if (usedLeftBehind() == 0) {
-            b.append("None.\n");
+            b.append(stopped ? NOT_CHECKED : "None.\n");
         } else {
             b.append("Code of yours that names one of these - or calls the domain helper's getter of a repository\n")
                     .append(
@@ -366,7 +525,7 @@ final class MigrationPreview {
 
         b.append("\n## Files an older generator stamped that the 3.0 code does not write\n\n");
         if (leftBehind.isEmpty()) {
-            b.append("None.\n");
+            b.append(stopped ? NOT_CHECKED : "None.\n");
         } else {
             b.append("They stay on disk as they are; delete one nothing uses.\n\n");
             for (Map.Entry<String, List<String>> en : leftBehind.entrySet()) {
@@ -378,7 +537,11 @@ final class MigrationPreview {
             }
         }
 
-        section(b, "Removed - the 3.0 code does not produce them", "Unedited generated files.", removed);
+        if (stopped && removed.isEmpty()) {
+            b.append("\n## Removed - the 3.0 code does not produce them\n\n").append(NOT_CHECKED);
+        } else {
+            section(b, "Removed - the 3.0 code does not produce them", "Unedited generated files.", removed);
+        }
         if (!notChecked.isEmpty()) {
             section(
                     b,
