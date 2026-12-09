@@ -27,7 +27,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * READ_ONLY. An embedded value has no key - its nested DTO is the only way a request sends it. The 2.x
  * generator documented it READ_ONLY as well, so Swagger UI left it out of the request body and client
  * generators made it read-only; an entity that inherited the field through {@code @extend} did not get the
- * mark. The rule engine never wrote it.
+ * mark. The rule engine never wrote it. A value declared without {@code @dtype} keeps the mark: the 2.x mapper
+ * never copies it back into the entity, so a request cannot set it.
  */
 public class EmbeddedDtoFieldTest {
 
@@ -52,6 +53,12 @@ public class EmbeddedDtoFieldTest {
             "      custId: string(15) @id @genid",
             "      bizInfo: BusinessInfo @Embedded @dtype(BusinessInfoDTO)",
             "      branch: Branch @ManyToOne",
+            "",
+            "  Plain:",
+            "    meta: entity @expose",
+            "    fields:",
+            "      plainId: string(15) @id",
+            "      bizInfo: BusinessInfo @Embedded",
             "",
             "  Company:",
             "    meta: entity @expose",
@@ -85,6 +92,21 @@ public class EmbeddedDtoFieldTest {
         assertWritableEmbeddedNextToReadOnlyRelation(found(project, "CustomerDTO.java"));
     }
 
+    /**
+     * Without {@code @dtype} the 2.x mapper copies the value into the DTO but not back: toward the entity it looks for
+     * a DTO named BusinessInfo, finds none and skips the field. A request could not set it, so it stays READ_ONLY.
+     */
+    @Test
+    public void the2xDtoKeepsAnEmbeddedValueWithoutDtypeReadOnly() throws Exception {
+        File project = project();
+        extract(project);
+
+        String bizInfo = block(found(project, "PlainDTO.java"), BIZ_INFO);
+        assertTrue(
+                bizInfo.contains("@Schema(description = \"bizInfo\" , accessMode = Schema.AccessMode.READ_ONLY )"),
+                bizInfo);
+    }
+
     /** The entity that declares the field and the one that inherits it document it alike. */
     @Test
     public void the2xDtoOfTheDeclaringEntityMatchesTheInheritingOne() throws Exception {
@@ -99,6 +121,7 @@ public class EmbeddedDtoFieldTest {
     /**
      * The rule engine's 2.x-compatible output is the 2.x generator's, but for the generation stamp. The template has
      * no embeddable with a DTO (its Address has no @dto), so elcoreRulesCheck and elcoreTreeCheck never see this field.
+     * PlainDTO is not compared: the 2.x-compatible output leaves out a field without @dtype (issue 484).
      */
     @Test
     public void the2xDtosAreTheCompatibleOutput() throws Exception {

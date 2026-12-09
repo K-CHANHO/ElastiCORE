@@ -1139,8 +1139,9 @@ public class SrcFilePublisher {
                 if (!dto.getMetaInfo().hasMetaAnnotation(DataTransferAnnotation.META_SEARCHABLE)) {
                     // Mark as auto-added nested relation field so the OpenAPI schema can
                     // document it as READ_ONLY (input goes through the flattened FK id field).
-                    // An embedded value has no FK id field: its nested DTO is the only input.
-                    if (!isEmbeddable) {
+                    // An embedded value has no FK id field: its nested DTO is the only input, and
+                    // the mapper reads it back only with @dtype (without it, toEntity skips the field).
+                    if (!isEmbeddable || !f.hasAnnotation(EntityAnnotation.DTO_TYPE)) {
                         Annotation autoRelAnt = Annotation.create(DataTransferAnnotation.META_AUTO_RELATION);
                         antMp.put(autoRelAnt.getName(), autoRelAnt);
                     }
