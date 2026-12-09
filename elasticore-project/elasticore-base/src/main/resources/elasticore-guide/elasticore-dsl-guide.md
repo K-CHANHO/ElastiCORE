@@ -275,7 +275,7 @@ YAML read each of them differently. The annotation guide explains the reasons in
 | `@search(like\|eq\|between\|in\|isnull)` | Search condition (see annotation-guide). `isnull` searches for empty values - search property `<field>Empty: Boolean` (v3 bundles). `words:a, b.c` (no space after the colon) - one search box over several fields (annotation-guide 4.2.2) |
 | `@updatable(false)` | Field that cannot be updated |
 | `@readonly` / `@noinput` | Field decided by the server: it goes out in the response and is not accepted from the request. v3 bundles also do not write it from DTO -> entity in the mapper and drop `@NotNull`/`@NotBlank` from the DTO (annotation-guide §2.2) |
-| `@ref(path)` | Refers to another field |
+| `@ref(path)` | Refers to a field of a related entity. The path starts with a relation field of this entity (`model.id`, `customer.name`), not with an entity's name. The 3.0 code reads `@ref(Customer.name)` through `customer`, and copies `modelId @ref(Model.id)` as its own column when the entity has it, each with a warning; the 2.x code leaves such a field out of the mapper. A column that holds another entity's key without a relation is `@fk(Model.id)` |
 | `@dtype(type)` | Sets the DTO conversion type |
 | `@cascade(ALL\|PERSIST\|MERGE\|REMOVE)` | Relation cascade |
 | `@OneToMany(mappedBy="field")` | The other side's field that holds the key. schema.yml shows it as `@relation(mappedBy="field")`, which the DSL does not read |
@@ -919,6 +919,7 @@ Ossie has only 10 DataTypes: `String`, `Integer`, `Decimal`, `Float`, `Boolean`,
 - The JSON of `datetime` is `yyyy-MM-dd HH:mm:ss`, not the ISO format (`T`) (the ElastiCORE DTO convention).
 - **Do not use types that are not in the table.** A type in the table already says the same thing: `short` and `byte` are `int`, `char` is `string(1)`,
   `OffsetDateTime` and `ZonedDateTime` are `timestamp`, and a UUID key is `string @id @genid` (without a length it is `UUID.randomUUID()`).
+- **A type's brackets and `!`**: a length is a whole number above 0 (`string(30)`), a precision and scale are `p.s` or `p,s` (`decimal(10.2)`, `money(14,2)`), and `!` comes last (`string(30)!`), with no space in between (`decimal(10,2)`). In the 3.0 code (`elcore3`; `elcoreValidate -Pstrict` fails on it) anything else is a DSL warning that names the field - `string(!00)`, a `1` typed with shift held, was read as a required string of length 0, which takes no value: `[shop] Product.memo: string(!00) - a ! inside the type is read as "required" and taken out; write it last, as in string(30)!`.
 - Every type in the table above is verified by generation, storage and an HTTP round trip in `catalog/model/reading.yml` of `elasticore-template-ddd`
   (`TypeRoundTripTest`; `html`, which a write cleans, and `text` - its `contentText` - by `board`'s `BoardHtmlTest`:
   the module lists Oracle, which has no TEXT, so `reading.yml` holds no `text` field). In earlier versions, `timestamp`, `clob`, `json`, `blob` and `decimal` (without a size) were

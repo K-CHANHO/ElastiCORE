@@ -9,6 +9,7 @@ import io.elasticore.base.model.entity.Field;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,7 +22,10 @@ import java.util.TreeSet;
  * {@code i18n/<domain>-labels.properties} holds every label as the "--" text
  * says it, {@code <domain>-labels_<language>.properties} the ones written in
  * that language. Keys: {@code Item} for a type's meta label, {@code Item.unitCost}
- * for a field's. A label with no translation falls back to the default file,
+ * for a field's - a DTO's by the DTO, {@code ItemDTO.unitCost}, for every field it
+ * carries. The files are the languages of the labels each type declares: a field
+ * a DTO takes from another domain's model adds its line to them, never a file.
+ * A label with no translation falls back to the default file,
  * as a ResourceBundle does. An enumeration with label_en, label_ja columns
  * (EnumLabelColumns) adds {@code Status.ACTIVE} for each constant - by the
  * constant's name - and is reason enough to write the bundle.
@@ -35,6 +39,8 @@ public final class LabelCatalog {
         final String name;
         final MetaInfo meta;
         final List<Field> fields;
+        /** A DTO's fields it takes from its entity or @template under a name it does not declare; else empty. */
+        final List<Field> taken;
         /** An enumeration's constants: name -> the label column; empty without label_en columns. */
         final Map<String, String> constants;
         /** An enumeration's constants: name -> language -> label, from its label_en columns. */
@@ -43,10 +49,15 @@ public final class LabelCatalog {
         final Map<String, String> own;
 
         Type(String name, MetaInfo meta, List<Field> fields) {
+            this(name, meta, fields, Collections.<Field>emptyList());
+        }
+
+        Type(String name, MetaInfo meta, List<Field> fields, List<Field> taken) {
             this(
                     name,
                     meta,
                     fields,
+                    taken,
                     Collections.<String, Map<String, String>>emptyMap(),
                     Collections.<String, String>emptyMap(),
                     Collections.<String, String>emptyMap());
@@ -56,12 +67,14 @@ public final class LabelCatalog {
                 String name,
                 MetaInfo meta,
                 List<Field> fields,
+                List<Field> taken,
                 Map<String, Map<String, String>> translations,
                 Map<String, String> constants,
                 Map<String, String> own) {
             this.name = name;
             this.meta = meta;
             this.fields = fields;
+            this.taken = taken;
             this.translations = translations;
             this.constants = constants;
             this.own = own;
@@ -73,7 +86,10 @@ public final class LabelCatalog {
         }
     }
 
-    /** Every language a label of the model is written in, in name order; empty when none. */
+    /**
+     * Every language a label of the model is written in, in name order; empty when none. A field a
+     * DTO takes is not read: another domain's label must not give the domain a file of its own.
+     */
     public static Set<String> languages(ECoreModel model) {
         Set<String> out = new TreeSet<String>();
         for (Type t : types(model)) {
@@ -135,6 +151,7 @@ public final class LabelCatalog {
         for (Type t : types(model)) {
             put(out, t.name, t.label(), language, own);
             for (Field f : t.fields) put(out, t.name + "." + f.getName(), f.getAnnotation("label"), language, own);
+            for (Field f : t.taken) put(out, t.name + "." + f.getName(), f.getAnnotation("label"), language, own);
             // Status.ACTIVE: a constant by its name, the label column or its label_<language> column.
             for (Map.Entry<String, String> c : (own ? t.own : t.constants).entrySet()) {
                 Map<String, String> texts = t.translations.get(c.getKey());
@@ -232,7 +249,8 @@ public final class LabelCatalog {
                     model.getDataTransferModels().getItems();
             for (int i = 0; i < items.size(); i++) {
                 io.elasticore.base.model.dto.DataTransfer m = items.get(i);
-                out.add(new Type(m.getIdentity().getName(), m.getMetaInfo(), fields(m.getItems())));
+                List<Field> declared = fields(m.getItems());
+                out.add(new Type(m.getIdentity().getName(), m.getMetaInfo(), declared, taken(m, declared)));
             }
         }
         if (model.getEnumModels() != null) {
@@ -253,10 +271,30 @@ public final class LabelCatalog {
                         m.getIdentity().getName(),
                         m.getMetaInfo(),
                         Collections.<Field>emptyList(),
+                        Collections.<Field>emptyList(),
                         translations,
                         translations.isEmpty() ? Collections.<String, String>emptyMap() : own,
                         own));
             }
+        }
+        return out;
+    }
+
+    /**
+     * Each field a DTO takes from its entity or {@code @template} under a name it
+     * does not declare (a generated DTO declares its relations and enumerations),
+     * with the label it has there. The runtime says a field of a request by the
+     * DTO's key ({@code ItemDTO.name}, BeanValidation.labelKeyOf), so a field the DTO
+     * takes needs one too; a field the DTO declares keeps its own label, or none
+     * (issue 468). Only labels() reads them, so they add lines, never a language.
+     */
+    private static List<Field> taken(io.elasticore.base.model.dto.DataTransfer dto, List<Field> declared) {
+        Set<String> names = new HashSet<String>();
+        for (Field f : declared) names.add(f.getName());
+        List<Field> out = new ArrayList<Field>();
+        for (Object each : dto.getAllFieldListMap().getList()) {
+            Field f = (Field) each;
+            if (names.add(f.getName())) out.add(f);
         }
         return out;
     }
