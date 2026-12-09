@@ -20,7 +20,8 @@
   and the English sentence is said instead.
   - The generated `PageableObject` (Java and Kotlin) and the runtime library's
     `io.elasticore.springboot3.dto.PageableObject` throw `BadRequestException(code, sentence, values...)`.
-  - A client that branched on `code: "bad-request"` for these three answers now reads the `page.*` codes.
+  - A client that branched on `code: "bad-request"` for these three answers now reads the `page.*` codes: the migration
+    guide says so ("3.0 → 3.1", "Smaller changes").
 - Not changed: the 2.x-compatible output (`output = 'v2'`), whose `PageableObject` has no bounds. The domain default
   `maxPageSize` (the issue's second part) is a change of its own, `domain-max-page-size.md`.
 - Checked: `PageSizeBoundTest` (fails before the change: the generated `PageableObject` threw the sentence without a
@@ -33,5 +34,5 @@
   template-ddd (356), the pet store (206), template-kt (249). `elcoreRulesCheck -Pstrict` 158 MATCH / 0 DIFF /
   2 ACCEPTED, `elcoreTreeCheck` 0 differ / 0 missing / 0 extra.
 - Files: `v3/java_PageableObject.tmpl`, `kt/java_PageableObject.tmpl`, `ErrorCatalog`, `elasticore-springboot3`
-  `PageableObject`, `elasticore-annotation-guide.md`, `elasticore-rule-guide.md` (en, ko), `PageSizeBoundTest`,
-  `PageableObjectTest`, `EnglishRefusalAsBeforeTest`, `ShopFlowTest`.
+  `PageableObject`, `elasticore-annotation-guide.md`, `elasticore-rule-guide.md`, `elasticore-migration-guide.md`
+  (en, ko), `PageSizeBoundTest`, `PageableObjectTest`, `EnglishRefusalAsBeforeTest`, `ShopFlowTest`.
