@@ -4094,7 +4094,11 @@ public final class RulesGenRunner {
             }
             return;
         }
-        generateCompatibleArtifacts(spec, entity, model, name, hasPk);
+        // 2.x finds an @extend child's key in its parent (Entity.getPkField), and
+        // writes such a child a repository and serves it by that key (issue 475).
+        // What the 3.0 code should do for it is not decided: above, it writes none.
+        generateCompatibleArtifacts(
+                spec, entity, model, name, !spec.pkFieldsOrInherited().isEmpty());
     }
 
     /**

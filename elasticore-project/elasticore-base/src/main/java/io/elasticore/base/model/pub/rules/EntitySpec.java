@@ -654,6 +654,21 @@ public final class EntitySpec {
         return out;
     }
 
+    /**
+     * The key 2.x finds for the entity (Entity.getPkField): its own primary key
+     * fields or, when it declares none, those it inherits through @extend, so
+     * that a child of an entity with a key is addressed by that key.
+     */
+    public List<FieldSpec> pkFieldsOrInherited() {
+        List<FieldSpec> own = pkFields();
+        if (!own.isEmpty()) return own;
+        List<FieldSpec> inherited = new ArrayList<FieldSpec>();
+        for (FieldSpec f : allFields()) {
+            if (f.hasDsl("id") || f.hasDsl("pk")) inherited.add(f);
+        }
+        return inherited;
+    }
+
     // ---- entity meta annotations (meta: entity @expose @readonly ...) ----
 
     private final java.util.Map<String, String> metaAnnotations =
