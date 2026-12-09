@@ -29,7 +29,7 @@ The same ones CI runs:
 ```bash
 ./gradlew build
 git status --short -- elasticore-project/elasticore-template/src/main/java     # must print nothing
-git status --short -- 'elasticore-project/*/src/main/resources/blueprint'      # must print nothing
+git status --short -- 'elasticore-project/*/src/main/resources/blueprint/**'   # must print nothing
 ./gradlew :elasticore-project:elasticore-template-kt:elcore3tsVerify -Pstrict  # needs Node.js
 ./gradlew :elasticore-project:elasticore-sample-petstore:webBuild              # needs Node.js
 ./gradlew :elasticore-project:elasticore-template:elcoreRulesCheck -Pstrict
