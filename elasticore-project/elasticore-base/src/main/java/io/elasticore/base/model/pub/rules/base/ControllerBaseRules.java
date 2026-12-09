@@ -367,8 +367,8 @@ public class ControllerBaseRules implements CodeRules {
                 ? String.format(kotlin ? "%s.Views.Read::class.java" : "%s.Views.Read.class", e.pkg("dto"))
                 : "null";
         String rowClass = kotlin ? row + "::class.java" : row + ".class";
-        // The export reads pages of its own size; under @expose(maxPageSize=N) a page is never larger than N,
-        // which the search answers.
+        // The export reads pages of its own size; under @expose(maxPageSize=N), or the domain's config:
+        // maxPageSize, a page is never larger than N, which the search answers.
         Integer max = e.declaredMaxPageSize();
         String size = max == null ? "size" : String.format(kotlin ? "minOf(size, %d)" : "Math.min(size, %d)", max);
         String of = String.format(
@@ -458,10 +458,14 @@ public class ControllerBaseRules implements CodeRules {
                 }
             } else if ("maxPageSize".equalsIgnoreCase(key)) {
                 if (EntitySpec.maxPageSizeOf(java.util.Collections.singletonMap(key, en.getValue())) == null) {
+                    // Said none: the domain's config: maxPageSize, else 1000.
+                    Integer kept = e.declaredMaxPageSize();
                     out.add(String.format(
                             "[%s] @expose(maxPageSize=%s): maxPageSize is a whole number 1 or more; the search"
                                     + " answers pages of up to %d.",
-                            e.getName(), en.getValue(), EntitySpec.DEFAULT_MAX_PAGE_SIZE));
+                            e.getName(),
+                            en.getValue(),
+                            kept != null ? kept.intValue() : EntitySpec.DEFAULT_MAX_PAGE_SIZE));
                 }
             } else if (!"methods".equalsIgnoreCase(key) && !"pageSize".equalsIgnoreCase(key)) {
                 out.add(String.format(

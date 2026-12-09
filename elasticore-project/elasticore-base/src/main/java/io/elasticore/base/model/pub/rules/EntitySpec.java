@@ -1084,7 +1084,7 @@ public final class EntitySpec {
         return searchPageSize;
     }
 
-    /** The largest page a search answers when @expose(maxPageSize=N) says none. */
+    /** The largest page a search answers when neither @expose(maxPageSize=N) nor env.yml config: maxPageSize says one. */
     public static final int DEFAULT_MAX_PAGE_SIZE = 1000;
 
     /** The runtime library's pageable interface, which carries maxPageSize() as the generated one does. */
@@ -1092,15 +1092,18 @@ public final class EntitySpec {
 
     private Integer declaredMaxPageSize;
 
-    /** The {@code @expose(maxPageSize=N)} of the entity a search DTO searches, copied onto the search DTO's spec. */
+    /**
+     * The {@code @expose(maxPageSize=N)} of the entity a search DTO searches, else the domain's env.yml
+     * {@code config: maxPageSize}: copied onto the search DTO's spec, and onto the entity's for its export.
+     */
     public EntitySpec declaredMaxPageSize(Integer size) {
         this.declaredMaxPageSize = size;
         return this;
     }
 
     /**
-     * The {@code @expose(maxPageSize=N)} copied from the searched entity, else this spec's own. Null when
-     * neither says one, or what it says is not a whole number 1 or more.
+     * The maximum copied from the searched entity (its {@code @expose(maxPageSize=N)}, else the domain's), else this
+     * spec's own. Null when none says one, or what it says is not a whole number 1 or more.
      */
     public Integer declaredMaxPageSize() {
         if (declaredMaxPageSize != null) return declaredMaxPageSize;
@@ -1132,8 +1135,9 @@ public final class EntitySpec {
     }
 
     /**
-     * The largest page this search answers: @expose(maxPageSize=N), else 1000 - and never less than the search's
-     * own default page size, so a search that names no page size still answers. Null when the search does not page.
+     * The largest page this search answers: @expose(maxPageSize=N), else the domain's config: maxPageSize, else
+     * 1000 - and never less than the search's own default page size, so a search that names no page size still
+     * answers. Null when the search does not page.
      */
     public Integer maxPageSize() {
         if (searchPageSize == null) return null;
@@ -1391,6 +1395,14 @@ public final class EntitySpec {
 
     public List<FieldSpec> allFields() {
         return allFields.isEmpty() ? fields : allFields;
+    }
+
+    /**
+     * Whether the spec carries its entity's own field list (addAllField) - a DTO's spec does, beside the DTO's
+     * fields it walks - so that allFields() is the entity's and not a fallback to the fields walked.
+     */
+    public boolean knowsEntityFields() {
+        return !allFields.isEmpty();
     }
 
     /** DTO names of the model, mapped to the entity of their @template ("" when none). */

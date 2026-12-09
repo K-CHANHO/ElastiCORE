@@ -985,7 +985,7 @@ The status codes are the same as before.
   `error/404.html`) as it is.
 - The **404 with an empty body** that `findById` and `delete` of a generated controller used to answer for a row that does not exist now has the same shape
   (`NotFoundException`, `"code": "not-found"`, `"detail": "Item not found"`). `NotFoundException` is `@ResponseStatus(404)`, so
-  it is a 404 even if you turn off `spring-api-errors` (the body is Spring Boot's).
+  it is a 404 even if you turn off `spring-api-errors` (the body is Spring Boot's). `BadRequestException` is `@ResponseStatus(400)` the same way.
 - **To answer differently**, handle that exception in `ShopApiErrors` - that file is called first. A company-wide
   `@RestControllerAdvice` also comes before the handler that `RequestShapeErrors` registers (`RequestShapeAdvice`) (that handler is last). To be sure, put `@Order` on the common
   advice.
@@ -1083,6 +1083,7 @@ With no `Accept-Language`, or a language with no translation, it is (the field b
 | `upstream` | A call to another system failed (`PortCallException`, 502) | - |
 | `unreadable`, `method-not-allowed`, `unsupported-media-type`, `not-acceptable` | Refusal before the controller (`RequestShapeErrors`; title `error.<code>.title`, sentence `error.<code>`) | 405 `{0}` method, 415 `{0}` body format, 406 `{0}` formats it can give |
 | `error.no-such-path`, `error.missing-value` | The sentence for a path that does not exist (404 `not-found`), the field message for a missing parameter | `{0}` path / - |
+| `page.number-min`, `page.size-min`, `page.size-max` | A search's page refused by `PageableObject.getPageable()` (400, title `error.bad-request.title`): a negative `pageNumber`, a `pageSize` below 1, one above the search's maximum | `{0}` the number asked for; `.size-max`: `{0}` the maximum, `{1}` the size asked for - numbers as written (`1000`); the values come as text, so write `{0}`: a `{0,number}` cannot format them and the English sentence is said |
 | `typeMismatch.<field>` | The field message for a value the type does not accept. `typeMismatch.lines[0].quantity` is that line only, `typeMismatch.lines.quantity` is all lines. If neither exists, the message the type refused with (`Quantity`, `fromCode` of an enum - English), and if that does not exist either, `error.type.number` / `.boolean` / `.text` / `.datetime` / `.enum` / `.other` | `{0}` of `.enum` is the allowed values |
 | (hand-written code) | The message code given to a hand-written refusal (below) | the values given |
 
@@ -1198,6 +1199,7 @@ message codes (`Size.keyword`, `NotNull.customerDTO.login`, `NotNull` ...).
 an attribute left at its default (`Size`'s `min` 0) and `inclusive` left out, `{}` when there is none (`NotNull`, a `typeMismatch`, a constraint of your own).
 A message that says `{0}` (`Size.keyword={0}: up to {1} characters`) names the field by its label in the response language
 (`ProductSrchDTO.keyword` in the label bundle: `@label(en=...)`, the "--" text); without a label, the property name, as before.
+A field the DTO declares again needs its own label, or `{0}` says the property name.
 A nested path (`lines[0].quantity`) takes the element type's label (`OrderLineDTO.quantity`); a name the application gave the field
 in its messages (`keyword=...`, Spring's way) is kept. `field` and the `detail`/`errors` prefix stay the property path. Only a constraint's error of a
 field gets the label: a `typeMismatch` or a `@RequestParam` keeps the name.

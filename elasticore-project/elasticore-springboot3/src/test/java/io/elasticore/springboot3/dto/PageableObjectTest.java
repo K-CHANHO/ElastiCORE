@@ -97,6 +97,37 @@ class PageableObjectTest {
                 .hasMessage("pageSize must be at most 1000, not 100000000");
     }
 
+    /**
+     * Each refusal says its code, so a translation (page.size-max in a _ko bundle) can say it, with the numbers as
+     * text: a translation says 1000 and 100000000 as written, never 1,000 - in any language.
+     */
+    @Test
+    @DisplayName("each refusal has a message code and its numbers as written")
+    void eachRefusalHasACode() {
+        assertThatThrownBy(() -> new BoundedSearch(100000000).getPageable())
+                .isInstanceOfSatisfying(BadRequestException.class, refused -> {
+                    assertThat(refused.getCode()).isEqualTo("page.size-max");
+                    assertThat(refused.getArgs()).containsExactly("1000", "100000000");
+                });
+        assertThatThrownBy(() -> new SmallSearch(51).getPageable())
+                .isInstanceOfSatisfying(BadRequestException.class, refused -> {
+                    assertThat(refused.getCode()).isEqualTo("page.size-max");
+                    assertThat(refused.getArgs()).containsExactly("50", "51");
+                });
+        assertThatThrownBy(() -> new Search(-1000, 20).getPageable())
+                .isInstanceOfSatisfying(BadRequestException.class, refused -> {
+                    assertThat(refused.getCode()).isEqualTo("page.number-min");
+                    assertThat(refused.getArgs()).containsExactly("-1000");
+                    assertThat(refused).hasMessage("pageNumber must be 0 or more, not -1000");
+                });
+        assertThatThrownBy(() -> new Search(0, -1000).getPageable())
+                .isInstanceOfSatisfying(BadRequestException.class, refused -> {
+                    assertThat(refused.getCode()).isEqualTo("page.size-min");
+                    assertThat(refused.getArgs()).containsExactly("-1000");
+                    assertThat(refused).hasMessage("pageSize must be 1 or more, not -1000");
+                });
+    }
+
     @Test
     @DisplayName("a 2.x search DTO says no maximum and pages as it did")
     void aTwoXDtoPagesAsBefore() {

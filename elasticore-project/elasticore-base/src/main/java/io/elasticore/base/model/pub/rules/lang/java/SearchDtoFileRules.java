@@ -112,8 +112,9 @@ public class SearchDtoFileRules implements CodeRules {
     }
 
     /**
-     * maxPageSize() where the search's maximum is not PageableObject's 1000: @expose(maxPageSize=N), or a default
-     * page size above 1000. getPageable() answers a larger page with a 400.
+     * maxPageSize() where the search's maximum is not PageableObject's 1000: @expose(maxPageSize=N), else the
+     * domain's env.yml config: maxPageSize, or a default page size above 1000. getPageable() answers a larger page
+     * with a 400.
      */
     static void maxPageSize(EntitySpec e, CodeTemplate.Paragraph body) {
         if (!e.overridesMaxPageSize()) return;
