@@ -12,6 +12,7 @@ import io.elasticore.base.model.entity.EntityAnnotation;
 import io.elasticore.base.model.entity.BaseFieldType;
 import io.elasticore.base.model.entity.Entity;
 import io.elasticore.base.model.entity.Field;
+import io.elasticore.base.model.entity.TypeInfo;
 import io.elasticore.base.model.enums.EnumConstant;
 import io.elasticore.base.model.enums.EnumModel;
 import io.elasticore.base.model.relation.ModelRelationship;
@@ -1139,8 +1140,17 @@ public class SrcFilePublisher {
                 if (!dto.getMetaInfo().hasMetaAnnotation(DataTransferAnnotation.META_SEARCHABLE)) {
                     // Mark as auto-added nested relation field so the OpenAPI schema can
                     // document it as READ_ONLY (input goes through the flattened FK id field).
-                    Annotation autoRelAnt = Annotation.create(DataTransferAnnotation.META_AUTO_RELATION);
-                    antMp.put(autoRelAnt.getName(), autoRelAnt);
+                    // An embedded value has no FK id field: its nested DTO is the only input, and
+                    // the mapper reads it back only when @dtype names a DTO it finds (otherwise
+                    // toEntity skips the field): the value test and DTO lookup of MapperSrcPublisher.
+                    String dtoType = f.getAnnotationValue(EntityAnnotation.DTO_TYPE);
+                    boolean readBack = isEmbeddable
+                            && StringUtils.hasValue(dtoType)
+                            && findDTO(TypeInfo.getParameterTypeName(dtoType)) != null;
+                    if (!readBack) {
+                        Annotation autoRelAnt = Annotation.create(DataTransferAnnotation.META_AUTO_RELATION);
+                        antMp.put(autoRelAnt.getName(), autoRelAnt);
+                    }
 
                     Field dtoField = Field.builder()
                             .name(f.getName())
