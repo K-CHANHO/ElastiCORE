@@ -14,8 +14,9 @@
   mark is right and stays: the 2.x mapper copies such a field into the DTO (`toDTO`) but not back. Toward the entity
   it looks for the DTO that `@dtype` names - without a value, one named after the type (`BusinessInfo`) - finds none
   and skips the field (`MapperSrcPublisher`, in the `mapping` method with an `EntityManager` too), so a request cannot
-  set it. The new check takes the mapper's steps: `@dtype` has a value, and `findDTO` finds the DTO it names. Issue 484
-  is about how the rule engine (v3 and the 2.x-compatible output) writes the field without `@dtype`.
+  set it. The new check copies the mapper's value test and DTO lookup: `@dtype` has a value, and `findDTO` finds the
+  DTO it names. Issue 484 is about how the rule engine (v3 and the 2.x-compatible output) writes the field without
+  `@dtype`.
 - After: the 2.x `CustomerDTO` has `@Schema(description = "bizInfo"  )` on `private BusinessInfoDTO bizInfo;`, as an
   inheriting entity's DTO already had. A `@ManyToOne`/`@OneToOne` nested DTO keeps `accessMode = READ_ONLY`, and so
   does an embedded value without `@dtype` (`Plain.bizInfo: BusinessInfo @Embedded`) or whose `@dtype` names no DTO

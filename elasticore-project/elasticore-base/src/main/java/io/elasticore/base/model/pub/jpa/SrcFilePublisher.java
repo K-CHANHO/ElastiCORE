@@ -1142,7 +1142,7 @@ public class SrcFilePublisher {
                     // document it as READ_ONLY (input goes through the flattened FK id field).
                     // An embedded value has no FK id field: its nested DTO is the only input, and
                     // the mapper reads it back only when @dtype names a DTO it finds (otherwise
-                    // toEntity skips the field). Same steps as MapperSrcPublisher.makeMappingCode.
+                    // toEntity skips the field): the value test and DTO lookup of MapperSrcPublisher.
                     String dtoType = f.getAnnotationValue(EntityAnnotation.DTO_TYPE);
                     boolean readBack = isEmbeddable
                             && StringUtils.hasValue(dtoType)
