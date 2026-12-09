@@ -15,15 +15,25 @@ public interface PageableObject extends SortableObject {
 
     /**
      * Creates a Pageable instance using the current pagination and sorting configuration.
-     * A negative page, an empty one or one larger than {@link #maxPageSize()} is the caller's mistake: a 400.
+     * A negative page, an empty one or one larger than {@link #maxPageSize()} is the caller's mistake: a 400,
+     * said by its code ({@code page.number-min}, {@code page.size-min}, {@code page.size-max}) in the request's
+     * language. The numbers go as text, so a sentence says 1000 as written, never 1,000.
      *
      * @return Pageable instance with page number, page size, and optional sorting
      */
     default Pageable getPageable() {
-        if (getPageNumber() < 0) throw new BadRequestException("pageNumber must be 0 or more, not " + getPageNumber());
-        if (getPageSize() < 1) throw new BadRequestException("pageSize must be 1 or more, not " + getPageSize());
+        if (getPageNumber() < 0)
+            throw new BadRequestException(
+                    "page.number-min", "pageNumber must be 0 or more, not {0}", String.valueOf(getPageNumber()));
+        if (getPageSize() < 1)
+            throw new BadRequestException(
+                    "page.size-min", "pageSize must be 1 or more, not {0}", String.valueOf(getPageSize()));
         if (getPageSize() > maxPageSize())
-            throw new BadRequestException("pageSize must be at most " + maxPageSize() + ", not " + getPageSize());
+            throw new BadRequestException(
+                    "page.size-max",
+                    "pageSize must be at most {0}, not {1}",
+                    String.valueOf(maxPageSize()),
+                    String.valueOf(getPageSize()));
         Sort sort = getSort();
         if(sort!=null)
             return PageRequest.of(getPageNumber(), getPageSize(), getSort());

@@ -34,6 +34,9 @@ AuditLog:
   `getPageable()` checks it, so every search - JPA, MyBatis, MongoDB, the ports that page with a search DTO - is bounded.
 - `POST /export` (`methods="...,export"`) reads the rows in pages no larger than `maxPageSize`; its own row limit is unchanged.
 - A value that is not a whole number 1 or more is a DSL warning, and the search keeps 1000.
+- The refusal's `code` is `page.size-max` (`page.size-min` below 1, `page.number-min` for a negative page); its English
+  sentence is in the domain's `<domain>-messages.properties`, so a translation beside it says it
+  (`elasticore-rule-guide.md` "The code scheme").
 - On the runtime library's `io.elasticore.springboot3.dto.PageableObject` (`interface.pageable` in env.yml) every 3.0
   search DTO writes its `maxPageSize()`, 1000 included; the interface's own has no bound, so 2.x code on it pages as before.
 - A project that names its own pageable interface in env.yml (`interface.pageable`, not the runtime library's)

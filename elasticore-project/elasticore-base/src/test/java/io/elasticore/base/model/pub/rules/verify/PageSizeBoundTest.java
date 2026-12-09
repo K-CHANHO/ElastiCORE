@@ -27,7 +27,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * A search page has an upper bound: getPageable() answers a pageSize above the search's maximum with a 400, as it
  * answers one below 1. The maximum is 1000, or @expose(maxPageSize=N), and never less than the search's own default
- * page size - in the 3.0 code of every mode, language and architecture. The 2.x-compatible code stays as it was.
+ * page size - in the 3.0 code of every mode, language and architecture. Each refusal has a message code (page.*) with
+ * its default sentence in the domain's bundle. The 2.x-compatible code stays as it was.
  */
 public class PageSizeBoundTest {
 
@@ -145,10 +146,23 @@ public class PageSizeBoundTest {
 
         String pageable = found(project, "PageableObject.java");
         assertTrue(pageable.contains("if (getPageSize() > maxPageSize())"), pageable);
+        // Each refusal by its code, the values as text: a number is said as written (1000, not 1,000).
+        String oneLine = pageable.replaceAll("\\s+", " ");
         assertTrue(
-                pageable.contains("\"pageSize must be at most \" + maxPageSize() + \", not \" + getPageSize()"),
+                oneLine.contains(
+                        "new BadRequestException(\"page.number-min\", \"pageNumber must be 0 or more, not {0}\","
+                                + " String.valueOf(getPageNumber()))"),
+                pageable);
+        assertTrue(
+                oneLine.contains("new BadRequestException(\"page.size-min\", \"pageSize must be 1 or more, not {0}\","
+                        + " String.valueOf(getPageSize()))"),
+                pageable);
+        assertTrue(
+                oneLine.contains("new BadRequestException(\"page.size-max\", \"pageSize must be at most {0}, not {1}\","
+                        + " String.valueOf(maxPageSize()), String.valueOf(getPageSize()))"),
                 pageable);
         assertTrue(pageable.contains("default int maxPageSize() {\n        return 1000;"), pageable);
+        theBundleSaysThePageRefusals(project);
 
         // 1000 is the interface's own: nothing to say.
         assertFalse(found(project, "PbPlainSrchDTO.java").contains("maxPageSize"));
@@ -173,13 +187,38 @@ public class PageSizeBoundTest {
 
         String pageable = found(project, "PageableObject.kt");
         assertTrue(pageable.contains("if (pageSize > maxPageSize())"), pageable);
-        assertTrue(pageable.contains("\"pageSize must be at most \" + maxPageSize() + \", not $pageSize\""), pageable);
+        String oneLine = pageable.replaceAll("\\s+", " ");
+        assertTrue(
+                oneLine.contains("BadRequestException(\"page.number-min\", \"pageNumber must be 0 or more, not {0}\","
+                        + " pageNumber.toString())"),
+                pageable);
+        assertTrue(
+                oneLine.contains("BadRequestException(\"page.size-min\", \"pageSize must be 1 or more, not {0}\","
+                        + " pageSize.toString())"),
+                pageable);
+        assertTrue(
+                oneLine.contains("BadRequestException(\"page.size-max\", \"pageSize must be at most {0}, not {1}\","
+                        + " maxPageSize().toString(), pageSize.toString())"),
+                pageable);
         assertTrue(pageable.contains("fun maxPageSize(): Int = 1000"), pageable);
+        theBundleSaysThePageRefusals(project);
 
         assertFalse(found(project, "PbPlainSrchDTO.kt").contains("maxPageSize"));
         assertTrue(found(project, "PbSmallSrchDTO.kt").contains("override fun maxPageSize(): Int = 50"));
         assertTrue(found(project, "PbWideSrchDTO.kt").contains("override fun maxPageSize(): Int = 2000"));
         assertTrue(found(project, "PbBelowSrchDTO.kt").contains("override fun maxPageSize(): Int = 100"));
+    }
+
+    /**
+     * The domain's bundle has the three page refusals among the codes every domain shares, in the English the answer
+     * had, so a translation beside it (pbdesk-messages_ko.properties) says them in its language.
+     */
+    private static void theBundleSaysThePageRefusals(File project) throws IOException {
+        java.util.Properties bundle = new java.util.Properties();
+        bundle.load(new java.io.StringReader(found(project, "pbdesk-messages.properties")));
+        assertEquals("pageNumber must be 0 or more, not {0}", bundle.getProperty("page.number-min"));
+        assertEquals("pageSize must be 1 or more, not {0}", bundle.getProperty("page.size-min"));
+        assertEquals("pageSize must be at most {0}, not {1}", bundle.getProperty("page.size-max"));
     }
 
     /** The export reads pages of 500; under maxPageSize=100 it asks for pages the search answers. */
