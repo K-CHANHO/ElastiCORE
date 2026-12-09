@@ -185,6 +185,15 @@ public class PageSizeBoundTest {
         assertTrue(out.contains("[PbWrong] @expose(maxPageSize=lots): maxPageSize is a whole number 1 or more;"), out);
         assertFalse(out.contains("@expose(maxPageSize=...)"), out);
         assertFalse(out.contains("[PbSmall] @expose(maxPageSize"), out);
+
+        // env.yml config: maxPageSize bounds this output's searches too, those of an entity and of none.
+        File bounded = project(mode);
+        domainConfig(bounded, "    maxPageSize: 80\n");
+        searchOfNoEntity(bounded);
+        assertEquals(0, run(bounded, "java", architecture, "elasticore.rules.v3", new ByteArrayOutputStream()));
+        assertEquals(Integer.valueOf(80), maximumOf(found(bounded, "PbPlainSrchDTO.java")));
+        assertEquals(Integer.valueOf(80), maximumOf(found(bounded, "PbFreeSrchDTO.java")));
+        assertEquals(Integer.valueOf(50), maximumOf(found(bounded, "PbSmallSrchDTO.java")));
     }
 
     private void kotlinAlike(String mode, String architecture) throws Exception {
@@ -213,6 +222,16 @@ public class PageSizeBoundTest {
         assertTrue(found(project, "PbSmallSrchDTO.kt").contains("override fun maxPageSize(): Int = 50"));
         assertTrue(found(project, "PbWideSrchDTO.kt").contains("override fun maxPageSize(): Int = 2000"));
         assertTrue(found(project, "PbBelowSrchDTO.kt").contains("override fun maxPageSize(): Int = 100"));
+
+        File bounded = project(mode);
+        domainConfig(bounded, "    maxPageSize: 80\n");
+        searchOfNoEntity(bounded);
+        assertEquals(0, run(bounded, "kotlin", architecture, "elasticore.rules.v3", new ByteArrayOutputStream()));
+        String plain = found(bounded, "PbPlainSrchDTO.kt");
+        assertTrue(plain.contains("override fun maxPageSize(): Int = 80"), plain);
+        String free = found(bounded, "PbFreeSrchDTO.kt");
+        assertTrue(free.contains("override fun maxPageSize(): Int = 80"), free);
+        assertTrue(found(bounded, "PbSmallSrchDTO.kt").contains("override fun maxPageSize(): Int = 50"));
     }
 
     /**
@@ -337,6 +356,25 @@ public class PageSizeBoundTest {
         assertNull(maximumOf(found(project, "PbFreeSrchDTO.java")));
         assertEquals(Integer.valueOf(50), maximumOf(found(project, "PbSmallSrchDTO.java")));
         assertTrue(found(project, "PbDumpController.java").contains("searchDTO.setPageSize(size);"));
+    }
+
+    /** A domain of no entity: its search DTOs read config: maxPageSize all the same, so one that is no number is said. */
+    @Test
+    public void aDomainOfNoEntityIsWarnedToo() throws Exception {
+        String warning = "[pbdesk] env.yml config.maxPageSize=lots: maxPageSize is a whole number 1 or more; the"
+                + " searches answer pages of up to 1000.";
+        for (String language : new String[] {"kotlin", "java"}) {
+            File project = project("jpa");
+            Files.delete(new File(project, "src/main/resources/blueprint/pbdesk/model/model.yml").toPath());
+            domainConfig(project, "    maxPageSize: lots\n");
+            searchOfNoEntity(project);
+            ByteArrayOutputStream log = new ByteArrayOutputStream();
+            assertEquals(0, run(project, language, "layered", "elasticore.rules.v3", log));
+
+            String out = new String(log.toByteArray(), StandardCharsets.UTF_8);
+            assertTrue(out.contains(warning), language + ": " + out);
+            assertEquals(out.indexOf(warning), out.lastIndexOf(warning), out);
+        }
     }
 
     /** blueprint/env.yml holds it for every domain of the folder; a domain's own env.yml wins. */

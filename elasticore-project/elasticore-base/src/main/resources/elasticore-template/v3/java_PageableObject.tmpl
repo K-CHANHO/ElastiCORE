@@ -40,8 +40,8 @@ public interface PageableObject extends SortableObject {
     }
 
     /**
-     * The largest page a search answers: 1000, or what the search DTO says - @expose(maxPageSize=N), never
-     * less than its own default page size.
+     * The largest page a search answers: 1000, or what the search DTO says - @expose(maxPageSize=N), else the
+     * domain's env.yml config: maxPageSize, never less than its own default page size.
      */
     default int maxPageSize() {
         return 1000;

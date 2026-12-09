@@ -1317,7 +1317,7 @@ config:
 - 검색 자신의 기본 페이지 크기보다 작아지지 않습니다: `@expose(pageSize=300)` 인 엔티티는 300 까지 답합니다.
 - 도메인의 `env.yml` 에, 또는 폴더의 모든 도메인을 위해 `blueprint/env.yml` 에 씁니다(1-1 절). 도메인 자신의 값이 이깁니다.
 - 1 이상의 정수가 아닌 값은 `DSL_WARN`(`env.yml config.maxPageSize=lots: ...`)이고, 검색은 1000 을 유지합니다.
-- 예제: `PageSizeBoundTest`(50 과 100 인 엔티티와 엔티티 없는 검색 DTO 옆의 80, 기본 페이지 크기보다 작은 값, `blueprint/env.yml` 의 값, 숫자가 아닌 값).
+- 예제: `PageSizeBoundTest`(테스트가 생성하는 모드·언어·아키텍처마다 50 과 100 인 엔티티와 엔티티 없는 검색 DTO 옆의 80, 기본 페이지 크기보다 작은 값, `blueprint/env.yml` 의 값, 엔티티 없는 도메인에서도 숫자가 아닌 값).
 
 ## 7. apiPath 설정
 

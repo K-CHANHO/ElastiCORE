@@ -1317,7 +1317,7 @@ config:
 - Never below a search's own default page size: an entity with `@expose(pageSize=300)` answers up to 300.
 - Written in the domain's `env.yml`, or in `blueprint/env.yml` for every domain of the folder (section 1-1); the domain's own value wins.
 - A value that is not a whole number 1 or more is a `DSL_WARN` (`env.yml config.maxPageSize=lots: ...`), and the searches keep 1000.
-- Example: `PageSizeBoundTest` (80 beside entities of 50 and 100 and a search DTO of no entity, a value below the default page size, one in `blueprint/env.yml`, one that is no number).
+- Example: `PageSizeBoundTest` (80 beside entities of 50 and 100 and a search DTO of no entity, in each mode, language and architecture it generates; a value below the default page size, one in `blueprint/env.yml`, one that is no number, in a domain of no entity too).
 
 ## 7. apiPath setting
 
