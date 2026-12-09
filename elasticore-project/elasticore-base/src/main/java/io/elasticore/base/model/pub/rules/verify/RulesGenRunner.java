@@ -2217,24 +2217,29 @@ public final class RulesGenRunner {
      * where the entity is. Declared in another domain, it gets no toSpec and searches by nothing.
      */
     private static void warnSearchedElsewhere(io.elasticore.base.model.dto.DataTransfer dto, String entityName) {
-        String named = dto.getMetaInfo().getMetaAnnotationValue("searchable.entity");
+        String named = dto.getMetaInfo()
+                .getMetaAnnotationValue(io.elasticore.base.model.dto.DataTransferAnnotation.META_SEARCHABLE_NAME);
         if (named == null || named.isEmpty()) return;
         String domain = dto.getIdentity().getDomainId();
         String home = SpecFactory.domainOfEntity(entityName);
         // Another model of the same domain: not this warning's case.
         if (home != null && home.equals(domain)) return;
         String dtoName = dto.getIdentity().getName();
+        // Quoted as written: @searchable(entity=X), or @searchable(X) as entity @dto declares its search DTO.
+        String written = dto.getMetaInfo().getMetaAnnotationValue("searchable.entity") == null
+                ? entityName
+                : "entity=" + entityName;
         io.elasticore.base.model.pub.rules.SourceCode.dslWarnOnce(
                 home == null
                         ? String.format(
-                                "[%s] %s @searchable(entity=%s): no domain declares an entity %s, so nothing is"
+                                "[%s] %s @searchable(%s): no domain declares an entity %s, so nothing is"
                                         + " searched by %s (no toSpec is written).",
-                                domain, dtoName, entityName, entityName, dtoName)
+                                domain, dtoName, written, entityName, dtoName)
                         : String.format(
-                                "[%s] %s @searchable(entity=%s): %s is declared in domain '%s', and a search DTO is"
+                                "[%s] %s @searchable(%s): %s is declared in domain '%s', and a search DTO is"
                                         + " searched only in its entity's domain - no toSpec is written for it here."
                                         + " Declare %s in domain '%s'.",
-                                domain, dtoName, entityName, entityName, home, dtoName, home));
+                                domain, dtoName, written, entityName, home, dtoName, home));
     }
 
     /** The entity-to-DTO half of a mapper section, for a @searchResult DTO without a @template. */

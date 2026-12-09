@@ -38,7 +38,8 @@ public class DeclaredSearchDtoRelationTest {
             "      name: string(100)",
             "");
 
-    private static final String SALES = String.join("\n",
+    private static final String SALES = String.join(
+            "\n",
             "entity:",
             "  Branch:",
             "    meta: entity @expose(20)",
@@ -56,17 +57,33 @@ public class DeclaredSearchDtoRelationTest {
             "    fields:",
             "      deliveryId: long @id @sequence",
             "      branch: Branch! @search(eq)",
+            "  Vendor:",
+            "    meta: entity @dto",
+            "    fields:",
+            "      vendorId: long @id @sequence",
+            "      vendorNm: string(50)",
             "dto:",
             "  SaleSrchDTO:",
             "    meta: dto @searchable(entity=Sale, pageable=true)",
             "    fields:",
             "      saleNo: string",
+            "  BranchQuery:",
+            "    meta: dto @searchable(Branch)",
+            "    fields:",
+            "      branchId: long @search(eq)",
+            "  CompanyQuery:",
+            "    meta: dto @searchable(Company)",
+            "    fields:",
+            "      name: string(100) @search(like)",
             "");
 
     private static final List<File> projects = new ArrayList<File>();
 
     private static File compat;
     private static File clean;
+
+    /** What each run printed. */
+    private static final java.util.Map<File, String> logs = new java.util.HashMap<File, String>();
 
     @BeforeAll
     static void generate() throws Exception {
@@ -115,6 +132,33 @@ public class DeclaredSearchDtoRelationTest {
         }
     }
 
+    /**
+     * A search DTO declared with the positional @searchable(X) - the one entity @dto gets, or one written so - is
+     * searched by X, as 2.x reads it: the mapper has its toSpec, in the 2.x-compatible and the 3.0 output
+     * (issue 475). Read as @searchable(entity=X) only, it had none.
+     */
+    @Test
+    public void aPositionalSearchableIsSearchedByItsEntity() throws Exception {
+        for (File project : new File[] {compat, clean}) {
+            String mapper = found(project, "SalesMapper.java");
+            assertTrue(mapper.contains("public static Specification<Vendor> toSpec(VendorSrchDTO searchDTO,"), mapper);
+            assertTrue(mapper.contains("public static Specification<Branch> toSpec(BranchQuery searchDTO,"), mapper);
+        }
+    }
+
+    /** Declared in another domain than its entity, it is said as @searchable(entity=X) is, quoted as written. */
+    @Test
+    public void aPositionalSearchableOfAnotherDomainsEntityIsReported() {
+        for (File project : new File[] {compat, clean}) {
+            String log = logs.get(project);
+            assertTrue(
+                    log.contains("[sales] CompanyQuery @searchable(Company): Company is declared in domain"
+                            + " 'organization', and a search DTO is searched only in its entity's domain - no toSpec is"
+                            + " written for it here. Declare CompanyQuery in domain 'organization'."),
+                    log);
+        }
+    }
+
     private static File run(String name, boolean v3) throws Exception {
         File project = Files.createTempDirectory(name).toFile();
         projects.add(project);
@@ -125,8 +169,11 @@ public class DeclaredSearchDtoRelationTest {
                 "elasticore.rules.force", "elasticore.rules.v3", "elasticore.rules.v2", "elasticore.rules.ts"};
         String[] saved = new String[keys.length];
         for (int i = 0; i < keys.length; i++) saved[i] = System.getProperty(keys[i]);
+        java.io.PrintStream out = System.out;
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
         try {
             for (String k : keys) System.clearProperty(k);
+            System.setOut(new java.io.PrintStream(bytes, true, "UTF-8"));
             System.setProperty("elasticore.base.path", project.getAbsolutePath());
             System.setProperty("elasticore.architecture", "layered");
             System.setProperty("elasticore.language", "java");
@@ -134,6 +181,10 @@ public class DeclaredSearchDtoRelationTest {
             System.setProperty(v3 ? "elasticore.rules.v3" : "elasticore.rules.v2", "true");
             assertEquals(0, RulesGenRunner.run(new String[0]), "the run failed: " + project);
         } finally {
+            System.setOut(out);
+            String log = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+            out.print(log);
+            logs.put(project, log);
             for (int i = 0; i < keys.length; i++) {
                 if (saved[i] == null) System.clearProperty(keys[i]);
                 else System.setProperty(keys[i], saved[i]);
