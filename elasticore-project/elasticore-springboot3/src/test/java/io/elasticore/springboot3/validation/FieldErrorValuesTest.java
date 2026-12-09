@@ -63,6 +63,15 @@ public class FieldErrorValuesTest {
         public String slug;
     }
 
+    /**
+     * Named as the DTO the build writes for the crm model's Account - a request's body - so its
+     * labels are found by the DTO's key: AccountDTO.annualRevenue (issue 468).
+     */
+    public static class AccountDTO {
+        @Max(100)
+        public Long annualRevenue;
+    }
+
     public static class Opportunity {
         @Valid
         public List<Account> accounts = new ArrayList<Account>();
@@ -193,6 +202,24 @@ public class FieldErrorValuesTest {
                 "annualRevenue",
                 messages.fieldError(fieldError(revenue(101), "account", "annualRevenue"))
                         .get("field"));
+    }
+
+    /** A request's body is a DTO: its field is said by the label the build writes under the DTO's key. */
+    @Test
+    public void aDtosFieldIsSaidByItsLabel() {
+        AccountDTO body = new AccountDTO();
+        body.annualRevenue = 101L;
+        assertEquals("AccountDTO.annualRevenue", BeanValidation.labelKeyOf(violation(body)));
+        LocaleContextHolder.setLocale(Locale.ENGLISH);
+        assertEquals(
+                "Annual revenue can be at most 100",
+                messages.fieldError(fieldError(body, "accountDTO", "annualRevenue"))
+                        .get("message"));
+        LocaleContextHolder.setLocale(Locale.KOREAN);
+        assertEquals(
+                "연 매출은(는) 100 이하여야 합니다",
+                messages.fieldError(fieldError(body, "accountDTO", "annualRevenue"))
+                        .get("message"));
     }
 
     @Test

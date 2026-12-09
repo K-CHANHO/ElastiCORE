@@ -9,6 +9,7 @@ import io.elasticore.base.model.entity.Field;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,7 +22,8 @@ import java.util.TreeSet;
  * {@code i18n/<domain>-labels.properties} holds every label as the "--" text
  * says it, {@code <domain>-labels_<language>.properties} the ones written in
  * that language. Keys: {@code Item} for a type's meta label, {@code Item.unitCost}
- * for a field's. A label with no translation falls back to the default file,
+ * for a field's - a DTO's by the DTO, {@code ItemDTO.unitCost}, for every field it
+ * carries. A label with no translation falls back to the default file,
  * as a ResourceBundle does. An enumeration with label_en, label_ja columns
  * (EnumLabelColumns) adds {@code Status.ACTIVE} for each constant - by the
  * constant's name - and is reason enough to write the bundle.
@@ -30,7 +32,7 @@ public final class LabelCatalog {
 
     private LabelCatalog() {}
 
-    /** A type of the model: its name, its meta line and the fields it declares. */
+    /** A type of the model: its name, its meta line and its fields - for a DTO, every field it carries. */
     private static final class Type {
         final String name;
         final MetaInfo meta;
@@ -232,7 +234,7 @@ public final class LabelCatalog {
                     model.getDataTransferModels().getItems();
             for (int i = 0; i < items.size(); i++) {
                 io.elasticore.base.model.dto.DataTransfer m = items.get(i);
-                out.add(new Type(m.getIdentity().getName(), m.getMetaInfo(), fields(m.getItems())));
+                out.add(new Type(m.getIdentity().getName(), m.getMetaInfo(), dtoFields(m)));
             }
         }
         if (model.getEnumModels() != null) {
@@ -257,6 +259,25 @@ public final class LabelCatalog {
                         translations.isEmpty() ? Collections.<String, String>emptyMap() : own,
                         own));
             }
+        }
+        return out;
+    }
+
+    /**
+     * A DTO's fields: its own, as before (what it declares; a generated DTO's
+     * relations and enumerations), then each field it takes from its entity or
+     * {@code @template} under a name it does not hold, with the label it has there.
+     * The runtime says a field of a request by the DTO's key ({@code ItemDTO.name},
+     * BeanValidation.labelKeyOf), so a field the DTO takes needs one too; a field the
+     * DTO declares keeps its own label, or none (issue 468).
+     */
+    private static List<Field> dtoFields(io.elasticore.base.model.dto.DataTransfer dto) {
+        List<Field> out = fields(dto.getItems());
+        Set<String> declared = new HashSet<String>();
+        for (Field f : out) declared.add(f.getName());
+        for (Object each : dto.getAllFieldListMap().getList()) {
+            Field f = (Field) each;
+            if (declared.add(f.getName())) out.add(f);
         }
         return out;
     }

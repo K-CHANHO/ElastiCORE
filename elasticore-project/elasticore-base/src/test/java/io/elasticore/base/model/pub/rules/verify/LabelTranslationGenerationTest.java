@@ -76,6 +76,72 @@ public class LabelTranslationGenerationTest {
         }
     }
 
+    /** A DTO generated from the entity (ItemDTO, ItemSrchDTO) and one declared with @template (PostDTO). */
+    private static final String DTOS = String.join(
+            "\n",
+            "entity:",
+            "  Item:",
+            "    meta: entity @root @expose(methods=\"create,search\") -- Item",
+            "    fields:",
+            "      itemId: long @id @sequence",
+            "      name:   string(50)! @label(en=Item name) -- 상품 이름",
+            "      status: ItemStatus @label(en=Status) -- 상태",
+            "  Post:",
+            "    meta: entity @root -- 글",
+            "    fields:",
+            "      postId: long @id @sequence",
+            "      title:  string(100)! @label(en=Title) -- 제목",
+            "      body:   text @label(en=Body) -- 본문",
+            "      memo:   string(200) @label(en=Memo) -- 메모",
+            "dto:",
+            "  PostDTO:",
+            "    meta: dto @template(Post)",
+            "    fields:",
+            "      body: text @label(en=Text) -- 내용",
+            "      memo: string(100)",
+            "enumeration:",
+            "  ItemStatus:",
+            "    meta: enum @db(code) @json(code)",
+            "    fields:",
+            "      code: string(1) @code",
+            "    enum:",
+            "      ON: O",
+            "      OFF: F",
+            "");
+
+    /**
+     * The runtime says a field of a request by the DTO's key, ItemDTO.name (issue 468): every field a DTO
+     * carries has one, with the label of the field it comes from - the entity's for a generated DTO, the
+     * template's for a declared one - unless the DTO declares the field itself.
+     */
+    @Test
+    public void everyFieldOfADtoHasTheLabelOfTheFieldItComesFrom() throws Exception {
+        File project = generate(DTOS);
+        try {
+            Properties en = bundle(project, "desk-labels_en.properties");
+            assertEquals("Item name", en.getProperty("Item.name"));
+            assertEquals("Item name", en.getProperty("ItemDTO.name"));
+            assertEquals("Item name", en.getProperty("ItemSrchDTO.name"));
+            assertEquals("Title", en.getProperty("PostDTO.title"));
+            assertEquals("Text", en.getProperty("PostDTO.body"), "the DTO's own label wins");
+            // An enumeration's field had its key in the generated DTOs already; it keeps it.
+            assertEquals("Status", en.getProperty("ItemDTO.status"));
+            assertEquals("Status", en.getProperty("ItemSrchDTO.status"));
+            // A field the DTO declares again without a label has none: its line replaces the template's
+            // field, and the TypeScript client and OpenAPI say the property name there too.
+            assertNull(en.getProperty("PostDTO.memo"));
+
+            Properties base = bundle(project, "desk-labels.properties");
+            assertEquals("상품 이름", base.getProperty("ItemDTO.name"));
+            assertEquals("제목", base.getProperty("PostDTO.title"));
+            assertEquals("내용", base.getProperty("PostDTO.body"));
+            assertEquals("상태", base.getProperty("ItemDTO.status"));
+            assertNull(base.getProperty("PostDTO.memo"));
+        } finally {
+            delete(project);
+        }
+    }
+
     @Test
     public void theTranslationsAreTheOssieSynonyms() throws Exception {
         File project = generate(TRANSLATED);
