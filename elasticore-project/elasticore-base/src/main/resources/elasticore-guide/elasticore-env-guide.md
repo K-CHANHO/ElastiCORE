@@ -1303,6 +1303,22 @@ config:
   field, required and lengths, the search's properties and a search by one, and each caller's `actions` with a call it
   allows and one it refuses, over HTTP).
 
+## 6-7. The largest page of a domain's searches (`maxPageSize`, 3.1)
+> **Works in:** v3 (JPA, MyBatis, MongoDB), Kotlin, layered/ddd/hexagonal · **Not in:** 2.x-compatible output (output = 'v2'), 2.x generator (no upper bound)
+
+```yaml
+config:
+  maxPageSize: 200         # every search of the domain answers pages of up to 200 rows (default 1000)
+```
+
+- The `@expose(maxPageSize=N)` of every entity of the domain that says none (`elasticore-annotation-guide.md`): its search
+  DTO's `maxPageSize()` returns it, and its `POST /export` reads pages no larger. An entity's own value wins, smaller or larger.
+- A search DTO that names no entity (`@searchable(pageSize=30)`, no `entity=`) takes it too, never below its own `pageSize`.
+- Never below a search's own default page size: an entity with `@expose(pageSize=300)` answers up to 300.
+- Written in the domain's `env.yml`, or in `blueprint/env.yml` for every domain of the folder (section 1-1); the domain's own value wins.
+- A value that is not a whole number 1 or more is a `DSL_WARN` (`env.yml config.maxPageSize=lots: ...`), and the searches keep 1000.
+- Example: `PageSizeBoundTest` (80 beside entities of 50 and 100 and a search DTO of no entity, in each mode, language and architecture it generates; a value below the default page size, one in `blueprint/env.yml`, one that is no number, in a domain of no entity too).
+
 ## 7. apiPath setting
 
 ```yaml

@@ -17,7 +17,7 @@ import java.util.TreeMap;
  * copies to {@code <domain>-messages_ko.properties}.
  *
  * The generated API error handler adds the codes every domain shares
- * ({@link #shared()}): not found, conflicts, validation, access.
+ * ({@link #shared()}): not found, conflicts, validation, access, a page's bounds.
  */
 public final class ErrorCatalog {
 
@@ -44,7 +44,8 @@ public final class ErrorCatalog {
 
     /**
      * The codes the generated API error handler uses for every domain:
-     * {@code error.<code>} for the detail, {@code error.<code>.title} for the title.
+     * {@code error.<code>} for the detail, {@code error.<code>.title} for the title;
+     * and {@code page.*}, the refusals of every domain's PageableObject.
      */
     public static Map<String, String> shared() {
         Map<String, String> m = new LinkedHashMap<String, String>();
@@ -82,6 +83,11 @@ public final class ErrorCatalog {
         detail(m, "type.datetime", "must be a date or time");
         detail(m, "type.enum", "must be one of: {0}");
         detail(m, "type.other", "has the wrong type");
+        // What a search's PageableObject.getPageable() refuses (400, title error.bad-request.title). The numbers
+        // come as text, so {0} and {1} say them as written: 1000, not 1,000.
+        m.put("page.number-min", "pageNumber must be 0 or more, not {0}");
+        m.put("page.size-min", "pageSize must be 1 or more, not {0}");
+        m.put("page.size-max", "pageSize must be at most {0}, not {1}");
         return m;
     }
 

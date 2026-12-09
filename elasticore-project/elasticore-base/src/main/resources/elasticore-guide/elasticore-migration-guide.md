@@ -178,6 +178,9 @@ list you keep by hand on a screen can read it instead (`elasticore-dsl-guide.md`
 
 ### Smaller changes
 
+- A search's page refusals (#469): a page number below 0, and a page size below 1 or above the search's maximum, answer
+  `code: page.number-min`, `page.size-min` or `page.size-max` instead of `bad-request`; the status (400), the title and the
+  English `detail` are unchanged. A client that keyed on `bad-request` there needs the new codes.
 - MyBatis and MongoDB: a search condition `@expose` derived that the mode cannot apply is left out without a warning; the
   generated files are the same (#408).
 - MongoDB: a model with an inverse one-to-one (`card: Card @OneToOne(mappedBy="holder")`) that stopped the build now builds;
