@@ -142,6 +142,68 @@ public class LabelTranslationGenerationTest {
         }
     }
 
+    /** Another domain, lib: a Book whose title has an English and a Japanese label. */
+    private static final String LIB = String.join(
+            "\n",
+            "entity:",
+            "  Book:",
+            "    meta: entity @root @expose(20) -- 책",
+            "    fields:",
+            "      bookId: long @id @sequence",
+            "      title:  string(100) @label(en=Title, ja=題名) -- 제목",
+            "");
+
+    /** desk: an English label of its own, no Japanese one, and a DTO of lib's Book. */
+    private static final String DESK_WITH_A_BOOK = String.join(
+            "\n",
+            "entity:",
+            "  Item:",
+            "    meta: entity @root @expose(20) -- 상품",
+            "    fields:",
+            "      itemId: long @id @sequence",
+            "      name:   string(50) @label(en=Item name) -- 상품 이름",
+            "dto:",
+            "  BookCardDTO:",
+            "    meta: dto @template(lib:Book)",
+            "");
+
+    /**
+     * A DTO that takes another domain's field gets its key in the files the domain writes for its own labels,
+     * never a file of its own: a desk-labels_ja file would make the runtime take Japanese as translated for desk,
+     * and say every other field and export column of a ja request by its property name.
+     */
+    @Test
+    public void anotherDomainsLabelAddsLinesNotFiles() throws Exception {
+        File project = Files.createTempDirectory("elcore-labels").toFile();
+        try {
+            domain(project, "lib", LIB, "jpa", "[hexagonal-springboot, ossie-export]");
+            generateInto(project, DESK_WITH_A_BOOK, "jpa", "hexagonal", "java", "[hexagonal-springboot, ossie-export]");
+            assertEquals("題名", bundle(project, "lib-labels_ja.properties").getProperty("Book.title"));
+            assertNull(find(project, "desk-labels_ja.properties"), "lib's Japanese label wrote a file for desk");
+            assertEquals("Title", bundle(project, "desk-labels_en.properties").getProperty("BookCardDTO.title"));
+            assertEquals("제목", bundle(project, "desk-labels.properties").getProperty("BookCardDTO.title"));
+        } finally {
+            delete(project);
+        }
+        // Without a translated label of its own, desk writes no bundle at all, as before.
+        project = Files.createTempDirectory("elcore-labels").toFile();
+        try {
+            domain(project, "lib", LIB, "jpa", "[hexagonal-springboot, ossie-export]");
+            generateInto(
+                    project,
+                    DESK_WITH_A_BOOK.replace(" @label(en=Item name)", ""),
+                    "jpa",
+                    "hexagonal",
+                    "java",
+                    "[hexagonal-springboot, ossie-export]");
+            assertTrue(find(project, "lib-labels.properties") != null);
+            assertNull(find(project, "desk-labels.properties"), "lib's labels wrote a bundle for desk");
+            assertNull(find(project, "desk-labels_en.properties"));
+        } finally {
+            delete(project);
+        }
+    }
+
     @Test
     public void theTranslationsAreTheOssieSynonyms() throws Exception {
         File project = generate(TRANSLATED);
@@ -267,23 +329,7 @@ public class LabelTranslationGenerationTest {
     private static void generateInto(
             File project, String model, String mode, String architecture, String language, String rules)
             throws Exception {
-        File dir = new File(project, "src/main/resources/blueprint/desk");
-        assertTrue(new File(dir, "model").isDirectory() || new File(dir, "model").mkdirs());
-        String env = String.join(
-                "\n",
-                "elasticore:",
-                "  enable: true",
-                "  config:",
-                "    domainName: desk",
-                "    framework: springboot",
-                "    mode: " + mode,
-                "    j2ee: jakarta",
-                rules == null ? "" : "    publisher:\n      rules: " + rules,
-                "  namespace:",
-                "    base: com.acme.desk",
-                "");
-        Files.write(new File(dir, "env.yml").toPath(), env.getBytes(StandardCharsets.UTF_8));
-        Files.write(new File(dir, "model/model.yml").toPath(), model.getBytes(StandardCharsets.UTF_8));
+        domain(project, "desk", model, mode, rules);
 
         String[] keys = {
             "elasticore.base.path", "elasticore.architecture", "elasticore.language", "elasticore.rules.force"
@@ -317,6 +363,27 @@ public class LabelTranslationGenerationTest {
         String log = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
         out.print(log);
         assertEquals(0, status, log);
+    }
+
+    /** A domain's env.yml and model, in the project's blueprint folder. */
+    private static void domain(File project, String name, String model, String mode, String rules) throws Exception {
+        File dir = new File(project, "src/main/resources/blueprint/" + name);
+        assertTrue(new File(dir, "model").isDirectory() || new File(dir, "model").mkdirs());
+        String env = String.join(
+                "\n",
+                "elasticore:",
+                "  enable: true",
+                "  config:",
+                "    domainName: " + name,
+                "    framework: springboot",
+                "    mode: " + mode,
+                "    j2ee: jakarta",
+                rules == null ? "" : "    publisher:\n      rules: " + rules,
+                "  namespace:",
+                "    base: com.acme." + name,
+                "");
+        Files.write(new File(dir, "env.yml").toPath(), env.getBytes(StandardCharsets.UTF_8));
+        Files.write(new File(dir, "model/model.yml").toPath(), model.getBytes(StandardCharsets.UTF_8));
     }
 
     private static void delete(File f) {

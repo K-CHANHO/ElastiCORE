@@ -1198,6 +1198,7 @@ HTTP/1.1 409                       (헤더 없음)
 기본값 그대로인 속성(`Size` 의 `min` 0)과 `inclusive` 는 빼고, 없으면 `{}` (`NotNull`, `typeMismatch`, 직접 만든 제약).
 `{0}` 을 쓰는 메시지(`Size.keyword={0}은(는) {1}자까지입니다`)는 필드를 응답 언어의 라벨로 부릅니다
 (라벨 번들의 `ProductSrchDTO.keyword`: `@label(en=...)`, "--" 문구). 라벨이 없으면 예전처럼 속성 이름입니다.
+DTO 가 엔티티나 `@template` 에서 가져온 필드는 거기의 라벨을 쓰고, DTO 가 다시 선언한 필드는 자기 라벨이 있어야 합니다 - 없으면 `{0}` 은 속성 이름입니다.
 중첩 경로(`lines[0].quantity`)는 요소 타입의 라벨(`OrderLineDTO.quantity`)이고, 애플리케이션이 메시지에 필드 이름을 적었다면
 (`keyword=...`, Spring 방식) 그 이름을 둡니다. `field` 와 `detail`/`errors` 의 앞부분은 속성 경로 그대로입니다. 라벨은 필드의
 제약 오류에만 붙습니다: `typeMismatch` 나 `@RequestParam` 은 이름 그대로입니다.
