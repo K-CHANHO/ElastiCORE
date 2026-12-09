@@ -27,8 +27,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * READ_ONLY. An embedded value has no key - its nested DTO is the only way a request sends it. The 2.x
  * generator documented it READ_ONLY as well, so Swagger UI left it out of the request body and client
  * generators made it read-only; an entity that inherited the field through {@code @extend} did not get the
- * mark. The rule engine never wrote it. A value whose {@code @dtype} names no DTO (none, or a bare {@code @dto} or
- * {@code @dtype}) keeps the mark: the 2.x mapper never copies it back into the entity, so a request cannot set it.
+ * mark. The rule engine never wrote it. A value whose {@code @dtype} names no DTO the model has (none, a bare
+ * {@code @dto} or {@code @dtype}, or a misspelled name) keeps the mark: the 2.x mapper never copies it back into the
+ * entity, so a request cannot set it.
  */
 public class EmbeddedDtoFieldTest {
 
@@ -71,6 +72,12 @@ public class EmbeddedDtoFieldTest {
             "    fields:",
             "      bareDtypeId: string(15) @id",
             "      bizInfo: BusinessInfo @Embedded @dtype",
+            "",
+            "  TypoDtype:",
+            "    meta: entity @expose",
+            "    fields:",
+            "      typoDtypeId: string(15) @id",
+            "      bizInfo: BusinessInfo @Embedded @dtype(BizInfoDTO)",
             "",
             "  Company:",
             "    meta: entity @expose",
@@ -120,13 +127,16 @@ public class EmbeddedDtoFieldTest {
         assertTrue(bizInfo.contains(READ_ONLY_BIZ_INFO), bizInfo);
     }
 
-    /** A bare @dto or @dtype names no DTO: the mapper tests the value, not the word, and skips the field as above. */
+    /**
+     * A bare @dto or @dtype, or one that names a DTO the model does not have (BizInfoDTO), names no DTO: the mapper
+     * finds none and skips the field as above.
+     */
     @Test
-    public void the2xDtoKeepsAnEmbeddedValueWithAnEmptyDtypeReadOnly() throws Exception {
+    public void the2xDtoKeepsAnEmbeddedValueWhoseDtypeNamesNoDtoReadOnly() throws Exception {
         File project = project();
         extract(project);
 
-        for (String name : new String[] {"BareDtoDTO.java", "BareDtypeDTO.java"}) {
+        for (String name : new String[] {"BareDtoDTO.java", "BareDtypeDTO.java", "TypoDtypeDTO.java"}) {
             String bizInfo = block(found(project, name), BIZ_INFO);
             assertTrue(bizInfo.contains(READ_ONLY_BIZ_INFO), name + ": " + bizInfo);
         }
@@ -147,7 +157,7 @@ public class EmbeddedDtoFieldTest {
      * The rule engine's 2.x-compatible output is the 2.x generator's, but for the generation stamp. The template has
      * no embeddable with a DTO (its Address has no @dto), so elcoreRulesCheck and elcoreTreeCheck never see this field.
      * PlainDTO, BareDtoDTO and BareDtypeDTO are not compared: the 2.x-compatible output leaves out an embedded field
-     * whose @dtype names no DTO (issue 484).
+     * without a @dtype value (issue 484). Nor is TypoDtypeDTO: that output writes the misspelled type as named.
      */
     @Test
     public void the2xDtosAreTheCompatibleOutput() throws Exception {
