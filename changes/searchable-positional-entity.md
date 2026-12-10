@@ -52,11 +52,12 @@
   JPA; layered Java and Kotlin over MyBatis and MongoDB; the TypeScript client), aggregate members under DDD and
   hexagonal (Java and Kotlin, JPA; Java over MyBatis and MongoDB), and `@sort` on a plain `entity @dto` and on a
   `dto @searchable(X)`: the files that differ are the ones listed above. Compiled (javac 17): the 2.x-compatible
-  output of `AggregateMemberSearchDtoTest`'s model without `NoteQuery` failed with 12
-  `no suitable method found for toSpec(...)` and compiles now (with `NoteQuery: dto @template(Note) @searchable` it
-  keeps 10 errors in `NoteCoreService`, `NoteDTO cannot be converted to NoteQuery`, before and after; 2.x's own
-  output has 3 there); the 3.0 layered, DDD and hexagonal Java outputs of the whole model, and the 2.x-compatible and
-  3.0 layered output of the issue's model with `Vendor`, compile.
+  output of `AggregateMemberSearchDtoTest`'s model without `NoteQuery` failed with 9
+  `no suitable method found for toSpec(...)` (`ProfileSrchDTO`, `NoteSrchDTO`, `LineQuery`, 3 each) and compiles now.
+  `NoteQuery: dto @template(Note) @searchable` brings 10 errors of its own in `NoteCoreService`
+  (`NoteDTO cannot be converted to NoteQuery`, ...), before and after, so the whole model has 19 before and 10 now
+  (2.x's own output has 3 there). The 3.0 layered, DDD and hexagonal Java outputs of the whole model, and the
+  2.x-compatible and 3.0 layered output of the issue's model with `Vendor`, compile.
   `elcoreRulesCheck -Pstrict` and `elcoreTreeCheck` report what they did.
 - Files: `SpecFactory.java` (`viewedEntityOf`), `RulesGenRunner.java` (`warnSearchedElsewhere`),
   `DddAggregateRules.java` (`ddd-search-dto`), `MapperSpecTest`, `DeclaredSearchDtoRelationTest`,
