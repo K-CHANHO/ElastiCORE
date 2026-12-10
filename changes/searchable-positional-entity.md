@@ -35,6 +35,42 @@
     DTO only when it names the member by `@template` or `@searchable(entity=X)`, as before.
   - A positional one declared in another domain than its entity is said as `@searchable(entity=X)` is, and the
     warning quotes the declaration as written (`@searchable(Company)`).
+  - The search DTO now has its entity's parent, so issue 483's rule reaches it: a field the entity inherits through
+    `@extend`, or from `X` of a `@rollup(entity=X)` without a key of its own, has the model's type in the 3.0 code, as
+    in the search DTO of an `@expose` child. Code that sets such a property with the DTO's type no longer compiles.
+    With `Agent: entity @dto @extend(Company)` and `bizInfo: BusinessInfo @Embedded @dtype(BusinessInfoDTO)` on
+    `Company`, `AgentSrchDTO.bizInfo` is `BusinessInfo`, with its import, where it was `BusinessInfoDTO`: in the Kotlin
+    code over JPA and the Java and Kotlin code over MongoDB, layered, hexagonal and DDD. So is `bizInfo` of
+    `RpGiftPayment: entity @rollup(entity=RpPayment, type=GIFT) @dto` in the Kotlin code over JPA; over MongoDB a
+    `@rollup` child has no parent and keeps the DTO's type. The Java code over JPA declared the model's type there
+    already, since #507 (`search-dto-model-type.md`). There the change reaches a property #507 leaves with its `@dtype`,
+    as a bare `@search`, which `toSpec` hands to `setSpec(sp, name, String)`: an inherited
+    `status: CompanyStatus @dtype(String) @search` is now `CompanyStatus` in `AgentSrchDTO`, and the new
+    `toSpec(AgentSrchDTO)` does not compile (`incompatible types: CompanyStatus cannot be converted to String`), as
+    `toSpec(SupplierSrchDTO)` of an `@expose` child does not, before and after. The Kotlin `toSpec` makes the same call
+    with `status`, now `CompanyStatus?` there too. MyBatis has no such search DTO: it refuses an `@extend` of an entity
+    that is not `@abstract` and a `@rollup`, and an `@abstract` parent's fields are not in the child's search DTO. The
+    2.x-compatible output declares the model's type for every field already (`v2-search-dto-model-type.md`).
+  - `@search(words: ...)` on a search DTO written `dto @searchable(X)` searches `X`'s text fields. Before, each path was
+    read against no entity and said (`VendorQuery.keyword @search(words: ...): vendorNm - the DTO names no entity, so
+    the search does not look there`), and the build stopped (`VendorQuery.keyword @search(words:...) names no text
+    field of the entity to search - name one, as @search(words:name, description)`). Now every output (2.x-compatible;
+    3.0 Java and Kotlin over JPA, Java over MyBatis and MongoDB; the TypeScript client) is the one
+    `@searchable(entity=Vendor)` gives: the 3.0 `toSpec` matches the words
+    (`Words.match(r, q, c, keyword, "vendorNm", "region")`), and the 2.x-compatible run says it does not search by them.
+  - A search through a relation to an encrypted field is refused there, as on a `@searchable(entity=X)` one (Java and
+    Kotlin over JPA, Java over MyBatis): `phone: string @ref(customer.phone) @search(eq)` of
+    `EnOrderFind: dto @searchable(EnOrder)` was generated without a word and now stops the build with
+    `EnOrderFind.phone: the search through customer.phone reaches EnCustomer.phone, which is encrypted - a search
+    through a relation compares the column, whose text differs each time, and finds nothing; search EnCustomer.phone
+    by its own @search(eq), on its entity`; a words path through it (`@search(words: memo, customer.phone)`) the same,
+    where the build stopped as for any words path above. So is a search of an encrypted field of `X` itself that its
+    column cannot answer, with the messages `@searchable(entity=X)` gives: `phone: string @search(like)`
+    (`@search(like) on phone, which is encrypted - an encrypted column is searched by equality only (@search(eq))`),
+    or `@search(eq)` where `X` does not mark the field `@search(eq)`
+    (`phone is encrypted and has no blind index to search by - mark it @search(eq) on the entity`; MyBatis says
+    `phone is encrypted, and an encrypted column is searched by equality only, ...` for both). Where `X` marks it, the
+    new `toSpec` compares its blind index (`c.equal(r.get("phoneBidx"), ...Bidx.of(phone))`).
   - The TypeScript client does not change (for a 3.0 and a 2.x-compatible server alike).
 - Who sees it: a model with a plain `entity @dto` (no `@expose`, `@service` or `@pageable`), or a search DTO written
   `@searchable(X)`. The templates and samples declare neither, so no committed file changes.
@@ -51,7 +87,13 @@
   and after: the issue's model with `Vendor: entity @dto` (2.x-compatible; 3.0 layered, hexagonal, DDD and Kotlin over
   JPA; layered Java and Kotlin over MyBatis and MongoDB; the TypeScript client), aggregate members under DDD and
   hexagonal (Java and Kotlin, JPA; Java over MyBatis and MongoDB), and `@sort` on a plain `entity @dto` and on a
-  `dto @searchable(X)`: the files that differ are the ones listed above. Compiled (javac 17): the 2.x-compatible
+  `dto @searchable(X)`: the files that differ are the ones listed above, the same on the current `main`. Also
+  generated before and after: `Agent` and the two `@rollup` children above (Java and Kotlin, layered, hexagonal and
+  DDD, over JPA, MyBatis and MongoDB, with an `@abstract` parent too; the 2.x-compatible output; the TypeScript
+  client), `Agent` with the inherited `status`, and `@search(words: ...)`, `@ref` and the encrypted fields above on a
+  `dto @searchable(X)`, against the same written `@searchable(entity=X)`: the search DTOs differ as said, and the
+  messages are the ones quoted. Compiled (javac 17): `Company` and `Agent` with the inherited `status`, the 3.0 layered
+  Java over JPA, has no error before and 1 now (`toSpec(AgentSrchDTO)`, above). The 2.x-compatible
   output of `AggregateMemberSearchDtoTest`'s model without `NoteQuery` failed with 9
   `no suitable method found for toSpec(...)` (`ProfileSrchDTO`, `NoteSrchDTO`, `LineQuery`, 3 each) and compiles now.
   `NoteQuery: dto @template(Note) @searchable` brings 10 errors of its own in `NoteCoreService`
