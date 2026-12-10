@@ -7,9 +7,11 @@
   `private BusinessInfoDTO bizInfo;` in the child's search DTO, with an `import ...dto.*;` 2.x does not write; in 2.x
   it is `private BusinessInfo bizInfo;`. A 2.x project moving to `elcore3` with `output = 'v2'` saw the type of the
   property change.
-- After: in the 2.x-compatible output the rule leaves the model's type, and the search DTO's import list takes the
-  packages of the model types, as 2.x's shadow model does (`SpecFactory`; only the 2.x-compatible file rules read
-  that list). The file is the one 2.x writes.
+- After: in the 2.x-compatible output the rule leaves the model's type, returning before it reads the `@dtype` (so
+  `inheritedKeepsTheModelType` and `readByToSpecAsTheModelType`, which it asks after, are reached by the 3.0 code
+  only and no longer ask for the output), and the search DTO's import list takes the packages of the model types, as
+  2.x's shadow model does (`SpecFactory`; only the 2.x-compatible file rules read that list). The file is the one 2.x
+  writes.
 - Not changed: the 3.0 Java and Kotlin search DTOs. There a field an `@extend` child inherits has the model's type
   (issue 483); a field of the entity's own keeps its `@dtype`, except in the Java code over JPA, where a property
   `toSpec` compares is declared with the model's type (`search-dto-model-type.md`); and one a search DTO declares

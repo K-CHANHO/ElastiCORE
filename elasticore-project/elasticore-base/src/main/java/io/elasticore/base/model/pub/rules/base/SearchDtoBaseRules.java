@@ -52,14 +52,13 @@ public class SearchDtoBaseRules implements CodeRules {
      * search property with the model's type (MapperSpecRules). The parent's own search DTO
      * searches such a relation by its flattened key (roleRoleId), which the child's fields
      * never got: they come with the parent's entity fields, not through the DTO's own. A
-     * field the search DTO declares itself is not inherited. The 3.0 Java and Kotlin code
-     * only: the 2.x-compatible output is left as it was, and so is the TypeScript client,
-     * which sends a relation by its key and has no interface for an embedded value of its
-     * own - it keeps the value's DTO.
+     * field the search DTO declares itself is not inherited. The Java and Kotlin code only:
+     * the TypeScript client sends a relation by its key and has no interface for an embedded
+     * value of its own - it keeps the value's DTO. The 2.x-compatible output, which declares
+     * the model's type for every field, never asks (srchdto-type returns first).
      */
     static boolean inheritedKeepsTheModelType(EntitySpec e, FieldSpec f) {
-        SourceCode c = ctx(e);
-        if (c.compatible() || c.syntax() == Syntax.TYPESCRIPT) return false;
+        if (ctx(e).syntax() == Syntax.TYPESCRIPT) return false;
         if (e.parentName() == null || f.declaredInDto()) return false;
         String declaring = f.declaringName();
         return declaring != null && !declaring.equals(e.getName());
@@ -75,12 +74,13 @@ public class SearchDtoBaseRules implements CodeRules {
      * itself, with the type it was written with (issue 483); and a @dtype toSpec already took - the model's own
      * type spelled out in full, or its primitive (int for Integer). The Java code over JPA only: MyBatis and
      * MongoDB read the property as it is declared, the TypeScript client describes the JSON with its own types,
-     * the 2.x-compatible output is left as it was, and so is the Kotlin code, whose toSpec reads the property
-     * into an untyped local that equal and in take whatever its type.
+     * and the Kotlin code's toSpec reads the property into an untyped local that equal and in take whatever its
+     * type. The 2.x-compatible output, which declares the model's type for every field, never asks (srchdto-type
+     * returns first).
      */
     static boolean readByToSpecAsTheModelType(EntitySpec e, FieldSpec f) {
         SourceCode c = ctx(e);
-        if (c.compatible() || c.syntax() != Syntax.JAVA) return false;
+        if (c.syntax() != Syntax.JAVA) return false;
         if (sameTypeAsTheModel(f.dtoTypeName(), f.typeName())) return false;
         // The search DTO an entity gets (@expose, entity @dto) holds the entity's non-base fields as its own
         // items, so only a search DTO the developer wrote declares fields of its own.
