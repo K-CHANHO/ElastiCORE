@@ -11,7 +11,9 @@
   2.x generator's `toSpec(XSrchDTO)` pair. The 3.0 Java and Kotlin mappers write it too, and the 3.0 search DTO lists
   what its sort may name (`sortableProperties`), as a search DTO declared `@searchable(entity=X)` already does. A
   positional one declared in another domain is said as `@searchable(entity=X)` is, and the warning quotes the
-  declaration as written.
+  declaration as written. Under a DDD or hexagonal bundle, the search DTO of an aggregate member declared so is still
+  written, now with its `toSpec`: `ddd-search-dto` declines a member's search DTO only when it names the member by
+  `@template` or `@searchable(entity=X)`, as it did before.
 - Who sees it: a model with a plain `entity @dto` (no `@expose`, `@service` or `@pageable`), or a search DTO written
   `@searchable(X)`. The templates and samples declare neither, so no committed file changes.
 - Checked: `MapperSpecTest.aPositionalSearchableNamesTheEntitySearched` (the spec of the issue's
@@ -19,6 +21,11 @@
   `DeclaredSearchDtoRelationTest.aPositionalSearchableIsSearchedByItsEntity` (`toSpec(VendorSrchDTO)` of
   `Vendor: entity @dto` and `toSpec(BranchQuery)` of `BranchQuery: dto @searchable(Branch)`, in the 2.x-compatible
   and the 3.0 run) and `aPositionalSearchableOfAnotherDomainsEntityIsReported` fail before the change.
+  `AggregateMemberSearchDtoTest` (DDD, Java and Kotlin: the search DTOs of members held through cascade, a root's
+  `@OneToMany` and `@aggregate(X)`, and a `dto @searchable(X)` of one, are written and have their `toSpec`; a member's
+  `@pageable` and `@template` search DTOs are still not written) fails without the `ddd-search-dto` change
+  (`ProfileSrchDTO.java ... expected: <1> but was: <0>`).
   `elcoreRulesCheck -Pstrict` and `elcoreTreeCheck` report what they did.
-- Files: `SpecFactory.java` (`viewedEntityOf`), `RulesGenRunner.java` (`warnSearchedElsewhere`), `MapperSpecTest`,
-  `DeclaredSearchDtoRelationTest`.
+- Files: `SpecFactory.java` (`viewedEntityOf`), `RulesGenRunner.java` (`warnSearchedElsewhere`),
+  `DddAggregateRules.java` (`ddd-search-dto`), `MapperSpecTest`, `DeclaredSearchDtoRelationTest`,
+  `AggregateMemberSearchDtoTest` (new).
