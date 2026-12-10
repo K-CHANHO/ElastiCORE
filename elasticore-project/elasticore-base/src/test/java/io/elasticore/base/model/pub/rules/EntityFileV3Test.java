@@ -121,6 +121,73 @@ public class EntityFileV3Test {
         assertTrue(out.contains("@Table(name = \"hr_project_assignment\")"), out);
     }
 
+    /**
+     * Issue 476: a @discriminator field makes a single-table root whose annotations name
+     * InheritanceType and DiscriminatorType in their values - imported too, or the file
+     * does not compile.
+     */
+    @Test
+    public void discriminatorRoot_importsTheEnumsItsAnnotationsName() {
+        EntitySpec e = new EntitySpec("Payment")
+                .pkg("entity", "kr.co.acme.entity")
+                .addField(loader.parse("type", "string @discriminator(BASE) @search(eq)"))
+                .addField(loader.parse("id", "string(30) @id"));
+
+        String out = render(e, engine());
+
+        assertTrue(out.contains("@Inheritance(strategy = InheritanceType.SINGLE_TABLE)"), out);
+        assertTrue(out.contains("discriminatorType = DiscriminatorType.STRING"), out);
+        assertTrue(out.contains("import jakarta.persistence.InheritanceType;"), out);
+        assertTrue(out.contains("import jakarta.persistence.DiscriminatorType;"), out);
+    }
+
+    /**
+     * Issue 478: with no @extend, the entity a @rollup(entity=X) names is the parent, as 2.x and the 2.x-compatible
+     * output write it. The model gives the entity X's fields, and its DTO and mapper read them through it.
+     */
+    @Test
+    public void rollupTargetWithoutExtend_isTheParent() {
+        EntitySpec e = cardPayment().meta("rollupTarget", "Payment").rollupParent("Payment");
+
+        String out = render(e, engine());
+
+        assertTrue(out.contains("public class CardPayment extends Payment implements java.io.Serializable {"), out);
+        assertTrue(out.contains("@DiscriminatorValue(\"CARD\")"), out);
+        assertFalse(out.contains("@Table"), out);
+    }
+
+    /** An @extend is the parent whatever the @rollup names; a @rollup without a target extends nothing. */
+    @Test
+    public void extendWinsAndABareRollupExtendsNothing() {
+        String extended = render(cardPayment().parent("Base").rollupParent("Payment"), engine());
+        assertTrue(
+                extended.contains("public class CardPayment extends Base implements java.io.Serializable {"), extended);
+
+        String bare = render(cardPayment(), engine());
+        assertTrue(bare.contains("public class CardPayment implements java.io.Serializable {"), bare);
+
+        // The parent is what SpecFactory decided, not a meta value - which a literal @rollupTarget(X) would set too.
+        String metaOnly = render(cardPayment().meta("rollupTarget", "Payment"), engine());
+        assertTrue(metaOnly.contains("public class CardPayment implements java.io.Serializable {"), metaOnly);
+    }
+
+    private EntitySpec cardPayment() {
+        return new EntitySpec("CardPayment")
+                .pkg("entity", "kr.co.acme.entity")
+                .meta("rollup", null)
+                .meta("rollup.discriminator", "CARD")
+                .addField(loader.parse("approvalNo", "string(15)"));
+    }
+
+    /** An entity without a @discriminator field imports neither. */
+    @Test
+    public void plainEntity_importsNoInheritanceEnums() {
+        String out = render(bookmark(), engine());
+
+        assertFalse(out.contains("InheritanceType"), out);
+        assertFalse(out.contains("DiscriminatorType"), out);
+    }
+
     @Test
     public void enumField_importsEnumTypeAndConverter() {
         EntitySpec e = new EntitySpec("Card")

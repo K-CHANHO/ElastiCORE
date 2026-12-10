@@ -985,7 +985,7 @@ generate-once 라 응답 형식은 개발자 것입니다. 생성자에서 Sprin
   `error/404.html`)가 그대로 나옵니다.
 - 생성된 컨트롤러의 `findById`·`delete` 가 없는 행에 답하던 **빈 본문의 404** 도 이제 같은 모양입니다
   (`NotFoundException`, `"code": "not-found"`, `"detail": "Item not found"`). `NotFoundException` 은 `@ResponseStatus(404)` 라서
-  `spring-api-errors` 를 꺼도 404 입니다 (본문은 Spring Boot 의 것).
+  `spring-api-errors` 를 꺼도 404 입니다 (본문은 Spring Boot 의 것). `BadRequestException` 도 같은 식으로 `@ResponseStatus(400)` 입니다.
 - **다르게 답하려면** 그 예외를 `ShopApiErrors` 에서 처리하세요 - 그 파일이 먼저 불립니다. 회사 공통
   `@RestControllerAdvice` 도 `RequestShapeErrors` 가 등록한 처리기(`RequestShapeAdvice`)보다 먼저입니다(그 처리기는 맨 뒤). 확실히 하려면 공통
   advice 에 `@Order` 를 붙이세요.
@@ -1083,6 +1083,7 @@ HTTP/1.1 409
 | `upstream` | 다른 시스템 호출 실패 (`PortCallException`, 502) | - |
 | `unreadable`, `method-not-allowed`, `unsupported-media-type`, `not-acceptable` | 컨트롤러 전의 거절 (`RequestShapeErrors`; 제목 `error.<code>.title`, 문장 `error.<code>`) | 405 `{0}` 메서드, 415 `{0}` 본문 형식, 406 `{0}` 낼 수 있는 형식 |
 | `error.no-such-path`, `error.missing-value` | 없는 경로(404 `not-found`)의 문장, 없는 파라미터의 필드 메시지 | `{0}` 경로 / - |
+| `page.number-min`, `page.size-min`, `page.size-max` | `PageableObject.getPageable()` 이 검색 페이지를 거절 (400, 제목 `error.bad-request.title`): 음수 `pageNumber`, 1 보다 작은 `pageSize`, 검색의 상한보다 큰 `pageSize` | `{0}` 요청한 수; `.size-max` 는 `{0}` 상한, `{1}` 요청한 크기 - 숫자는 쓴 그대로 (`1000`); 값은 텍스트로 오므로 `{0}` 으로 쓰세요: `{0,number}` 는 형식화하지 못해 영어 문장이 나갑니다 |
 | `typeMismatch.<필드>` | 타입이 받지 않는 값의 필드 메시지. `typeMismatch.lines[0].quantity` 그 줄만, `typeMismatch.lines.quantity` 모든 줄. 둘 다 없으면 타입이 거절한 메시지(`Quantity`, enum 의 `fromCode` - 영어), 그것도 없으면 `error.type.number` / `.boolean` / `.text` / `.datetime` / `.enum` / `.other` | `.enum` 의 `{0}` 가능한 값 |
 | (손으로 쓴 코드) | 손으로 쓴 거절에 준 메시지 코드 (아래) | 준 값 |
 
@@ -1198,6 +1199,7 @@ HTTP/1.1 409                       (헤더 없음)
 기본값 그대로인 속성(`Size` 의 `min` 0)과 `inclusive` 는 빼고, 없으면 `{}` (`NotNull`, `typeMismatch`, 직접 만든 제약).
 `{0}` 을 쓰는 메시지(`Size.keyword={0}은(는) {1}자까지입니다`)는 필드를 응답 언어의 라벨로 부릅니다
 (라벨 번들의 `ProductSrchDTO.keyword`: `@label(en=...)`, "--" 문구). 라벨이 없으면 예전처럼 속성 이름입니다.
+DTO 가 다시 선언한 필드는 자기 라벨이 있어야 합니다 - 없으면 `{0}` 은 속성 이름입니다.
 중첩 경로(`lines[0].quantity`)는 요소 타입의 라벨(`OrderLineDTO.quantity`)이고, 애플리케이션이 메시지에 필드 이름을 적었다면
 (`keyword=...`, Spring 방식) 그 이름을 둡니다. `field` 와 `detail`/`errors` 의 앞부분은 속성 경로 그대로입니다. 라벨은 필드의
 제약 오류에만 붙습니다: `typeMismatch` 나 `@RequestParam` 은 이름 그대로입니다.
@@ -1443,7 +1445,7 @@ e.fields()               // 자기 필드
 e.allFields()            // 상속 포함
 e.dtoFields()            // DTO 쪽 필드
 e.pkFields()             // @id/@pk 필드들
-e.parentName()           // @extend 대상
+e.parentName()           // 상속하는 클래스: @extend, 없으면 자기 키가 없는 entity 의 @rollup(entity=X) 대상
 e.hasMeta("expose")      // 메타 애노테이션
 e.metaValue("dynamicupdate")
 e.isKnownEnum(type)      // 모델이 아는 열거형인가

@@ -27,6 +27,9 @@ public final class EntitySpec {
     /** Parent entity name from @extend, or null. */
     private String parentName;
 
+    /** The entity a @rollup(entity=X) without @extend extends, or null; parentName() falls back to it. */
+    private String rollupParent;
+
     /** Enum models of the domain: name -> db-column length ("" when none). */
     private final java.util.Map<String, String> enumDbLength = new java.util.HashMap<String, String>();
 
@@ -607,7 +610,30 @@ public final class EntitySpec {
         return this;
     }
 
+    /**
+     * The entity a @rollup(entity=X) without @extend folds into, when the 3.0 code extends it (SpecFactory decides:
+     * an entity without a key of its own, over JPA and MyBatis, not MongoDB); null otherwise.
+     */
+    public EntitySpec rollupParent(String entityName) {
+        this.rollupParent = entityName;
+        return this;
+    }
+
+    /**
+     * The class the entity extends: the one its @extend names, or else the entity its @rollup(entity=X) folds into
+     * (rollupParent). 2.x reads the parent so (EntitySrcFilePublisher.getExtendInfo), and the model gives the entity
+     * X's fields on that reading (AbstractDataModel), so its DTO and its mapper have them (issue 478). Every 3.0
+     * artifact that asks for the parent gets this answer.
+     */
     public String parentName() {
+        return parentName != null ? parentName : rollupParent;
+    }
+
+    /**
+     * The parent set by parent(...) - the @extend - alone. The 2.x-compatible entity reads a @rollup target after
+     * it, its own way.
+     */
+    public String declaredParentName() {
         return parentName;
     }
 
@@ -1084,7 +1110,7 @@ public final class EntitySpec {
         return searchPageSize;
     }
 
-    /** The largest page a search answers when @expose(maxPageSize=N) says none. */
+    /** The largest page a search answers when neither @expose(maxPageSize=N) nor env.yml config: maxPageSize says one. */
     public static final int DEFAULT_MAX_PAGE_SIZE = 1000;
 
     /** The runtime library's pageable interface, which carries maxPageSize() as the generated one does. */
@@ -1092,15 +1118,18 @@ public final class EntitySpec {
 
     private Integer declaredMaxPageSize;
 
-    /** The {@code @expose(maxPageSize=N)} of the entity a search DTO searches, copied onto the search DTO's spec. */
+    /**
+     * The {@code @expose(maxPageSize=N)} of the entity a search DTO searches, else the domain's env.yml
+     * {@code config: maxPageSize}: copied onto the search DTO's spec, and onto the entity's for its export.
+     */
     public EntitySpec declaredMaxPageSize(Integer size) {
         this.declaredMaxPageSize = size;
         return this;
     }
 
     /**
-     * The {@code @expose(maxPageSize=N)} copied from the searched entity, else this spec's own. Null when
-     * neither says one, or what it says is not a whole number 1 or more.
+     * The maximum copied from the searched entity (its {@code @expose(maxPageSize=N)}, else the domain's), else this
+     * spec's own. Null when none says one, or what it says is not a whole number 1 or more.
      */
     public Integer declaredMaxPageSize() {
         if (declaredMaxPageSize != null) return declaredMaxPageSize;
@@ -1132,8 +1161,9 @@ public final class EntitySpec {
     }
 
     /**
-     * The largest page this search answers: @expose(maxPageSize=N), else 1000 - and never less than the search's
-     * own default page size, so a search that names no page size still answers. Null when the search does not page.
+     * The largest page this search answers: @expose(maxPageSize=N), else the domain's config: maxPageSize, else
+     * 1000 - and never less than the search's own default page size, so a search that names no page size still
+     * answers. Null when the search does not page.
      */
     public Integer maxPageSize() {
         if (searchPageSize == null) return null;
@@ -1391,6 +1421,14 @@ public final class EntitySpec {
 
     public List<FieldSpec> allFields() {
         return allFields.isEmpty() ? fields : allFields;
+    }
+
+    /**
+     * Whether the spec carries its entity's own field list (addAllField) - a DTO's spec does, beside the DTO's
+     * fields it walks - so that allFields() is the entity's and not a fallback to the fields walked.
+     */
+    public boolean knowsEntityFields() {
+        return !allFields.isEmpty();
     }
 
     /** DTO names of the model, mapped to the entity of their @template ("" when none). */

@@ -614,13 +614,18 @@ class ShopFlowTest {
     void aBadSearchIsABadRequest() throws Exception {
         mvc.perform(json(post("/api/petstore/item/search"), "{\"sortColumn\":\"noSuchColumn\"}"))
                 .andExpect(status().isBadRequest());
+        // Each page refusal by its code (a translation says it by that), the numbers as written.
         mvc.perform(json(post("/api/petstore/item/search"), "{\"pageNumber\":-1}"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("page.number-min"));
         mvc.perform(json(post("/api/petstore/item/search"), "{\"pageSize\":0}"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("page.size-min"));
         // A page has an upper bound too: one request does not read the whole table.
         mvc.perform(json(post("/api/petstore/item/search"), "{\"pageSize\":100000000}"))
                 .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("page.size-max"))
+                .andExpect(jsonPath("$.title").value("Invalid request"))
                 .andExpect(jsonPath("$.detail").value("pageSize must be at most 1000, not 100000000"));
         mvc.perform(json(post("/api/petstore/item/search"), "{\"pageSize\":1000}"))
                 .andExpect(status().isOk());
