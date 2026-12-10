@@ -15,6 +15,16 @@ entities:
       parent: Category @foreignKey(parent_category_id) -- Category entity relationship
       retiredAt: Date @Column(name = "retired_at")
 
+  Contact:
+    meta: entity @java(io.elasticore.sample.mybatis.shop.domain.model.Contact) -- contact
+    table: contact
+    java: io.elasticore.sample.mybatis.shop.domain.model.Contact
+    fields:
+      contactId: Long @Column(name = "contact_id") @Id @GeneratedValue
+      name: string(50) @Column(name = "name", length = 50)
+      account: string(30) @Column(name = "account", length = 30)
+      tel: string(20) @Column(name = "tel", length = 20)
+
   Customer:
     meta: entity @java(io.elasticore.sample.mybatis.shop.domain.model.Customer) -- customer
     table: customer
