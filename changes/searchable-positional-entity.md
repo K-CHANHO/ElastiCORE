@@ -43,14 +43,11 @@
     code over JPA and the Java and Kotlin code over MongoDB, layered, hexagonal and DDD. So is `bizInfo` of
     `RpGiftPayment: entity @rollup(entity=RpPayment, type=GIFT) @dto` in the Kotlin code over JPA; over MongoDB a
     `@rollup` child has no parent and keeps the DTO's type. The Java code over JPA declared the model's type there
-    already, since #507 (`search-dto-model-type.md`). There the change reaches a property #507 leaves with its `@dtype`,
-    as a bare `@search`, which `toSpec` hands to `setSpec(sp, name, String)`: an inherited
-    `status: CompanyStatus @dtype(String) @search` is now `CompanyStatus` in `AgentSrchDTO`, and the new
-    `toSpec(AgentSrchDTO)` does not compile (`incompatible types: CompanyStatus cannot be converted to String`), as
-    `toSpec(SupplierSrchDTO)` of an `@expose` child does not, before and after. The Kotlin `toSpec` makes the same call
-    with `status`, now `CompanyStatus?` there too. MyBatis has no such search DTO: it refuses an `@extend` of an entity
-    that is not `@abstract` and a `@rollup`, and an `@abstract` parent's fields are not in the child's search DTO. The
-    2.x-compatible output declares the model's type for every field already (`v2-search-dto-model-type.md`).
+    already, since #507 (`search-dto-model-type.md`). An inherited field searched by a bare `@search` keeps its
+    `@dtype` over JPA (`String status`, Java and Kotlin), as the entry below says. MyBatis has no such search DTO: it
+    refuses an `@extend` of an entity that is not `@abstract` and a `@rollup`, and an `@abstract` parent's fields are
+    not in the child's search DTO. The 2.x-compatible output declares the model's type for every field already
+    (`v2-search-dto-model-type.md`).
   - `@search(words: ...)` on a search DTO written `dto @searchable(X)` searches `X`'s text fields. Before, each path was
     read against no entity and said (`VendorQuery.keyword @search(words: ...): vendorNm - the DTO names no entity, so
     the search does not look there`), and the build stopped (`VendorQuery.keyword @search(words:...) names no text
@@ -92,8 +89,7 @@
   DDD, over JPA, MyBatis and MongoDB, with an `@abstract` parent too; the 2.x-compatible output; the TypeScript
   client), `Agent` with the inherited `status`, and `@search(words: ...)`, `@ref` and the encrypted fields above on a
   `dto @searchable(X)`, against the same written `@searchable(entity=X)`: the search DTOs differ as said, and the
-  messages are the ones quoted. Compiled (javac 17): `Company` and `Agent` with the inherited `status`, the 3.0 layered
-  Java over JPA, has no error before and 1 now (`toSpec(AgentSrchDTO)`, above). The 2.x-compatible
+  messages are the ones quoted. The 2.x-compatible
   output of `AggregateMemberSearchDtoTest`'s model without `NoteQuery` failed with 9
   `no suitable method found for toSpec(...)` (`ProfileSrchDTO`, `NoteSrchDTO`, `LineQuery`, 3 each) and compiles now.
   `NoteQuery: dto @template(Note) @searchable` brings 10 errors of its own in `NoteCoreService`
@@ -104,3 +100,43 @@
 - Files: `SpecFactory.java` (`viewedEntityOf`), `RulesGenRunner.java` (`warnSearchedElsewhere`),
   `DddAggregateRules.java` (`ddd-search-dto`), `MapperSpecTest`, `DeclaredSearchDtoRelationTest`,
   `AggregateMemberSearchDtoTest` (new), `InheritedKeyTest`.
+
+### Bug Fixes (v3 search DTO over JPA - an inherited field searched by a bare `@search`, issue 483)
+
+#### An inherited field searched by a bare `@search` keeps its `@dtype`, and the JPA `toSpec` compiles
+- Why: issue 483's rule (`SearchDtoBaseRules.inheritedKeepsTheModelType`) gives a field a child inherits the model's
+  type in its search DTO, because `toSpec` reads a property it compares into a local of that type. A bare `@search` is
+  not read so: `toSpec` hands it to `setSpec(sp, name, String)` (`MapperSpecRules`), which is why #507 leaves such a
+  field of the entity's own with its `@dtype`. With `status: CompanyStatus @dtype(String) @search` on `Company`, the
+  search DTO of `Supplier: entity @expose @extend(Company)` declared `CompanyStatus status`, and the mapper did not
+  compile: `incompatible types: CompanyStatus cannot be converted to String` (Kotlin: `type mismatch: inferred type is
+  CompanyStatus? but String? was expected`). The search DTO of `Agent: entity @dto @extend(Company)`, which now has
+  its entity's parent (above), would have failed the same way in a model that compiled before.
+- After: over JPA, an inherited field searched by a bare `@search` keeps its `@dtype` in the 3.0 Java and Kotlin search
+  DTOs (`private String status;`, `var status: String?`) - `SupplierSrchDTO` and `AgentSrchDTO`, layered, hexagonal and
+  DDD - and `toSpec` compiles. The decision is #507's, shared with `readByToSpecAsTheModelType` (`handedToSetSpec`).
+  Every other inherited property keeps the model's type: one `toSpec` compares (`kind: CompanyStatus @dtype(String)`,
+  searched by equality, stays `CompanyStatus`), and an emptiness check, whose property is a `Boolean` either way. A
+  plain property is never an inherited one: only a field a search DTO declares itself is. An inherited text field with
+  a `@dtype` that is not `String` (`code: string(10) @dtype(Integer) @search`) now has that `@dtype` too, as the
+  parent's own search DTO has; such a model did not compile before either (its DTO mapping converts neither way).
+- Not changed: MyBatis and MongoDB, which write no `toSpec`, keep the model's type there; the 2.x-compatible output;
+  the TypeScript client.
+- Checked: `SearchDtoTest.inheritedFieldWithADtoType_autoConditionKeepsTheDtoType` (Java and Kotlin; `kind` keeps the
+  model's type; MyBatis and MongoDB keep it for `status`) and
+  `MapperSpecTest.inheritedAutoCondition_searchDtoDeclaresWhatSetSpecTakes` (the model above, loaded through
+  `SpecFactory`: `SupplierSrchDTO` and `AgentSrchDTO` declare `String status`, which their `toSpec` hands to `setSpec`,
+  and `CompanyStatus kind`, which it reads) fail before the change
+  (`private PartyStatus status;`, and `SupplierSrchDTO: ... private CompanyStatus status;`; with the loop reversed,
+  `AgentSrchDTO: ...` the same). `SearchDtoTest.childsOwnFieldWithADtoType_kotlinKeepsTheDtoType` (a field the child
+  declares itself keeps its `@dtype` in Kotlin) passes before and after. Generated on `main`, before this change and
+  after, and compiled (javac 17; kotlinc
+  1.9.24 with the allopen and JPA plugins, as `elasticore-template-kt` applies them): the 3.0 layered Java and Kotlin
+  code over JPA of `Company`, `Supplier` and `Agent` had 1 error on `main` (`toSpec(SupplierSrchDTO)`), 2 before this
+  change and none now; of `Company` and `Agent` alone, none on `main`, 1 before this change and none now. Under
+  hexagonal and DDD the `setSpec` errors are gone the same way; what is left is there on `main` too (an `@extend`
+  child's `creation()`, in Kotlin also `settleOnLoad` and `settleOnPersist`, hides its parent's). The 2.x-compatible
+  output, the TypeScript client and MongoDB of these models, and every model generated for the entry above, are the
+  same before and after this change. `elcoreRulesCheck -Pstrict` and `elcoreTreeCheck` report what they did.
+- Files: `SearchDtoBaseRules.java` (`inheritedKeepsTheModelType`, `handedToSetSpec`), `SearchDtoTest`,
+  `MapperSpecTest`, `child-dto-inherited-dtype.md`.

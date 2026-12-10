@@ -325,6 +325,58 @@ public class SearchDtoTest {
         assertFalse(out.contains("MemberDTO"), out);
     }
 
+    /** CustomerSrchDTO of Customer @extend(Party), whose status is searched by a bare @search and kind by eq. */
+    private EntitySpec childSearchByCondition() {
+        return exposed("Customer")
+                .parent("Party")
+                .addField(loader.parse("status", "PartyStatus @dtype(String) @search", "Party"))
+                .addField(loader.parse("kind", "PartyStatus @dtype(String) @search(eq)", "Party"));
+    }
+
+    /**
+     * A bare @search on a field the child inherits keeps its @dtype, as one of the entity's own does: toSpec hands it
+     * to setSpec(sp, name, String) (MapperSpecRules), not to a local of the model's type, and with the model's type
+     * the mapper did not compile (PartyStatus cannot be converted to String). Java and Kotlin; a field toSpec
+     * compares still has the model's type. MyBatis and MongoDB write no toSpec: there it keeps the model's type.
+     */
+    @Test
+    public void inheritedFieldWithADtoType_autoConditionKeepsTheDtoType() {
+        String out = renderClean(childSearchByCondition());
+        assertTrue(out.contains("private String status;"), out);
+        assertTrue(out.contains("private PartyStatus kind;"), out);
+
+        String kt = new RuleEngine()
+                .templateSet(SourceCode.TemplateSet.KOTLIN)
+                .register(new SearchDtoBaseRules())
+                .run(childSearchByCondition(), "srchdto")
+                .renderFieldBlock(1);
+        assertTrue(kt.contains("status: String?"), kt);
+        assertTrue(kt.contains("kind: PartyStatus?"), kt);
+
+        for (String mode : new String[] {"mybatis", "mongo"}) {
+            String other = renderClean(childSearchByCondition().config("mode", mode));
+            assertTrue(other.contains("private PartyStatus status;"), mode + ": " + other);
+        }
+    }
+
+    /**
+     * A field the child declares itself is not inherited: it keeps its @dtype where toSpec does not read it with the
+     * model's type, as a field of any entity's own - in Kotlin (issue 483).
+     */
+    @Test
+    public void childsOwnFieldWithADtoType_kotlinKeepsTheDtoType() {
+        String kt = new RuleEngine()
+                .templateSet(SourceCode.TemplateSet.KOTLIN)
+                .register(new SearchDtoBaseRules())
+                .run(
+                        exposed("Customer")
+                                .parent("Party")
+                                .addField(loader.parse("grade", "Grade @dtype(String) @search(eq)", "Customer")),
+                        "srchdto")
+                .renderFieldBlock(1);
+        assertTrue(kt.contains("grade: String?"), kt);
+    }
+
     /** A field the search DTO declares itself still takes its @dtype. */
     @Test
     public void declaredFieldWithADtoType_takesTheDtoType() {

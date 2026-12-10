@@ -525,6 +525,65 @@ public class MapperSpecTest {
         assertTrue(search.contains("private OrderStatus status;"), search);
     }
 
+    /**
+     * A bare @search on a field an @extend child inherits - Company's status: CompanyStatus @dtype(String) @search -
+     * is handed by the child's toSpec to setSpec(sp, name, String), so the child's search DTO keeps the String it
+     * declares, as for a field of the entity's own: with the model's type (issue 483) the mapper did not compile
+     * (CompanyStatus cannot be converted to String). The search DTO of an @expose child and the one an entity @dto
+     * declares with @searchable(Agent) alike (issue 475); kind, which toSpec compares, keeps the model's type.
+     */
+    @Test
+    public void inheritedAutoCondition_searchDtoDeclaresWhatSetSpecTakes(@TempDir Path tmp) throws Exception {
+        Object[] saved = saveContext();
+        try {
+            ECoreModel model = load(
+                    tmp,
+                    String.join(
+                            "\n",
+                            "entity:",
+                            "  Company:",
+                            "    meta: entity @expose",
+                            "    fields:",
+                            "      companyId: string(15) @id",
+                            "      status: CompanyStatus @dtype(String) @search",
+                            "      kind: CompanyStatus @dtype(String) @search(eq)",
+                            "  Supplier:",
+                            "    meta: entity @expose @extend(Company)",
+                            "    fields:",
+                            "      grade: string(10)",
+                            "  Agent:",
+                            "    meta: entity @dto @extend(Company)",
+                            "    fields:",
+                            "      agentNm: string(30)",
+                            "enumeration:",
+                            "  CompanyStatus:",
+                            "    meta: enum",
+                            "    fields:",
+                            "      code: string(1) @code",
+                            "    enum:",
+                            "      ACTIVE: A",
+                            "      CLOSED: C",
+                            ""));
+            for (String name : new String[] {"SupplierSrchDTO", "AgentSrchDTO"}) {
+                io.elasticore.base.model.dto.DataTransfer dto =
+                        model.getDataTransferModels().findByName(name);
+                assertNotNull(dto, name);
+                String search = new RuleEngine()
+                        .templateSet(SourceCode.TemplateSet.V3)
+                        .register(new io.elasticore.base.model.pub.rules.base.SearchDtoBaseRules())
+                        .run(SpecFactory.fromDto(dto, model, "crm"), "srchdto")
+                        .renderFieldBlock(1);
+                String spec = renderClean(SpecFactory.fromDto(dto, model, "crm"));
+                assertTrue(spec.contains("sp=setSpec(sp, \"status\", searchDTO.getStatus());"), name + ": " + spec);
+                assertTrue(search.contains("private String status;"), name + ": " + search);
+                assertTrue(spec.contains("CompanyStatus kind = searchDTO.getKind();"), name + ": " + spec);
+                assertTrue(search.contains("private CompanyStatus kind;"), name + ": " + search);
+            }
+        } finally {
+            restoreContext(saved);
+        }
+    }
+
     /** Fields without a search annotation take no part. */
     @Test
     public void fieldWithoutSearchAnnotation_isSkipped() {

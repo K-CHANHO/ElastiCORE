@@ -52,16 +52,32 @@ public class SearchDtoBaseRules implements CodeRules {
      * search property with the model's type (MapperSpecRules). The parent's own search DTO
      * searches such a relation by its flattened key (roleRoleId), which the child's fields
      * never got: they come with the parent's entity fields, not through the DTO's own. A
-     * field the search DTO declares itself is not inherited. The Java and Kotlin code only:
-     * the TypeScript client sends a relation by its key and has no interface for an embedded
-     * value of its own - it keeps the value's DTO. The 2.x-compatible output, which declares
-     * the model's type for every field, never asks (srchdto-type returns first).
+     * field the search DTO declares itself is not inherited. A bare @search keeps its @dtype,
+     * as one of the entity's own does: the JPA toSpec hands it to setSpec(sp, name, String),
+     * and with the model's type (status: CompanyStatus @dtype(String) @search) the mapper did
+     * not compile. The Java and Kotlin code only: the TypeScript client sends a relation by
+     * its key and has no interface for an embedded value of its own - it keeps the value's
+     * DTO. The 2.x-compatible output, which declares the model's type for every field, never
+     * asks (srchdto-type returns first).
      */
     static boolean inheritedKeepsTheModelType(EntitySpec e, FieldSpec f) {
-        if (ctx(e).syntax() == Syntax.TYPESCRIPT) return false;
+        SourceCode c = ctx(e);
+        if (c.syntax() == Syntax.TYPESCRIPT) return false;
         if (e.parentName() == null || f.declaredInDto()) return false;
         String declaring = f.declaringName();
-        return declaring != null && !declaring.equals(e.getName());
+        if (declaring == null || declaring.equals(e.getName())) return false;
+        return !handedToSetSpec(e, decide(c, e, f).properties);
+    }
+
+    /**
+     * Whether the JPA mapper's toSpec hands a field's value to setSpec(sp, name, String) - a bare @search ("auto") -
+     * rather than reading it into a local of the model's type (MapperSpecRules): the search DTO keeps the type
+     * setSpec takes. MyBatis and MongoDB write no toSpec.
+     */
+    private static boolean handedToSetSpec(EntitySpec e, java.util.List<SearchProperty> properties) {
+        return RulesConfig.persistenceOfMode(e.config("mode")) == RulesConfig.Persistence.JPA
+                && !properties.isEmpty()
+                && "auto".equals(properties.get(0).op());
     }
 
     /**
@@ -92,7 +108,7 @@ public class SearchDtoBaseRules implements CodeRules {
         SearchProperty.Kind kind = properties.get(0).kind();
         return kind != SearchProperty.Kind.PLAIN
                 && kind != SearchProperty.Kind.EMPTY
-                && !"auto".equals(properties.get(0).op());
+                && !handedToSetSpec(e, properties);
     }
 
     /** The wrapper each primitive boxes to: a @dtype(int) on an Integer is the model's own type. */
