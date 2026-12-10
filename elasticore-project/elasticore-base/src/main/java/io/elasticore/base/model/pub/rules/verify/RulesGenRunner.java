@@ -4176,9 +4176,11 @@ public final class RulesGenRunner {
             }
             return;
         }
-        // 2.x finds an @extend child's key in its parent (Entity.getPkField), and
-        // writes such a child a repository and serves it by that key (issue 475).
-        // What the 3.0 code should do for it is not decided: above, it writes none.
+        // 2.x finds the key of a child without one of its own in its parent
+        // (Entity.getPkField) - an @extend child, or a @rollup child of its target -
+        // and writes such a child a repository and serves it by that key (issue 475).
+        // The 3.0 code writes none above; serving the child by its inherited key
+        // comes in a change of its own.
         generateCompatibleArtifacts(
                 spec, entity, model, name, !spec.pkFieldsOrInherited().isEmpty());
     }
