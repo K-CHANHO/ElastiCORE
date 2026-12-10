@@ -16,6 +16,11 @@ public final class UpgradeNotes {
     public enum Kind {
         /** A DTO field that carries a whole row for the holder's readers (issue 321): key Holder.field. */
         CARRIED_ROW,
+        /**
+         * A layered JPA DTO field that holds an embedded value as its embeddable's DTO, which 3.0 left out (issue
+         * 484): key [domain] Dto.field, value the DTO it holds.
+         */
+        EMBEDDED_DTO,
         /** A CoreService method an owned service may clash with (issue 217): key Entity#method, value the row type. */
         CLEAN_PAIR,
         /** An @OneToOne(mappedBy) side the v3 JPA code maps without a column (issue 407). */
@@ -23,7 +28,13 @@ public final class UpgradeNotes {
         /** A layered entity whose states: are written in its CoreService (issue 320). */
         LAYERED_LIFECYCLE,
         /** A search DTO field whose @search(words: ...) MyBatis or MongoDB now applies (issue 410): value mode TAB paths. */
-        WORDS_SEARCH
+        WORDS_SEARCH,
+        /**
+         * A gRPC client method that takes or returns a dto: class, or takes no parameter, where 3.0 used the
+         * messages (issue 485): key Client.rpc, value the DTO taken (empty: the message; "-": no parameter) TAB the
+         * DTO returned (empty: the message).
+         */
+        GRPC_CLIENT
     }
 
     private static final Map<Kind, Map<String, String>> NOTES = new EnumMap<Kind, Map<String, String>>(Kind.class);

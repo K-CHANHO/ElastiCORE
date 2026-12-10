@@ -925,6 +925,7 @@ config:
   because the class has it: a value object without setters, a `@JsonProperty(access = WRITE_ONLY)` password (sent, never answered) and
   the scalars `Long`, `BigDecimal`, `Date`, `DateTime`, `Money` and so on follow the class. Then every `.graphqls` under `graphql/` -
   your own files too - is built into one schema; if it does not build, the build stops with the file and the reason.
+  A search input (`members(search)`) leaves out a property whose input type would clash with another class's (`RoleInput` of `Role` and of `RoleDTO`), and says so; the REST search takes it.
 - Refusals are GraphQL errors with the REST status and code in `extensions`: `NOT_FOUND` 404, `FORBIDDEN` 403, `BAD_REQUEST` 400,
   `CONFLICT` 409 (a duplicate, a stale version, a state that does not allow the command), `UNPROCESSABLE` 422. A refusal of
   the database or MongoDB says only its kind - code `unique`, `referenced`, `required`, `check`, `conflict` or `stale`, with
@@ -1303,6 +1304,22 @@ config:
   field, required and lengths, the search's properties and a search by one, and each caller's `actions` with a call it
   allows and one it refuses, over HTTP).
 
+## 6-7. The largest page of a domain's searches (`maxPageSize`, 3.1)
+> **Works in:** v3 (JPA, MyBatis, MongoDB), Kotlin, layered/ddd/hexagonal · **Not in:** 2.x-compatible output (output = 'v2'), 2.x generator (no upper bound)
+
+```yaml
+config:
+  maxPageSize: 200         # every search of the domain answers pages of up to 200 rows (default 1000)
+```
+
+- The `@expose(maxPageSize=N)` of every entity of the domain that says none (`elasticore-annotation-guide.md`): its search
+  DTO's `maxPageSize()` returns it, and its `POST /export` reads pages no larger. An entity's own value wins, smaller or larger.
+- A search DTO that names no entity (`@searchable(pageSize=30)`, no `entity=`) takes it too, never below its own `pageSize`.
+- Never below a search's own default page size: an entity with `@expose(pageSize=300)` answers up to 300.
+- Written in the domain's `env.yml`, or in `blueprint/env.yml` for every domain of the folder (section 1-1); the domain's own value wins.
+- A value that is not a whole number 1 or more is a `DSL_WARN` (`env.yml config.maxPageSize=lots: ...`), and the searches keep 1000.
+- Example: `PageSizeBoundTest` (80 beside entities of 50 and 100 and a search DTO of no entity, in each mode, language and architecture it generates; a value below the default page size, one in `blueprint/env.yml`, one that is no number, in a domain of no entity too).
+
 ## 7. apiPath setting
 
 ```yaml
@@ -1482,6 +1499,7 @@ The `domainService:` and `processManager:` sections are no longer read since 3.1
 Nor is `namespace.processManager`: a leftover one gets a notice (not a `DSL_WARN`, so `-Pstrict` passes); remove it.
 
 It is used in the `package` declaration and the `import` statements of each generated class.
+With no `control` (and no `base` it is laid out from, 8.0) a domain's `@expose` entities get no REST controller, as in 2.x (and the TypeScript client no API for them), and the 3.0 code says so once with a DSL warning (`[shop] Product is @expose but namespace.control is not set - no controller is generated`); the GraphQL controllers, the `<Domain>ApiErrors` handler and the sign-in session controller are then written to the `service` package.
 
 **Recommended naming pattern:** `{base package}.{domain}.{type}`
 ```

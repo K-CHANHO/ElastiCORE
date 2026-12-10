@@ -43,6 +43,23 @@
 오버라이드합니다(애너테이션 가이드 "html / @safe / @plain"). **3.0 의 동작:** 설정은 없습니다. 이 쌍이 3.0 이 하던 일을 하고,
 바뀌지 않은 필드를 다시 정리하지 않는 것에도 설정은 없습니다.
 
+### gRPC 클라이언트: 다시 DTO 클래스 (gRPC client: the DTO classes again)
+
+**누구:** `@client` 가 붙은 proto 포트(Java·Kotlin)에, `params:` 나 `return:` 이 보통의 `dto:` 타입인 rpc 나 `params:` 가
+없는 rpc 가 있는 경우(#485). **보이는 것:** 생성되는 `<Service>Client` 가 2.x 의 것과 같은 타입을 받고 돌려줍니다. 보통의
+`dto:` 타입은 DTO 클래스이고, protobuf 메시지와는 `Mapper` 로 서로 옮깁니다:
+`public com.acme.dto.PlaceOrderResp placeOrder(com.acme.dto.PlaceOrderReq input)`. 3.0 은 메시지로
+`public PlaceOrderResp placeOrder(PlaceOrderReq request)` 라고 썼습니다. `params:` 가 없는 rpc 는 파라미터를 받지 않습니다
+(3.0: `_Empty request`). `@proto`(또는 `@grpc`)로 표시한 DTO 는 3.0 처럼 메시지입니다. Java 클라이언트는 다시 2.x 의 것과
+한 줄 한 줄 같고, 서버 스텁(`...Provider`)과 `.proto` 는 바뀌지 않습니다.
+**할 일:** 클라이언트를 메시지로 부르는 개발자 코드는 컴파일되지 않습니다: DTO 를 넘기고 돌려받은 DTO 를 읽고,
+`params:` 가 없는 rpc 의 인자는 지웁니다. `Mapper` 는 DTO 와 메시지의 타입이 다른 필드를 비워 두고 표준 오류에 경고만
+찍습니다 - 열거형, `bytes`, 메시지로 보내는 중첩 DTO, 다시 읽는 날짜나 소수: 그런 DTO 는 `@proto` 로 표시해 protobuf
+메시지를 그대로 주고받게 합니다(포트 가이드 "4. gRPC Port"). 3.0 에서 개발자의 파일로 둔 2.x 클라이언트(generate-once
+표식)는 그대로 남습니다. 표식을 지우면 빌드가 같은 모양으로 다시 관리합니다.
+**3.0 의 동작:** 개발자 코드가 메시지를 계속 쓸 타입은 그 DTO 를 `@proto` 로 표시합니다(`meta: dto @proto`).
+그러면 클라이언트가 그 메시지를 받거나 돌려줍니다.
+
 ### JPA 의 @OneToOne(mappedBy): 반대편 컬럼 (@OneToOne(mappedBy) under JPA: the inverse column)
 
 **누구:** JPA 코드(Java·Kotlin, 모든 아키텍처)에
@@ -90,6 +107,26 @@ NULL 을 허용하기 전까지 새 행을 모두 거절합니다. 반대편 DTO
 그것을 `null` 로 답하고, 생성·수정에 보낸 행은 참조된 엔티티를 쓰지 않습니다. 식별자는 그대로입니다.
 **할 일:** 클라이언트가 그 필드를 받아들이는지 확인합니다. **3.0 의 동작:** 도메인의 `env.yml` 에
 `config: nestedRows: public` (도메인 전체). 3.0 에서 `nestedRows: readers` 를 적은 도메인은 바뀌는 것이 없고 그 줄을 빼도 됩니다.
+
+### layered JPA DTO 의 임베디드 값 (Embedded values in layered JPA DTOs)
+
+**누구:** 타입이 `@embeddable @dto` 이고 필드에 `@dtype` 이 없는 임베디드 값(`fromAddr: Address @Embedded`)이 있는
+layered JPA (Java, Kotlin) (#484). **보이는 것:** 엔티티의 DTO 들이 그 필드를 embeddable 의 DTO 로 갖습니다:
+`@dtype(AddressDTO)` 로 선언한 것처럼 `private AddressDTO fromAddr;` 이고, DTO 와 함께 검사되며(`@Valid`; `Address!` 처럼 필수면
+생성에서 필수) 매퍼가 양쪽으로 복사합니다 - 응답에 실리고, 생성·수정 요청이 보낸 값이
+저장됩니다. TypeScript 타입에도 생깁니다. 3.0 은 DTO 와 매퍼에서 아무 말 없이 뺐습니다 (`output = 'v2'` 도 그랬고, 이제는
+2.x 처럼 DTO 쪽으로만 씁니다. 그 TypeScript 클라이언트에도 필드가 생깁니다). 엔티티가 없는 DTO(`addr: Address`)와
+embeddable 자신의 DTO(`AddressDTO.geo`)도 그런 값을 같은 방식으로 담습니다. `@dto` 가 없는 `@embeddable` 은 계속 빠지고,
+DSL 경고가 그렇게 말합니다: `[shop] Shipment.point is left out of ShipmentDTO: GeoPoint has no @dto`.
+검색 DTO 는 바뀌지 않습니다. 점검이 그 필드들을 나열합니다.
+수정은 보낸 부분을 저장된 값 안에 씁니다 - 명시한 `@dtype(AddressDTO)` 도 같습니다. 3.0 은 DTO 로 새로 만든 값으로 바꿨습니다:
+수정이 보내지 않은 것은 남습니다 - skip-null 수정이 보내지 않은 부분, 응답에 없던 `@writeonly` 부분, 응답이 보여 준 그대로
+다시 보낸 `@Mask` 부분. 다른 도메인의 embeddable 도 다시 쓰이고,
+DDD·hexagonal 은 이제 그것을 양쪽으로 복사합니다 (3.0 은 어느 쪽으로도 복사하지 않았습니다).
+**할 일:** 그런 필드를 DTO 나 매퍼에 손으로 넣었다면 그 사본을 지웁니다. 클라이언트가 그 필드를 받아들이는지
+확인합니다. DTO 에는 `@AllArgsConstructor` 가 있어서, 모든 인자를 넘기는 손으로 쓴 `new ShipmentDTO(...)` 는 새 필드마다
+인자가 하나씩 늘어납니다. `@dto` 가 없는 embeddable 을 담으려면 `@dto` 를 붙입니다. **3.0 의 동작:** 설정은 없습니다.
+DDD, hexagonal, MyBatis, MongoDB 는 3.0 처럼 값 클래스를 담습니다.
 
 ### 검색 DTO 의 속성 (Search DTO properties)
 
@@ -178,6 +215,9 @@ characters`)는 속성 이름 대신 응답 언어의 필드 라벨을 말합니
 
 ### 작은 변경 (Smaller changes)
 
+- 검색의 페이지 거절(#469): 0 보다 작은 페이지 번호, 1 보다 작거나 검색의 상한보다 큰 페이지 크기는 `bad-request` 대신
+  `code: page.number-min`, `page.size-min`, `page.size-max` 로 답합니다. 상태(400), 제목, 영어 `detail` 은
+  그대로입니다. 거기서 `bad-request` 로 분기하던 클라이언트는 새 코드를 봐야 합니다.
 - MyBatis·MongoDB: `@expose` 가 끌어낸 검색 조건 중 그 모드가 적용할 수 없는 것은 경고 없이 빠집니다. 생성 파일은
   같습니다(#408).
 - MongoDB: 빌드를 멈추던 반대편 일대일(`card: Card @OneToOne(mappedBy="holder")`)이 있는 모델이 이제 빌드됩니다.
@@ -370,7 +410,11 @@ elasticore:
    - 빌드가 지우거나 더 이상 쓰지 않을 생성 파일 중 직접 쓴 코드가 쓰는 것 (리포지토리의 `helper.getXxx()`
      포함) - 그 엔티티에 먼저 `@repository`(또는 `@service`·`@expose`)를 적습니다;
    - 고친 파일 중 충돌할 것, 그대로 둘 것, 2.x 코드로 남을 것(base 확인 안 됨);
-   - 더 써 넣은 파일에서 병합이 빼 버릴 import.
+   - 더 써 넣은 파일에서 병합이 빼 버릴 import;
+   - "Also" 절에: 새 `<Domain>ApiErrors` 가 먼저 답하게 될, 직접 쓴 `@RestControllerAdvice`, 그리고
+     DTO 의 `@readonly`·`@noinput` 필드에 값을 넣는 직접 쓴 줄(둘 다 아래 표).
+   모델 검사가 모델을 거절하거나 파일을 생성하지 못하면 점검은 빌드가 멈출 곳에서 멈춥니다: 보고서 맨 위
+   ("The check did not finish")에 이유가 있고, 태스크는 첫 이유를 말하며 실패합니다.
    DSL 을 고치고, 첫 절에 남는 것이 없을 때까지 점검을 다시 돌립니다.
 3. **옮기기.** `elasticore { output = 'v3' }` 와 `./gradlew compileJava`. 출력되는 상태는 점검이 출력한 것과
    같습니다. `CONFLICT` 를 하나씩 풀고, `KEPT` 줄이 말하는 것을 옮긴 뒤, 아래 표대로 고칩니다.
@@ -394,10 +438,23 @@ elasticore:
 | `@fetchjoin`·`table.autoJoin` | `withJoinFetches()` 로 페이지 검색에서 루트와 함께 가져옴 | 같음 - 3.0.261029-rc4 부터 (3.0.261028-rc3 까지의 v3 는 가져오지 않았음, 위) | 없음. rc3 까지의 v3 로 옮기며 `JoinSpec.fetchJoin()` 으로 대신 쓴 쿼리는 그대로 동작합니다 |
 | CoreService 의 `withJoinFetches()` | 모든 CoreService 에 - 가져올 연관이 없으면 아무 조건도 더하지 않는 빈 Specification | 가져올 연관(`@fetchjoin`·`table.autoJoin`)이 있는 엔티티에만 | 연관이 없는 엔티티의 확장 서비스가 부르면 컴파일되지 않습니다. 2.x 에서도 아무것도 하지 않던 호출이므로 `.and(withJoinFetches())` 를 지웁니다 |
 | `@writeonly`·`@nooutput` 값 | 엔티티 → DTO 로 복사 (JSON 응답에서만 빠짐) | 복사하지 않음 | 서버 코드에서 그 값이 필요하면 엔티티에서 읽습니다 |
+| 직접 쓴 코드가 `save`·`update` 전에 DTO 에 넣는 `@readonly`·`@noinput` 값 | DTO → 엔티티로 복사되어 저장됨 | 복사하지 않음: 서버가 정하는 값이라 DTO 에 넣은 값은 오류 없이 버려짐 | 확장 서비스의 `beforeSave(entity, request)` 에서 엔티티에 넣습니다(아래). DTO 에 그런 setter 를 부르는 직접 쓴 줄은 `elcoreMigrationCheck` 가 알려 줍니다 |
 | CoreService `save(dto)` | 키가 이미 있으면 그 행을 덮어씀 | 먼저 Bean Validation (`ConstraintViolationException`), 키가 이미 있으면 `DuplicateKeyException` | 있는 행은 `update(dto)` 로 바꿉니다 |
 | CoreService `update(dto)` | 검증 없음 | 먼저 Bean Validation (기본은 보낸 값만) - 없는 키보다 검증 오류가 먼저 납니다 | |
 | CoreService `delete(searchDTO)` | 조건으로 한 번에 지움 (bulk DELETE) | 찾은 행을 하나씩 지움 - 엔티티 리스너와 cascade 가 동작합니다 | |
 | CoreService `updateBySpecification` | 한 번의 bulk UPDATE | 행마다 읽어 매퍼로 바꾸고 저장 - 버전·감사 필드·`beforeSave` 가 적용됩니다 | |
+| `@Order` 없이 직접 쓴 `@RestControllerAdvice`·`@ControllerAdvice` (오류 봉투, 모든 예외 처리) | 모든 컨트롤러에 답함 - 2.x 는 advice 를 쓰지 않음 | 엔티티를 노출하는 도메인마다 컨트롤러 옆(`control`, 없으면 `service`)에 `<Domain>ApiErrors` 가 `@Order(Ordered.LOWEST_PRECEDENCE - 1)` 로 생김: 그 패키지와 그 아래의 컨트롤러에는, 직접 쓴 것까지, 이것이 먼저 답함 - 직접 정한 상태·본문 대신 404·409·400 problem 본문 | 지금 답을 지키려면 그 advice 에 `@Order(Ordered.LOWEST_PRECEDENCE - 2)` 를 붙이거나, `suppress: [spring-api-errors]` 로 그 파일을 끕니다(`elasticore-ddd-customize-guide.md`). 그러면 먼저 답하는 `@ExceptionHandler(Exception.class)` 가 `BadRequestException`(범위를 벗어난 페이지·정렬)도 받는데, 이것은 받는 처리기가 없을 때만 400 입니다: 400 으로 답하는 처리기를 둡니다. 그런 advice 는 `elcoreMigrationCheck` 가 하나씩 알려 줍니다 |
+
+`save(dto)` 전에 직접 쓴 코드가 DTO 의 `@readonly`·`@noinput` 필드에 넣던 값은 확장 서비스(여기서는 `DeptService`)에서
+엔티티에 넣습니다 - DTO 에 값을 넣는 코드는 그대로 둡니다:
+
+```java
+@Override
+protected void beforeSave(Dept entity, DeptDTO request) {
+    if (request.getDeptCd() != null) entity.setDeptCd(request.getDeptCd()); // 요청이 보낸 값은 여기 오지 않습니다
+    super.beforeSave(entity, request);
+}
+```
 
 2.x 가 생성한 서비스 테스트(`*ServiceTest`)는 2.x CoreService 가 부르는 리포지토리 메서드를 mock 으로 고정해 두었습니다.
 v3 CoreService 는 다른 메서드를 부르므로(`deleteById` 는 `findById` 후 `delete`, `delete(searchDTO)` 는 `findAll` 후

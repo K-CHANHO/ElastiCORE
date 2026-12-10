@@ -368,6 +368,8 @@ public final class SpecFactory {
         String name = entity.getIdentity().getName();
         EntitySpec spec = new EntitySpec(name);
         spec.configSource(configOf(model));
+        // The search's maximum, for the export to page within it.
+        spec.declaredMaxPageSize(declaredMaxPageSizeOf(entity, model));
 
         // Sibling entities of the domain: relation detection base
         ModelComponentItems<Entity> all = model.getEntityModels().getItems();
@@ -434,8 +436,10 @@ public final class SpecFactory {
         registerDtos(spec, model);
 
         String parent = extendOf(entity);
-        if (parent != null && !parent.isEmpty()) {
-            spec.parent(parent);
+        if (parent != null && !parent.isEmpty()) spec.parent(parent);
+        // A @rollup(entity=X) without @extend extends X (EntitySpec.parentName): what is above it is X's.
+        else spec.rollupParent(rollupParentOf(entity, model));
+        if (spec.parentName() != null) {
             spec.abstractEntityAbove(abstractEntityAbove(entity, model));
             teachAbstractEntityRoot(spec, model);
         }
@@ -458,8 +462,8 @@ public final class SpecFactory {
         spec.docLabel(entity.getMetaInfo().getLabel());
         spec.docDescription(entity.getMetaInfo().getDescription());
 
-        // A rolled-up entity extends its target and declares a discriminator;
-        // the aliases live behind the dotted meta lookups.
+        // A rolled-up entity extends its target when it has no @extend (EntitySpec.parentName)
+        // and declares a discriminator; the aliases live behind the dotted meta lookups.
         String rollupTarget = entity.getMetaInfo().getMetaAnnotationValue(EntityAnnotation.META_ROLL_UP_TARGET);
         if (rollupTarget != null && !rollupTarget.isEmpty()) {
             spec.meta("rollupTarget", rollupTarget);
@@ -706,6 +710,9 @@ public final class SpecFactory {
         if (entity != null) {
             String parent = extendOf(entity);
             if (parent != null && !parent.isEmpty()) spec.parent(parent);
+            // A @rollup(entity=X) without @extend has X's fields, as fromEntity reads it: what the
+            // search DTO inherits from X keeps the model's type there (issue 483).
+            else spec.rollupParent(rollupParentOf(entity, model));
             Field deleted = deletedFieldOf(entity, model);
             spec.softDeleteField(deleted == null ? null : deleted.getName());
         }
@@ -754,18 +761,26 @@ public final class SpecFactory {
                 // carries the flattened id alone; its fields never name an
                 // entity here.)
                 if (namesAnEntity(f, model)) {
+                    boolean embedded = !searchable
+                            && !f.getTypeInfo().isList()
+                            && isEmbeddable(f.getTypeInfo().getDefaultTypeName(), model);
                     // A value object travels whole: it is immutable, has no
                     // identity and no relation to follow, so the DTO can carry
                     // it as it is. v3 and Kotlin only - 2.x leaves it out.
-                    boolean value = valueObjectsInDto && !searchable && !f.getTypeInfo().isList()
-                            && isEmbeddable(f.getTypeInfo().getDefaultTypeName(), model);
-                    if (value) {
+                    if (embedded && valueObjectsInDto) {
                         spec.addField(f);
                         spec.addDtoField(f);
                         continue;
                     }
-                    if (!searchable) continue;
-                    if (f.getTypeInfo().isList()) continue;
+                    // Where a DTO holds no value objects (layered JPA), it holds
+                    // the value as its embeddable's DTO, or leaves it out.
+                    Field carried = embedded ? embeddedAsDto(f, dto, entityName) : null;
+                    if (carried != null) {
+                        f = carried;
+                    } else {
+                        if (!searchable) continue;
+                        if (f.getTypeInfo().isList()) continue;
+                    }
                 }
                 // A named model type the context cannot serve is dropped, as
                 // isEnableInDTO drops it: a relation whose counterpart has no
@@ -893,8 +908,8 @@ public final class SpecFactory {
             spec.dtoClassName(declaredName);
         }
         spec.searchPageSize(searchPageSizeOf(dto));
-        if (searchable && entity != null) spec.declaredMaxPageSize(maxPageSizeOf(entity));
         if (searchable) {
+            spec.declaredMaxPageSize(declaredMaxPageSizeOf(entity, model));
             spec.defaultSort(defaultSortOf(dto, entity));
             if (sortsShownOnly && entity != null) {
                 spec.sortableProperties(SortablePaths.of(entity, model, spec.defaultSort()));
@@ -985,8 +1000,9 @@ public final class SpecFactory {
             spec.dtoImport(fq);
         }
 
-        // A parent of another domain is named simply and imported fully.
-        String parent = spec.parentName();
+        // A parent of another domain is named simply and imported fully. The
+        // @extend, or else the @rollup target as written: what 2.x reads here.
+        String parent = spec.declaredParentName();
         if (parent == null || parent.isEmpty()) parent = spec.metaValue("rollupTarget");
         if (parent != null && !parent.isEmpty()) {
             try {
@@ -1349,20 +1365,29 @@ public final class SpecFactory {
             .client(meta.hasMetaAnnotation("client"), meta.getMetaAnnotationValue("client"));
 
         java.util.LinkedHashSet<String> referencedTypes = new java.util.LinkedHashSet<String>();
+        io.elasticore.base.ECoreModelContext ctx = io.elasticore.base.model.core.BaseECoreModelContext.getContext();
 
         ModelComponentItems<io.elasticore.base.model.repo.Method> methods = port.getItems();
         int count = methods.size();
         for (int i = 0; i < count; i++) {
             io.elasticore.base.model.repo.Method m = methods.get(i);
-            String inputType = protoInputType(m.getParams());
+            String declared = protoParamType(m.getParams());
+            String inputType = declared == null ? "_Empty" : declared;
             String outputType = m.getReturnType();
-            spec.rpc(m.getIdentity().getName(), inputType, outputType, m.getDescription());
+            // The client takes and returns what 2.x's did (issue 485): the dto: class
+            // of a plain DTO, the message of one marked proto.
+            spec.rpc(
+                    m.getIdentity().getName(),
+                    inputType,
+                    outputType,
+                    m.getDescription(),
+                    declared != null,
+                    grpcClientDto(ctx, declared),
+                    grpcClientDto(ctx, outputType));
             referencedTypes.add(inputType);
             referencedTypes.add(outputType);
         }
 
-        io.elasticore.base.ECoreModelContext ctx =
-                io.elasticore.base.model.core.BaseECoreModelContext.getContext();
         java.util.Set<String> seenMessages = new java.util.HashSet<String>();
         java.util.Set<String> seenEnums = new java.util.HashSet<String>();
         for (String type : referencedTypes) {
@@ -1372,14 +1397,31 @@ public final class SpecFactory {
         return spec;
     }
 
-    /** A method's own single parameter type, or the 2.x "_Empty" sentinel for none. */
-    private static String protoInputType(io.elasticore.base.model.core.Items<Field> params) {
+    /** A method's own single parameter type, or null for none (the rpc's input is 2.x's "_Empty"). */
+    private static String protoParamType(io.elasticore.base.model.core.Items<Field> params) {
         if (params != null) {
             for (Field f : params.getItemList()) {
                 return f.getTypeInfo().getDefaultTypeName();
             }
         }
-        return "_Empty";
+        return null;
+    }
+
+    /**
+     * The DTO class, by its full name, a gRPC client's method takes or returns
+     * for a type, as ProtoSrcPublisher's client does: a dto: type. Null where
+     * the method uses the protobuf message - a DTO marked proto (meta words
+     * proto, grpc), a type that is no DTO - and for no type.
+     */
+    private static String grpcClientDto(io.elasticore.base.ECoreModelContext ctx, String typeName) {
+        if (typeName == null || typeName.isEmpty() || ctx == null) return null;
+        io.elasticore.base.model.dto.DataTransfer dto =
+                ctx.findModelComponent(typeName, io.elasticore.base.model.dto.DataTransfer.class);
+        if (dto == null
+                || dto.getMeta().hasMetaAnnotation(io.elasticore.base.model.dto.DataTransferAnnotation.META_PROTO)) {
+            return null;
+        }
+        return dto.getFullName();
     }
 
     private static void collectProtoMessage(io.elasticore.base.model.pub.rules.ProtoServiceSpec spec,
@@ -1632,6 +1674,34 @@ public final class SpecFactory {
         }
         String pageable = dto.getMetaInfo().getMetaAnnotationValue("searchable.pageable");
         return "true".equals(pageable) ? Integer.valueOf(100) : null;
+    }
+
+    /**
+     * The largest page a search of the entity answers, as written: the entity's @expose(maxPageSize=N), else the
+     * domain's env.yml config: maxPageSize; null when neither is a whole number 1 or more.
+     */
+    private static Integer declaredMaxPageSizeOf(Entity entity, ECoreModel model) {
+        Integer own = entity == null ? null : maxPageSizeOf(entity);
+        return own != null ? own : domainMaxPageSizeOf(model);
+    }
+
+    /**
+     * The domain's env.yml config: maxPageSize (blueprint/env.yml's when the domain's says none), or null when it is
+     * not set or not a whole number 1 or more.
+     */
+    static Integer domainMaxPageSizeOf(ECoreModel model) {
+        return EntitySpec.maxPageSizeOf(
+                java.util.Collections.singletonMap("maxPageSize", model.getConfig("maxPageSize")));
+    }
+
+    /** The DSL warning for an env.yml config: maxPageSize that is no whole number 1 or more; null when there is none. */
+    static String domainMaxPageSizeProblem(String domainName, ECoreModel model) {
+        String value = model.getConfig("maxPageSize");
+        if (value == null || domainMaxPageSizeOf(model) != null) return null;
+        return String.format(
+                "[%s] env.yml config.maxPageSize=%s: maxPageSize is a whole number 1 or more; the searches answer pages"
+                        + " of up to %d.",
+                domainName, value, EntitySpec.DEFAULT_MAX_PAGE_SIZE);
     }
 
     /** The entity's @expose(maxPageSize=N), or null when it says none (or none that is a whole number 1 or more). */
@@ -2961,6 +3031,137 @@ public final class SpecFactory {
         return base.getWrapperClassName();
     }
 
+    /**
+     * How a DTO that holds no value objects (layered JPA) holds an entity's embedded value whose embeddable has a DTO
+     * (issue 484).
+     */
+    public enum EmbeddedDtos {
+        /** Left out, without a word: a client of a server that holds the value as its class (MyBatis, MongoDB). */
+        LEFT_OUT,
+        /**
+         * As 2.x: an entity's own DTO holds it as that DTO, documented read-only, and the mapper copies it toward the
+         * DTO only (the 2.x-compatible output).
+         */
+        TOWARD_DTO,
+        /** Every DTO holds it as that DTO, as @dtype would declare it, mapped both ways (the 3.0 code). */
+        BOTH_WAYS
+    }
+
+    private static volatile EmbeddedDtos embeddedDtos = EmbeddedDtos.TOWARD_DTO;
+
+    /** Whether the run says an embedded value it leaves out of a DTO (the 3.0 server code). */
+    private static volatile boolean embeddedLeftOutSaid;
+
+    public static void embeddedDtos(EmbeddedDtos how, boolean sayLeftOut) {
+        embeddedDtos = how;
+        embeddedLeftOutSaid = sayLeftOut;
+    }
+
+    public static EmbeddedDtos embeddedDtos() {
+        return embeddedDtos;
+    }
+
+    /**
+     * An entity's embedded value in a DTO that holds no value objects, as its embeddable's DTO - AddressDTO for
+     * Address, found in any domain as 2.x finds it - or null when the DTO leaves it out.
+     *
+     * The 3.0 code declares it as @dtype(AddressDTO) would, so it is written and mapped both ways as that, and says
+     * when the embeddable has no DTO. The 2.x-compatible output writes 2.x's field
+     * (SrcFilePublisher.processDeferredField): only in the entity's own DTO, and documented read-only, because the
+     * 2.x mapper copies it toward the DTO only.
+     */
+    private static Field embeddedAsDto(Field f, io.elasticore.base.model.dto.DataTransfer dto, String entityName) {
+        String type = f.getTypeInfo().getDefaultTypeName();
+        String dtoType = type + "DTO";
+        io.elasticore.base.ECoreModelContext ctx = io.elasticore.base.model.core.BaseECoreModelContext.getContext();
+        boolean hasDto =
+                ctx != null && ctx.findModelComponent(dtoType, io.elasticore.base.model.dto.DataTransfer.class) != null;
+        boolean searchResult = dto.getMetaInfo()
+                .hasMetaAnnotation(io.elasticore.base.model.dto.DataTransferAnnotation.META_SEARCH_RESULT);
+        if (embeddedDtos == EmbeddedDtos.BOTH_WAYS) {
+            if (hasDto) {
+                // A change elcoreMigrationCheck lists where the mapper writes the value both ways: a DTO of an
+                // entity, not its @searchResult DTO (read only) or a DTO of no entity (no mapper).
+                if (entityName != null && !searchResult) {
+                    io.elasticore.base.model.pub.rules.UpgradeNotes.record(
+                            io.elasticore.base.model.pub.rules.UpgradeNotes.Kind.EMBEDDED_DTO,
+                            "["
+                                    + io.elasticore.base.util.StringUtils.capitalize(
+                                            dto.getIdentity().getDomainId()) + "] "
+                                    + dto.getIdentity().getName() + "." + f.getName(),
+                            dtoType);
+                }
+                return dtypeCopyOf(f, dto, dtoType);
+            }
+            if (embeddedLeftOutSaid) {
+                // The entity the DTO shows, however the spec is asked for: a @searchResult DTO is read
+                // for its file without it and for the mapper with it.
+                String owner = entityName != null
+                        ? entityName
+                        : dto.getMetaInfo()
+                                .getMetaAnnotationValue(
+                                        io.elasticore.base.model.dto.DataTransferAnnotation.META_SEARCH_RESULT);
+                String where = owner == null || owner.isEmpty()
+                        ? String.format("%s.%s is left out", dto.getIdentity().getName(), f.getName())
+                        : String.format(
+                                "%s.%s is left out of %s",
+                                owner, f.getName(), dto.getIdentity().getName());
+                io.elasticore.base.model.pub.rules.SourceCode.dslWarnOnce(String.format(
+                        "[%s] %s: %s has no @dto", dto.getIdentity().getDomainId(), where, type));
+            }
+            return null;
+        }
+        if (embeddedDtos != EmbeddedDtos.TOWARD_DTO || !hasDto) return null;
+        // 2.x turns the field of an entity's own DTO alone, and leaves a DTO type out of an entity's
+        // @searchResult DTO (isEnableInDTO).
+        if (!f.hasAnnotation(EntityAnnotation.META_DEFERRED)) return null;
+        if (searchResult
+                && "entity"
+                        .equals(dto.getMetaInfo()
+                                .getMetaAnnotationValue(
+                                        io.elasticore.base.model.dto.DataTransferAnnotation.META_TYPE))) {
+            return null;
+        }
+        java.util.Map<String, io.elasticore.base.model.core.Annotation> anno =
+                new java.util.HashMap<String, io.elasticore.base.model.core.Annotation>();
+        put(
+                anno,
+                io.elasticore.base.model.core.Annotation.create(
+                        io.elasticore.base.model.dto.DataTransferAnnotation.META_SEARCHABLE_BYPASS));
+        if (f.hasAnnotation(EntityAnnotation.NOT_NULL)) {
+            put(anno, io.elasticore.base.model.core.Annotation.create(EntityAnnotation.NOT_NULL[0]));
+        }
+        io.elasticore.base.model.core.Annotation label = f.getAnnotation("label");
+        if (label != null) put(anno, label);
+        put(
+                anno,
+                io.elasticore.base.model.core.Annotation.create(
+                        io.elasticore.base.model.dto.DataTransferAnnotation.META_AUTO_RELATION));
+        return Field.builder()
+                .name(f.getName())
+                .parentMetaInfo(dto.getMetaInfo())
+                .type(dtoType)
+                .annotationMap(anno)
+                .build();
+    }
+
+    /** The field with @dtype naming that DTO, as a copy: the field is shared with the entity's search DTO. */
+    private static Field dtypeCopyOf(Field f, io.elasticore.base.model.dto.DataTransfer dto, String dtoType) {
+        java.util.Map<String, io.elasticore.base.model.core.Annotation> anno =
+                new java.util.LinkedHashMap<String, io.elasticore.base.model.core.Annotation>();
+        if (f.getAnnotationMap() != null) anno.putAll(f.getAnnotationMap());
+        // A bare @dto or @dtype names nothing; the one put here names the DTO.
+        for (String alias : EntityAnnotation.DTO_TYPE) anno.remove(alias);
+        put(anno, io.elasticore.base.model.core.Annotation.create("dtype", dtoType));
+        return Field.builder()
+                .name(f.getName())
+                .parentMetaInfo(f.getParentMetaInfo() != null ? f.getParentMetaInfo() : dto.getMetaInfo())
+                .type(f.getTypeInfo().getInitTypeInfo())
+                .description(f.getDescription())
+                .annotationMap(anno)
+                .build();
+    }
+
     /** Whether DTOs carry an entity's embedded value objects (v3 and Kotlin; 2.x does not). */
     private static volatile boolean valueObjectsInDto;
 
@@ -3346,19 +3547,67 @@ public final class SpecFactory {
         return null;
     }
 
-    /** The @abstract(entity) above an entity, through its @extend, of this domain or another; null when there is none. */
+    /**
+     * The @abstract(entity) above an entity, through the classes it extends (parentOf), of this domain or another;
+     * null when there is none.
+     */
     private static String abstractEntityAbove(Entity entity, ECoreModel model) {
         java.util.Set<String> seen = new java.util.HashSet<String>();
-        String parent = extendOf(entity);
+        String parent = parentOf(entity, model);
         while (parent != null && seen.add(parent)) {
             Entity above = model.getEntityModels().findByName(parent);
             if (above == null) above = globalEntity(parent);
             if (above == null) return null;
             String kind = above.getMetaInfo().getMetaAnnotationValue("abstract");
             if (kind != null && "entity".equalsIgnoreCase(kind.trim())) return parent;
-            parent = extendOf(above);
+            parent = parentOf(above, model);
         }
         return null;
+    }
+
+    /**
+     * The class an entity's 3.0 code extends: what its @extend names or, without one, the entity its rollup target
+     * folds into (rollupParentOf); null for neither. extendOf stays the one of @extend alone, for the readings that
+     * follow 2.x's walk through it - the key flattened onto a DTO, the deleted field (@deleted) of a parent.
+     */
+    static String parentOf(Entity entity, ECoreModel model) {
+        String parent = extendOf(entity);
+        return parent != null && !parent.isEmpty() ? parent : rollupParentOf(entity, model);
+    }
+
+    /**
+     * The entity a @rollup(entity=X) - or target=X - folds into, which the 3.0 code of an entity without @extend
+     * extends, as 2.x writes it (EntitySrcFilePublisher.getExtendInfo, issue 478); null without one. Not for an
+     * entity that declares a key of its own: 2.x's subclass of it does not start (a subclass of a single-table
+     * hierarchy has its root's key) or, in Kotlin, does not compile, and the 3.0 code kept it a class of its own.
+     * Not over MongoDB either: 2.x's document follows @extend alone (DocEntitySrcFilePublisher), and so does the
+     * 3.0 one.
+     */
+    static String rollupParentOf(Entity entity, ECoreModel model) {
+        if (entity == null || entity.getMetaInfo() == null || declaresKey(entity)) return null;
+        if (model != null && io.elasticore.base.model.pub.rules.RulesConfig.mongo(model.getConfig("mode", "jpa")))
+            return null;
+        return rollupParentName(entity.getMetaInfo().getMetaAnnotationValue(EntityAnnotation.META_ROLL_UP_TARGET));
+    }
+
+    /** Whether one of the entity's own fields is a key (@id, @pk) - what EntitySpec.pkField() finds. */
+    private static boolean declaresKey(Entity entity) {
+        ModelComponentItems<Field> items = entity.getItems();
+        for (int i = 0; items != null && i < items.size(); i++) {
+            if (items.get(i).hasAnnotation(EntityAnnotation.META_ID, "pk")) return true;
+        }
+        return false;
+    }
+
+    /**
+     * A rollup target by its simple name (billing:Payment is Payment), or null. One that names several
+     * (entity="A,B") is read by its first: a class extends one, and 2.x's "extends A,B" does not compile.
+     */
+    static String rollupParentName(String target) {
+        if (target == null) return null;
+        int comma = target.indexOf(',');
+        String first = simpleParent(comma < 0 ? target : target.substring(0, comma));
+        return first == null || first.isEmpty() ? null : first;
     }
 
     /**

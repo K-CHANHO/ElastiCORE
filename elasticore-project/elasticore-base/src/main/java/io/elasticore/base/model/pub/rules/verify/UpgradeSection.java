@@ -26,9 +26,11 @@ final class UpgradeSection {
 
     // The guide's subsections, as titled there (English).
     static final String HTML = "html fields: the clean and plain methods";
+    static final String GRPC = "gRPC client: the DTO classes again";
     static final String ONE_TO_ONE = "@OneToOne(mappedBy) under JPA: the inverse column";
     static final String LIFECYCLE = "Layered states: commands and read-only fields";
     static final String NESTED = "Nested rows for the holder's readers";
+    static final String EMBEDDED = "Embedded values in layered JPA DTOs";
     static final String SEARCH = "Search DTO properties";
     static final String WORDS = "Words search under MyBatis and MongoDB";
     static final String WARNINGS = "Misspelled annotations and @relation";
@@ -42,6 +44,7 @@ final class UpgradeSection {
     static final String HEADING = "Changes 3.1 makes in this project";
 
     final Map<String, String> carriedRows = new LinkedHashMap<String, String>();
+    final Map<String, String> embeddedDtos = new LinkedHashMap<String, String>();
     final Map<String, String> searchDtos = new TreeMap<String, String>();
 
     /** Whether the search DTOs could be compared: the project has a merge base. */
@@ -53,6 +56,7 @@ final class UpgradeSection {
     final Map<String, String> inverseOneToOnes = new LinkedHashMap<String, String>();
     final Map<String, String> lifecycles = new LinkedHashMap<String, String>();
     final Map<String, String> wordsSearches = new LinkedHashMap<String, String>();
+    final Map<String, String> grpcClients = new LinkedHashMap<String, String>();
     final List<String> unknownAnnotations = new ArrayList<String>();
     final List<String> apiErrorsKept = new ArrayList<String>();
 
@@ -62,6 +66,7 @@ final class UpgradeSection {
     /** Whether any item was found - the reminders aside. */
     boolean found() {
         return !carriedRows.isEmpty()
+                || !embeddedDtos.isEmpty()
                 || !searchDtos.isEmpty()
                 || !cleanClashes.isEmpty()
                 || !rootEnvs.isEmpty()
@@ -69,6 +74,7 @@ final class UpgradeSection {
                 || !inverseOneToOnes.isEmpty()
                 || !lifecycles.isEmpty()
                 || !wordsSearches.isEmpty()
+                || !grpcClients.isEmpty()
                 || !unknownAnnotations.isEmpty()
                 || !apiErrorsKept.isEmpty();
     }
@@ -92,6 +98,15 @@ final class UpgradeSection {
                         + " override (same parameters, protected or public; Kotlin: `override`), or rename it:",
                 cleanClashes);
 
+        List<String> grpc = new ArrayList<String>();
+        for (Map.Entry<String, String> en : grpcClients.entrySet()) grpc.add(grpcMethod(en.getKey(), en.getValue()));
+        item(
+                b,
+                GRPC,
+                "Calls that pass or read the protobuf messages change - `meta: dto @proto` keeps the message for a"
+                        + " type:",
+                grpc);
+
         List<String> inverse = new ArrayList<String>();
         for (Map.Entry<String, String> en : inverseOneToOnes.entrySet()) {
             String[] v = en.getValue().split("\t", -1);
@@ -114,6 +129,17 @@ final class UpgradeSection {
             rows.add("`" + en.getKey() + "` now carries `" + v[0] + "`" + (v.length > 1 ? " (" + v[1] + ")" : ""));
         }
         item(b, NESTED, "Responses gain these rows; `config: nestedRows: public` keeps them out as 3.0 did:", rows);
+
+        List<String> values = new ArrayList<String>();
+        for (Map.Entry<String, String> en : embeddedDtos.entrySet()) {
+            values.add("`" + en.getKey() + "` now holds `" + en.getValue() + "`");
+        }
+        item(
+                b,
+                EMBEDDED,
+                "DTO fields 3.0 left out, now copied both ways (an update keeps the parts it does not send) - remove a"
+                        + " copy you added by hand:",
+                values);
 
         List<String> search = new ArrayList<String>();
         for (Map.Entry<String, String> en : searchDtos.entrySet()) {
@@ -196,6 +222,43 @@ final class UpgradeSection {
         }
         b.append(what).append("\n\n");
         for (String i : items) b.append("- ").append(i).append('\n');
+    }
+
+    /**
+     * One gRPC client method as GrpcStubRules records it (UpgradeNotes.Kind.GRPC_CLIENT): what it takes and returns
+     * now, where 3.0 took and returned the messages.
+     */
+    static String grpcMethod(String key, String value) {
+        String[] v = value.split("\t", -1);
+        String in = v[0];
+        String out = v.length > 1 ? v[1] : "";
+        List<String> parts = new ArrayList<String>();
+        if ("-".equals(in)) parts.add("takes no parameter (3.0: `_Empty request`)");
+        else if (!in.isEmpty()) parts.add("takes `" + in + "`");
+        if (!out.isEmpty()) parts.add("returns `" + out + "`");
+        return "`" + key + "`: " + String.join(", ", parts);
+    }
+
+    /**
+     * The gRPC client methods recorded (UpgradeNotes.Kind.GRPC_CLIENT) but those of a client the build leaves as the
+     * developer's own, SKIP(user-owned) - a 2.x client kept on 3.0: nothing that calls it changes. statuses: each
+     * file's status by its path, as the run printed it.
+     */
+    static Map<String, String> grpcClientsChanging(Map<String, String> methods, Map<String, String> statuses) {
+        Set<String> kept = new java.util.HashSet<String>();
+        for (Map.Entry<String, String> en : statuses.entrySet()) {
+            if (!en.getValue().startsWith("SKIP(user-owned")) continue;
+            String file = en.getKey().substring(en.getKey().lastIndexOf('/') + 1);
+            int dot = file.lastIndexOf('.');
+            kept.add(dot > 0 ? file.substring(0, dot) : file);
+        }
+        Map<String, String> out = new LinkedHashMap<String, String>();
+        for (Map.Entry<String, String> en : methods.entrySet()) {
+            int dot = en.getKey().lastIndexOf('.');
+            if (!kept.contains(dot > 0 ? en.getKey().substring(0, dot) : en.getKey()))
+                out.put(en.getKey(), en.getValue());
+        }
+        return out;
     }
 
     private static String backquoted(String list) {
