@@ -13,10 +13,11 @@
   2.x's shadow model does (`SpecFactory`; only the 2.x-compatible file rules read that list). The file is the one 2.x
   writes.
 - Not changed: the 3.0 Java and Kotlin search DTOs. There a field an `@extend` child inherits has the model's type
-  (issue 483); a field of the entity's own keeps its `@dtype`, except in the Java code over JPA, where a property
-  `toSpec` compares is declared with the model's type (`search-dto-model-type.md`); and one a search DTO declares
-  itself keeps its `@dtype`. A search DTO declared `@searchable(X)` now gets its entity's parent, so issue 483's rule
-  reaches its inherited fields too (`searchable-positional-entity.md`).
+  (issue 483), except one searched by a bare `@search` over JPA, which keeps its `@dtype`
+  (`searchable-positional-entity.md`); a field of the entity's own keeps its `@dtype`, except in the Java code over JPA,
+  where a property `toSpec` compares is declared with the model's type (`search-dto-model-type.md`); and one a search
+  DTO declares itself keeps its `@dtype`. A search DTO declared `@searchable(X)` now gets its entity's parent, so issue
+  483's rule reaches its inherited fields too (`searchable-positional-entity.md`).
 - Checked: `SearchDtoTest.dtoType_compatibleOutputKeepsTheModelType` (the rule, both outputs: a field a search DTO
   declares itself, `bizInfo: BusinessInfo @dtype(BusinessInfoDTO) @search(eq)`, is `private BusinessInfo bizInfo;` in
   the 2.x-compatible output and `private BusinessInfoDTO bizInfo;` in the 3.0 one; before, the 2.x-compatible output

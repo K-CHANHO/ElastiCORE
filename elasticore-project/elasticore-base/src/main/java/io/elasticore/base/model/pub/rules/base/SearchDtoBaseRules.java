@@ -49,11 +49,11 @@ public class SearchDtoBaseRules implements CodeRules {
      * 483) - through @extend, or from X of a @rollup(entity=X) without @extend
      * (EntitySpec.parentName): role: Role @dtype(RoleDTO) of the parent is private Role role
      * in the child's search DTO, as 2.x writes it, because the mapper's toSpec reads every
-     * search property with the model's type (MapperSpecRules). The parent's own search DTO
+     * compared property with the model's type (MapperSpecRules). The parent's own search DTO
      * searches such a relation by its flattened key (roleRoleId), which the child's fields
      * never got: they come with the parent's entity fields, not through the DTO's own. A
-     * field the search DTO declares itself is not inherited. A bare @search keeps its @dtype,
-     * as one of the entity's own does: the JPA toSpec hands it to setSpec(sp, name, String),
+     * field the search DTO declares itself is not inherited. Over JPA a bare @search keeps
+     * its @dtype, as one of the entity's own does: toSpec hands it to setSpec(sp, name, String),
      * and with the model's type (status: CompanyStatus @dtype(String) @search) the mapper did
      * not compile. The Java and Kotlin code only: the TypeScript client sends a relation by
      * its key and has no interface for an embedded value of its own - it keeps the value's
