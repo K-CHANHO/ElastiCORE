@@ -18,6 +18,7 @@
 - Checked: `MapperFileTest.anEmbeddableHasNoListMethodsInThe2xCompatibleMapper` fails before the change: the
   sections of an `@embeddable` and an entity, joined as the runner joins them, have no list methods of the
   embeddable, the separator lines 2.x writes, and the entity's list methods; the 3.0 sections still have the
-  embeddable's. The template has no `@embeddable @dto`, so `elcoreRulesCheck -Pstrict` and `elcoreTreeCheck`
-  report what they did.
-- Files: `MapperAssembleRules.java`, `MapperFileTest`.
+  embeddable's. So does `InheritedKeyTest.theIssuesModelWritesWhat2xWrites`: the 2.x-compatible `CrmMapper` of the
+  issue's model is the 2.x generator's file, stamp aside. The template has no `@embeddable @dto`, so
+  `elcoreRulesCheck -Pstrict` and `elcoreTreeCheck` report what they did.
+- Files: `MapperAssembleRules.java`, `MapperFileTest`, `InheritedKeyTest`.

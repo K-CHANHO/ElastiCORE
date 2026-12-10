@@ -22,8 +22,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * An exposed @extend child of an entity with a key (issue 475). 2.x writes its repository and serves it by the key
  * it inherits. The 2.x-compatible output wrote no repository, while its helper injected one, and a controller whose
- * by-id endpoints took no key: it did not compile. It now writes what 2.x writes. What the 3.0 code should do for
- * such a child is not decided, and it still writes no repository, service or controller for it.
+ * by-id endpoints took no key: it did not compile. It now writes what 2.x writes. The 3.0 code still writes no
+ * repository, service or controller for such a child; serving it by the inherited key is a change of its own.
+ *
+ * <p>The issue's model as a whole - an embeddable with a DTO that the child inherits with @dtype, and the embeddable's
+ * own search DTO, declared @searchable(BusinessInfo) - is checked here the same way, file by file against the 2.x
+ * generator's.
  */
 public class InheritedKeyTest {
 
@@ -41,6 +45,32 @@ public class InheritedKeyTest {
             "      grade: string(10)",
             "");
 
+    /** The model of issue 475 without Plain (point 1, issue 484, has tests of its own). */
+    private static final String ISSUE_MODEL = String.join(
+            "\n",
+            "entity:",
+            "  BusinessInfo:",
+            "    meta: entity @embeddable @dto",
+            "    fields:",
+            "      bizNo: string(13)",
+            "      bizNm: string(100)",
+            "  Branch:",
+            "    meta: entity @expose",
+            "    fields:",
+            "      branchId: string(10) @id",
+            "      branchNm: string(50)",
+            "  Company:",
+            "    meta: entity @expose",
+            "    fields:",
+            "      companyId: string(15) @id",
+            "      bizInfo: BusinessInfo @Embedded @dtype(BusinessInfoDTO)",
+            "      mainBranch: Branch @ManyToOne",
+            "  Supplier:",
+            "    meta: entity @expose @extend(Company)",
+            "    fields:",
+            "      grade: string(10)",
+            "");
+
     private static final List<File> projects = new ArrayList<File>();
 
     @AfterAll
@@ -50,9 +80,9 @@ public class InheritedKeyTest {
 
     @Test
     public void theCompatibleOutputWritesWhat2xWrites() throws Exception {
-        File legacy = project();
+        File legacy = project(MODEL);
         extract(legacy);
-        File compatible = project();
+        File compatible = project(MODEL);
         assertEquals(0, run(compatible, "elasticore.rules.v2"));
         for (String file : new String[] {
             "SupplierRepository.java", "SupplierController.java", "SupplierCoreService.java", "CrmRepositoryHelper.java"
@@ -61,9 +91,27 @@ public class InheritedKeyTest {
         }
     }
 
+    /**
+     * Points 2 and 3 of the issue: the child's search DTO declares the inherited bizInfo with the model's type, and
+     * the mapper writes no list methods for the embeddable and a toSpec for its search DTO, as 2.x does.
+     */
+    @Test
+    public void theIssuesModelWritesWhat2xWrites() throws Exception {
+        File legacy = project(ISSUE_MODEL);
+        extract(legacy);
+        File compatible = project(ISSUE_MODEL);
+        assertEquals(0, run(compatible, "elasticore.rules.v2"));
+        List<org.junit.jupiter.api.function.Executable> files =
+                new ArrayList<org.junit.jupiter.api.function.Executable>();
+        for (final String file : new String[] {"SupplierSrchDTO.java", "BusinessInfoSrchDTO.java", "CrmMapper.java"}) {
+            files.add(() -> assertEquals(unstamped(found(legacy, file)), unstamped(found(compatible, file)), file));
+        }
+        org.junit.jupiter.api.Assertions.assertAll(files);
+    }
+
     @Test
     public void the30CodeStillWritesNothingForIt() throws Exception {
-        File v3 = project();
+        File v3 = project(MODEL);
         assertEquals(0, run(v3, "elasticore.rules.v3"));
         found(v3, "CompanyRepository.java");
         for (String file :
@@ -76,7 +124,7 @@ public class InheritedKeyTest {
 
     // ------------------------------------------------------------------
 
-    private static File project() throws IOException {
+    private static File project(String model) throws IOException {
         File project = Files.createTempDirectory("elcore-inherited-key").toFile();
         projects.add(project);
         File dir = new File(project, "src/main/resources/blueprint/crm");
@@ -100,7 +148,7 @@ public class InheritedKeyTest {
                                 "    control: io.acme.crm.controller",
                                 "")
                         .getBytes(StandardCharsets.UTF_8));
-        Files.write(new File(dir, "model/model.yml").toPath(), MODEL.getBytes(StandardCharsets.UTF_8));
+        Files.write(new File(dir, "model/model.yml").toPath(), model.getBytes(StandardCharsets.UTF_8));
         return project;
     }
 
