@@ -11,15 +11,19 @@
   domain than its entity was not said.
 - After: both read `DataTransferAnnotation.META_SEARCHABLE_NAME`, as 2.x does, so such a search DTO is a view of `X`
   in every output. What changes:
-  - The JPA mappers write its `toSpec(XSrchDTO)` pair: in the 2.x-compatible output the 2.x generator's, and in the
-    3.0 Java and Kotlin code (layered, hexagonal, DDD) as for a search DTO declared `@searchable(entity=X)`. MyBatis
-    and MongoDB write no `toSpec`: their mappers do not change.
+  - The JPA mappers write its `toSpec` pair, in the 2.x-compatible output and in the 3.0 Java and Kotlin code
+    (layered, hexagonal, DDD), as for a search DTO declared `@searchable(entity=X)`. In the 2.x-compatible output it
+    is the pair 2.x writes for the `XSrchDTO` of a plain `entity @dto`. For a search DTO written `dto @searchable(X)`
+    it also sets the fields that search DTO already held and 2.x's does not (`lineId` and `order` of
+    `LineQuery: dto @searchable(OrderLine)`); for a `@rollup` child it is a `Specification` of the child where 2.x's
+    is of the target, as for an exposed child already. MyBatis and MongoDB write no `toSpec`: their mappers do not
+    change.
   - The 3.0 search DTO, Java and Kotlin, over JPA, MyBatis and MongoDB, lists what its sort may name
     (`SORTABLE_PROPERTIES` / `sortableProperties()`: the values the search's response shows, its key and its default
     order), as one declared `@searchable(entity=X)` does. A sort by a property not in the list - by `sortCode` or
     `sortColumn` - is now refused (400, code `no-such-property`) by its `getSort()`; before, any property sorted. A
     project that names its own `interface.sortable` is not checked, and the run says so, as before. The
-    2.x-compatible search DTO lists nothing and sorts as before.
+    2.x-compatible search DTO lists nothing, so any property may be sorted by, as before.
   - The default order now comes from the entity's `@sort` when the search DTO declares none: with
     `Vendor: entity @dto @sort(vendorNm-)`, `VendorSrchDTO` has `sortCode="vendorNm-"` in the 2.x-compatible output
     and the 3.0 Java and Kotlin code (over JPA, MyBatis and MongoDB), as a search DTO declared `@searchable(entity=X)`
@@ -48,9 +52,11 @@
   JPA; layered Java and Kotlin over MyBatis and MongoDB; the TypeScript client), aggregate members under DDD and
   hexagonal (Java and Kotlin, JPA; Java over MyBatis and MongoDB), and `@sort` on a plain `entity @dto` and on a
   `dto @searchable(X)`: the files that differ are the ones listed above. Compiled (javac 17): the 2.x-compatible
-  output of the members failed with 12 `no suitable method found for toSpec(...)` and compiles now; their 3.0
-  layered, DDD and hexagonal Java outputs, and the 2.x-compatible and 3.0 layered output of the issue's model with
-  `Vendor`, compile.
+  output of `AggregateMemberSearchDtoTest`'s model without `NoteQuery` failed with 12
+  `no suitable method found for toSpec(...)` and compiles now (with `NoteQuery: dto @template(Note) @searchable` it
+  keeps 10 errors in `NoteCoreService`, `NoteDTO cannot be converted to NoteQuery`, before and after; 2.x's own
+  output has 3 there); the 3.0 layered, DDD and hexagonal Java outputs of the whole model, and the 2.x-compatible and
+  3.0 layered output of the issue's model with `Vendor`, compile.
   `elcoreRulesCheck -Pstrict` and `elcoreTreeCheck` report what they did.
 - Files: `SpecFactory.java` (`viewedEntityOf`), `RulesGenRunner.java` (`warnSearchedElsewhere`),
   `DddAggregateRules.java` (`ddd-search-dto`), `MapperSpecTest`, `DeclaredSearchDtoRelationTest`,
