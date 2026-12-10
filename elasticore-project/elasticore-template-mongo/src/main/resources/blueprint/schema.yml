@@ -21,6 +21,7 @@ entities:
       name: string(50) @Column(name = "name", length = 50)
       email: string(100) @Column(name = "email", length = 100) @Unique
       grade: Integer @Column(name = "grade")
+      phone: string(20) @Column(name = "phone", length = 20)
       address: Address @Embedded
       joinedAt: Date @Column(name = "joined_at")
       retiredAt: Date @Column(name = "retired_at")

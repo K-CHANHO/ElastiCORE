@@ -25,6 +25,7 @@ entities:
       secret: string(255) @Column(name = "secret", length = 255)
       grade: string(10) @Column(name = "grade", length = 10)
       phone: string(20) @Column(name = "phone", length = 147)
+      address: string(200) @Column(name = "address", length = 200)
       phoneBidx: string(22) @Column(name = "phone_bidx", length = 22)
 
   ApiLog:
@@ -444,6 +445,7 @@ entities:
       ticketId: string(36) @Column(name = "ticket_id", length = 36) @Id
       agent: Agent @foreignKey(agent_agent_id) -- Agent entity relationship
       subject: string(100) @Column(name = "subject", length = 100)
+      contactTel: string(20) @Column(name = "contact_tel", length = 20)
       status: string(3) @Column(name = "status", length = 3) -- 후보값( OPN=Open, CLS=Closed)
       billing: string(3) @Column(name = "billing", length = 3) -- 후보값( UNB=Unbilled, BIL=Billed, VOD=Void)
       closedAt: java.time.Instant @Column(name = "closed_at")
