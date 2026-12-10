@@ -343,6 +343,35 @@ public class MapperSpecTest {
         assertTrue(out.contains("return criteriaBuilder.equal(join, tagsItem);"), out);
     }
 
+    /**
+     * Kotlin is told both of Join's types: root.join&lt;Article, Tag&gt;("tags"). From.join has two, and with one -
+     * root.join&lt;Tag&gt;("tags") - the mapper did not compile (None of the following functions can be called).
+     */
+    @Test
+    public void collectionJoin_kotlinNamesBothTypes() {
+        for (String condition : new String[] {"in", "eq"}) {
+            EntitySpec e =
+                    new EntitySpec("Article").addField(loader.parse("tags", "List<Tag> @search(" + condition + ")"));
+            String out = new RuleEngine()
+                    .templateSet(SourceCode.TemplateSet.KOTLIN)
+                    .register(new MapperSpecRules())
+                    .register(new io.elasticore.base.model.pub.rules.lang.kotlin.KotlinMapperSpecShellRules())
+                    .run(e, "mapper")
+                    .renderBlock("spec");
+            assertTrue(out.contains("root.join<Article, Tag>(\"tags\")"), condition + ": " + out);
+            assertFalse(out.contains("root.join<Tag>("), condition + ": " + out);
+        }
+        // A collection of Integer is joined as Kotlin names it.
+        EntitySpec ints = new EntitySpec("Article").addField(loader.parse("scores", "List<Integer> @search(in)"));
+        String out = new RuleEngine()
+                .templateSet(SourceCode.TemplateSet.KOTLIN)
+                .register(new MapperSpecRules())
+                .register(new io.elasticore.base.model.pub.rules.lang.kotlin.KotlinMapperSpecShellRules())
+                .run(ints, "mapper")
+                .renderBlock("spec");
+        assertTrue(out.contains("root.join<Article, Int>(\"scores\")"), out);
+    }
+
     /** LocalDate between shifts the upper bound by a day and uses lessThan. */
     @Test
     public void betweenOnLocalDate_shiftsUpperBound() {
@@ -474,6 +503,26 @@ public class MapperSpecTest {
                 .renderFieldBlock(1);
         assertTrue(spec.contains("Role role = searchDTO.getRole();"), spec);
         assertTrue(search.contains("private Role role;"), search);
+    }
+
+    /**
+     * The entity's own status: OrderStatus @dtype(String) is read by toSpec with the model's type too, and the search
+     * DTO declares that type, as 2.x writes it: it declared String, and the mapper did not compile
+     * (String cannot be converted to OrderStatus).
+     */
+    @Test
+    public void ownFieldWithADtoType_searchDtoDeclaresWhatToSpecReads() {
+        EntitySpec e =
+                new EntitySpec("Order").addField(loader.parse("status", "OrderStatus @dtype(String) @search(eq)"));
+
+        String spec = renderClean(e);
+        String search = new RuleEngine()
+                .templateSet(SourceCode.TemplateSet.V3)
+                .register(new io.elasticore.base.model.pub.rules.base.SearchDtoBaseRules())
+                .run(e, "srchdto")
+                .renderFieldBlock(1);
+        assertTrue(spec.contains("OrderStatus status = searchDTO.getStatus();"), spec);
+        assertTrue(search.contains("private OrderStatus status;"), search);
     }
 
     /** Fields without a search annotation take no part. */
