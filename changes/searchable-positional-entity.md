@@ -1,19 +1,37 @@
 ### Bug Fixes (search DTO - `@searchable(X)`, issue 475)
 
-#### A search DTO declared `@searchable(X)` is searched by `X`, and the mapper writes its `toSpec`
+#### A search DTO declared `@searchable(X)` is searched by `X`, and the JPA mappers write its `toSpec`
 - Why: a plain `entity @dto` declares its search DTO with the positional `@searchable(BusinessInfo)`, and a model may
   write one so. 2.x reads the entity from `@searchable(entity=X)` or `@searchable(X)` (`AbstractDataModel`), but the
   rule engine read only `searchable.entity` (`SpecFactory.viewedEntityOf`): the search DTO was not seen as a view of
-  its entity, and no output wrote its `toSpec`. A hand-written call to `toSpec(BusinessInfoSrchDTO)` that compiled
-  with 2.x did not compile with the 2.x-compatible output. `RulesGenRunner.warnSearchedElsewhere` read only
-  `searchable.entity` too, so a positional one declared in another domain than its entity was not said.
-- After: both read `DataTransferAnnotation.META_SEARCHABLE_NAME`, as 2.x does. The 2.x-compatible mapper has the
-  2.x generator's `toSpec(XSrchDTO)` pair. The 3.0 Java and Kotlin mappers write it too, and the 3.0 search DTO lists
-  what its sort may name (`sortableProperties`), as a search DTO declared `@searchable(entity=X)` already does. A
-  positional one declared in another domain is said as `@searchable(entity=X)` is, and the warning quotes the
-  declaration as written. Under a DDD or hexagonal bundle, the search DTO of an aggregate member declared so is still
-  written, now with its `toSpec`: `ddd-search-dto` declines a member's search DTO only when it names the member by
-  `@template` or `@searchable(entity=X)`, as it did before.
+  its entity, and no output wrote its `toSpec`. The 2.x-compatible `CoreService` of a plain `entity @dto` with a key
+  calls `CrmMapper.toSpec(searchDTO)`, as 2.x's does, and did not compile
+  (`no suitable method found for toSpec(ProfileSrchDTO)`); a hand-written call that compiled with 2.x did not either.
+  `RulesGenRunner.warnSearchedElsewhere` read only `searchable.entity` too, so a positional one declared in another
+  domain than its entity was not said.
+- After: both read `DataTransferAnnotation.META_SEARCHABLE_NAME`, as 2.x does, so such a search DTO is a view of `X`
+  in every output. What changes:
+  - The JPA mappers write its `toSpec(XSrchDTO)` pair: in the 2.x-compatible output the 2.x generator's, and in the
+    3.0 Java and Kotlin code (layered, hexagonal, DDD) as for a search DTO declared `@searchable(entity=X)`. MyBatis
+    and MongoDB write no `toSpec`: their mappers do not change.
+  - The 3.0 search DTO, Java and Kotlin, over JPA, MyBatis and MongoDB, lists what its sort may name
+    (`SORTABLE_PROPERTIES` / `sortableProperties()`: the values the search's response shows, its key and its default
+    order), as one declared `@searchable(entity=X)` does. A sort by a property not in the list - by `sortCode` or
+    `sortColumn` - is now refused (400, code `no-such-property`) by its `getSort()`; before, any property sorted. A
+    project that names its own `interface.sortable` is not checked, and the run says so, as before. The
+    2.x-compatible search DTO lists nothing and sorts as before.
+  - The default order now comes from the entity's `@sort` when the search DTO declares none: with
+    `Vendor: entity @dto @sort(vendorNm-)`, `VendorSrchDTO` has `sortCode="vendorNm-"` in the 2.x-compatible output
+    and the 3.0 Java and Kotlin code (over JPA, MyBatis and MongoDB), as a search DTO declared `@searchable(entity=X)`
+    has (2.x has no `@sort`); before, it had none. A positional search DTO's own `@sort` was left out with a DSL
+    warning, no entity being known (`region is not a field of VendorQuery`); it is now its default order.
+  - Under a DDD or hexagonal bundle, the search DTO of an aggregate member (held through cascade, a root's
+    `@OneToMany`, or `@aggregate(X)`) declared so is still written, now with the above. Read as the member's view, it
+    stood inside the member's aggregate, and `ddd-search-dto` declined it; that rule now declines a member's search
+    DTO only when it names the member by `@template` or `@searchable(entity=X)`, as before.
+  - A positional one declared in another domain than its entity is said as `@searchable(entity=X)` is, and the
+    warning quotes the declaration as written (`@searchable(Company)`).
+  - The TypeScript client does not change (for a 3.0 and a 2.x-compatible server alike).
 - Who sees it: a model with a plain `entity @dto` (no `@expose`, `@service` or `@pageable`), or a search DTO written
   `@searchable(X)`. The templates and samples declare neither, so no committed file changes.
 - Checked: `MapperSpecTest.aPositionalSearchableNamesTheEntitySearched` (the spec of the issue's
@@ -24,8 +42,16 @@
   `AggregateMemberSearchDtoTest` (DDD, Java and Kotlin: the search DTOs of members held through cascade, a root's
   `@OneToMany` and `@aggregate(X)`, and a `dto @searchable(X)` of one, are written and have their `toSpec`; a member's
   `@pageable` and `@template` search DTOs are still not written) fails without the `ddd-search-dto` change
-  (`ProfileSrchDTO.java ... expected: <1> but was: <0>`).
+  (`ProfileSrchDTO.java ... expected: <1> but was: <0>`). `InheritedKeyTest.theIssuesModelWritesWhat2xWrites`: the
+  2.x-compatible `BusinessInfoSrchDTO` and `CrmMapper` of the issue's model are the 2.x generator's. Generated before
+  and after: the issue's model with `Vendor: entity @dto` (2.x-compatible; 3.0 layered, hexagonal, DDD and Kotlin over
+  JPA; layered Java and Kotlin over MyBatis and MongoDB; the TypeScript client), aggregate members under DDD and
+  hexagonal (Java and Kotlin, JPA; Java over MyBatis and MongoDB), and `@sort` on a plain `entity @dto` and on a
+  `dto @searchable(X)`: the files that differ are the ones listed above. Compiled (javac 17): the 2.x-compatible
+  output of the members failed with 12 `no suitable method found for toSpec(...)` and compiles now; their 3.0
+  layered, DDD and hexagonal Java outputs, and the 2.x-compatible and 3.0 layered output of the issue's model with
+  `Vendor`, compile.
   `elcoreRulesCheck -Pstrict` and `elcoreTreeCheck` report what they did.
 - Files: `SpecFactory.java` (`viewedEntityOf`), `RulesGenRunner.java` (`warnSearchedElsewhere`),
   `DddAggregateRules.java` (`ddd-search-dto`), `MapperSpecTest`, `DeclaredSearchDtoRelationTest`,
-  `AggregateMemberSearchDtoTest` (new).
+  `AggregateMemberSearchDtoTest` (new), `InheritedKeyTest`.

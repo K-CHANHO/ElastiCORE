@@ -13,9 +13,9 @@
   identity) read the key through it, and the repository helper, which already found the inherited key, uses it in
   place of its own lookup. The 2.x-compatible `SupplierRepository`, `SupplierController`, `SupplierCoreService`
   and `CrmRepositoryHelper` are the 2.x generator's, and the issue's model compiles.
-- Not changed: the 3.0 code still writes no repository, service or controller for such a child (what it should do
-  is not decided). Its runs decide by the entity's own key, as before, and reach the two rules only for an entity
-  with one, for which the lookup returns that key.
+- Not changed: the 3.0 code still writes no repository, service or controller for such a child (serving it by the
+  inherited key is a change of its own). Its runs decide by the entity's own key, as before, and reach the two rules
+  only for an entity with one, for which the lookup returns that key.
 - Checked: `ControllerVariableTest.extendChild_isAddressedByTheKeyItInherits`,
   `RepositoryHelperTest.anExtendChildsRepository_isIdentifiedByTheKeyItInherits` (`Rule 'repo-vars' failed: null`
   before) and `InheritedKeyTest.theCompatibleOutputWritesWhat2xWrites` (the four files against the 2.x generator's;
