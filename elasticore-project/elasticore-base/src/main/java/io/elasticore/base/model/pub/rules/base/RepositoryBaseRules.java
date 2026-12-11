@@ -29,11 +29,12 @@ public class RepositoryBaseRules implements CodeRules {
     void vars(EntitySpec e) {
         // Composite keys (@IdClass) use the generated <Entity>Identity class. An
         // @extend child without a key of its own is identified by the one it
-        // inherits, as 2.x does (issue 475); only the 2.x-compatible run writes
-        // a repository for such a child.
+        // inherits, as 2.x does (issue 475), and a composite one by its parent's
+        // Identity class, the one written (issue 509); only the 2.x-compatible
+        // run writes a repository for such a child.
         List<FieldSpec> keys = e.pkFieldsOrInherited();
         String identity = keys.size() > 1
-                ? String.format("%sIdentity", e.getName())
+                ? e.identityClassName()
                 : ctx(e).syntax().typeName(keys.get(0).typeName());
 
         ctx(e).var("packageName", e.pkg("repository"))

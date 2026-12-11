@@ -174,8 +174,9 @@ public class ControllerBaseRules implements CodeRules {
             isSinglePrimitivePk = true;
             singlePrimitivePkType = pkType;
         } else if (pkCount > 1) {
-            // A composite key is addressed through its generated identity class.
-            pkType = String.format("%sIdentity", e.getName());
+            // A composite key is addressed through its generated identity class: an
+            // inheriting child's is its parent's (issue 509).
+            pkType = e.identityClassName();
         }
 
         c.var("pkPathInfo", path.toString())

@@ -122,6 +122,39 @@ public class InheritedKeyTest {
         assertFalse(helper.contains("SupplierRepository"), helper);
     }
 
+    /**
+     * Issue 509: a child of a composite-key entity, through @extend or a keyless @rollup(entity=Pair), is
+     * identified by its parent's PairIdentity - the id type Hibernate gives it, and the class that is written - as
+     * its service is. 2.x names a PairChildIdentity, which nothing writes here.
+     */
+    @Test
+    public void aChildOfACompositeKeyIsIdentifiedByItsParentsKeyClass() throws Exception {
+        File compatible = project(String.join(
+                "\n",
+                "entity:",
+                "  Pair:",
+                "    meta: entity @expose",
+                "    fields:",
+                "      leftId: string(10) @id",
+                "      rightId: string(10) @id",
+                "  PairChild:",
+                "    meta: entity @expose @extend(Pair)",
+                "    fields:",
+                "      note: string(100)",
+                "  PairRoll:",
+                "    meta: entity @expose @rollup(entity=Pair, type=ROLL)",
+                "    fields:",
+                "      memo: string(100)",
+                ""));
+        assertEquals(0, run(compatible, "elasticore.rules.v2"));
+        for (String child : new String[] {"PairChild", "PairRoll"}) {
+            String repository = found(compatible, child + "Repository.java");
+            assertTrue(repository.contains("JpaRepository<" + child + ",PairIdentity>"), repository);
+        }
+        String own = found(compatible, "PairRepository.java");
+        assertTrue(own.contains("JpaRepository<Pair,PairIdentity>"), own);
+    }
+
     // ------------------------------------------------------------------
 
     private static File project(String model) throws IOException {
