@@ -360,21 +360,16 @@ public class SearchDtoTest {
     }
 
     /**
-     * A field the child declares itself is not inherited: it keeps its @dtype where toSpec does not read it with the
-     * model's type, as a field of any entity's own - in Kotlin (issue 483).
+     * A field the child declares itself is not inherited: it keeps its @dtype where no toSpec reads it with the
+     * model's type, as a field of any entity's own - over MyBatis (issue 483).
      */
     @Test
-    public void childsOwnFieldWithADtoType_kotlinKeepsTheDtoType() {
-        String kt = new RuleEngine()
-                .templateSet(SourceCode.TemplateSet.KOTLIN)
-                .register(new SearchDtoBaseRules())
-                .run(
-                        exposed("Customer")
-                                .parent("Party")
-                                .addField(loader.parse("grade", "Grade @dtype(String) @search(eq)", "Customer")),
-                        "srchdto")
-                .renderFieldBlock(1);
-        assertTrue(kt.contains("grade: String?"), kt);
+    public void childsOwnFieldWithADtoType_mybatisKeepsTheDtoType() {
+        String out = renderClean(exposed("Customer")
+                .config("mode", "mybatis")
+                .parent("Party")
+                .addField(loader.parse("grade", "Grade @dtype(String) @search(eq)", "Customer")));
+        assertTrue(out.contains("private String grade;"), out);
     }
 
     /** A field the search DTO declares itself still takes its @dtype. */
