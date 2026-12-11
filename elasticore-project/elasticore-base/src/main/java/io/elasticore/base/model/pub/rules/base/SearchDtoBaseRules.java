@@ -38,6 +38,7 @@ public class SearchDtoBaseRules implements CodeRules {
         if (ctx(e).compatible()) return;
         String declared = f.dtoTypeName();
         if (inheritedKeepsTheModelType(e, f)) return;
+        if (searchedByTheModelType(e, f)) return;
         if (readByToSpecAsTheModelType(e, f)) return;
         if (declared != null && !declared.isEmpty()) {
             ctx(e).field(f).type(declared);
@@ -88,15 +89,16 @@ public class SearchDtoBaseRules implements CodeRules {
      * declared: a bare @search ("auto"), which toSpec hands to setSpec(sp, name, String); an emptiness check (a
      * Boolean); a plain property, which toSpec does not read; a field a search DTO the developer wrote declares
      * itself, with the type it was written with (issue 483); and a @dtype toSpec already took - the model's own
-     * type spelled out in full, or its primitive (int for Integer). The Java code over JPA only: MyBatis and
-     * MongoDB read the property as it is declared, the TypeScript client describes the JSON with its own types,
-     * and the Kotlin code's toSpec reads the property into an untyped local that equal and in take whatever its
-     * type. The 2.x-compatible output, which declares the model's type for every field, never asks (srchdto-type
-     * returns first).
+     * type spelled out in full, or its primitive (int for Integer). The Java and Kotlin code over JPA, so one
+     * model gives one search API in both languages - the Kotlin toSpec reads the property into an untyped local
+     * and compiled either way, but declared String where Java declares OrderStatus. MyBatis and MongoDB read the
+     * property as it is declared, and the TypeScript client describes the JSON with its own types. The
+     * 2.x-compatible output, which declares the model's type for every field, never asks (srchdto-type returns
+     * first).
      */
     static boolean readByToSpecAsTheModelType(EntitySpec e, FieldSpec f) {
         SourceCode c = ctx(e);
-        if (c.syntax() != Syntax.JAVA) return false;
+        if (c.syntax() == Syntax.TYPESCRIPT) return false;
         if (sameTypeAsTheModel(f.dtoTypeName(), f.typeName())) return false;
         // The search DTO an entity gets (@expose, entity @dto) holds the entity's non-base fields as its own
         // items, so only a search DTO the developer wrote declares fields of its own.
@@ -109,6 +111,23 @@ public class SearchDtoBaseRules implements CodeRules {
         return kind != SearchProperty.Kind.PLAIN
                 && kind != SearchProperty.Kind.EMPTY
                 && !handedToSetSpec(e, properties);
+    }
+
+    /**
+     * Whether a field whose @dtype names another base type (BaseTypeDtype) is searched by the model's type, honoured
+     * in the DTO or not: qty: int @dtype(Long) @search(between) is Integer qtyFrom and Integer qtyTo. That is the
+     * type the JPA toSpec, the MyBatis SQL and the MongoDB query compare with the column; with the @dtype, MyBatis and
+     * MongoDB called trim() on code: string(20) @dtype(Integer), and the two ends of a range differed, in Java and
+     * Kotlin alike. Kept: a bare @search over JPA whose @dtype is String, which toSpec hands to setSpec(sp, name,
+     * String). The 3.0 code, and a TypeScript client of it, only.
+     */
+    static boolean searchedByTheModelType(EntitySpec e, FieldSpec f) {
+        SourceCode c = ctx(e);
+        if (!BaseTypeDtype.applies(c) || !BaseTypeDtype.namesAnotherBaseType(f)) return false;
+        if (RulesConfig.persistenceOfMode(e.config("mode")) != RulesConfig.Persistence.JPA) return true;
+        if (!"String".equals(BaseTypeDtype.baseType(f.dtoTypeName()))) return true;
+        java.util.List<SearchProperty> properties = decide(c, e, f).properties;
+        return properties.isEmpty() || !"auto".equals(properties.get(0).op());
     }
 
     /** The wrapper each primitive boxes to: a @dtype(int) on an Integer is the model's own type. */
