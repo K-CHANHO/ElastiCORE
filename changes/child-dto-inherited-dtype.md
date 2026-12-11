@@ -28,8 +28,8 @@
     `SearchDtoBaseRules.inheritedKeepsTheModelType`), in Java and Kotlin: the fields of an `@extend` parent, and those
     of the target of a `@rollup(entity=X)` without `@extend` or a key of its own - the DTO's spec now knows that parent
     as the entity's does (`SpecFactory.fromDto`, `rollupParentOf`, not over MongoDB). Over JPA, a field searched by a
-    bare `@search` keeps its `@dtype`: `toSpec` hands it to `setSpec(sp, name, String)`
-    (`searchable-positional-entity.md`).
+    bare `@search` is typed as one of the entity's own - a `String` `@dtype` is kept: `toSpec` hands it to
+    `setSpec(sp, name, String)` (`searchable-positional-entity.md`).
   - GraphQL: the child's search DTO holds `Role` and `Address`, its DTO `RoleDTO` and `AddressDTO`, and the input
     types of both would be named `RoleInput` and `AddressInput`: the schema step (`elcoreGraphQl`) refused the build.
     `GraphQlSchemaWriter` now writes a query's search argument after every other input, and leaves out of the search

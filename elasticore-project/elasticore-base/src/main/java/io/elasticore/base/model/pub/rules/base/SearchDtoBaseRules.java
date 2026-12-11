@@ -53,13 +53,13 @@ public class SearchDtoBaseRules implements CodeRules {
      * compared property with the model's type (MapperSpecRules). The parent's own search DTO
      * searches such a relation by its flattened key (roleRoleId), which the child's fields
      * never got: they come with the parent's entity fields, not through the DTO's own. A
-     * field the search DTO declares itself is not inherited. Over JPA a bare @search keeps
-     * its @dtype, as one of the entity's own does: toSpec hands it to setSpec(sp, name, String),
-     * and with the model's type (status: CompanyStatus @dtype(String) @search) the mapper did
-     * not compile. The Java and Kotlin code only: the TypeScript client sends a relation by
-     * its key and has no interface for an embedded value of its own - it keeps the value's
-     * DTO. The 2.x-compatible output, which declares the model's type for every field, never
-     * asks (srchdto-type returns first).
+     * field the search DTO declares itself is not inherited. Over JPA a bare @search is typed
+     * as one of the entity's own is (searchedByTheModelType, readByToSpecAsTheModelType):
+     * toSpec hands it to setSpec(sp, name, String), and with the model's type (status:
+     * CompanyStatus @dtype(String) @search) the mapper did not compile. The Java and Kotlin
+     * code only: the TypeScript client sends a relation by its key and has no interface for
+     * an embedded value of its own - it keeps the value's DTO. The 2.x-compatible output,
+     * which declares the model's type for every field, never asks (srchdto-type returns first).
      */
     static boolean inheritedKeepsTheModelType(EntitySpec e, FieldSpec f) {
         SourceCode c = ctx(e);
