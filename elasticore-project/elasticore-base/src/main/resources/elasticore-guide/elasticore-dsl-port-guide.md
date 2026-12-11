@@ -1002,6 +1002,19 @@ dependencies {
 
 - The same block works for Java and Kotlin (`language = 'kotlin'`: the Kotlin server and client use the Java stubs).
 - The client reads `grpc.<service>.ip` (default `localhost`) and `grpc.<service>.port` (default `9090`), e.g. `grpc.userGrpcService.port: 9090`.
+- It also reads `grpc.<service>.deadline-ms` (default `0`, no deadline; the 3.0 code): the milliseconds each call has, counted
+  from when it is made. A call the server has not answered by then throws `io.grpc.StatusRuntimeException` whose status is
+  `DEADLINE_EXCEEDED`, as any gRPC call past its deadline. The 2.x-compatible client (`output = 'v2'`) has no deadline, as 2.x's.
+  `<service>` is the name `@client(...)` gives, or the service's name with a lower-case first letter:
+
+```yaml
+grpc:
+  userGrpcService:
+    ip: 10.0.0.5
+    port: 9090
+    deadline-ms: 30000   # 0 or absent: no deadline
+```
+
 - This setup compiles the generated code. A transport for the client at runtime and a server that serves the generated `...Provider`
   (a Spring `@Component` extending the generated `ImplBase`) are not generated - choose them for your project.
 

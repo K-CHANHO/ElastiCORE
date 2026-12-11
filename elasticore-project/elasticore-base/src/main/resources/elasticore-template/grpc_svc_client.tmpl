@@ -31,6 +31,6 @@ public class ${gRpcServiceName}Client {
                 .build();
         blockingStub = ${gRpcServiceName}Grpc.newBlockingStub(channel);
     }
-
+${gRpcDeadline}
     ${gRpcMethodList}
 }

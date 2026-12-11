@@ -51,7 +51,7 @@ that has no `params:` (#485). **What you see:** the generated `<Service>Client` 
 `public com.acme.dto.PlaceOrderResp placeOrder(com.acme.dto.PlaceOrderReq input)`, where 3.0 wrote
 `public PlaceOrderResp placeOrder(PlaceOrderReq request)` with the messages. An rpc without `params:` takes no parameter
 (3.0: `_Empty request`). A DTO marked `@proto` (or `@grpc`) is the message, as in 3.0. The Java client is 2.x's again,
-line for line; the server stub (`...Provider`) and the `.proto` do not change.
+line for line, with the deadline of "Smaller changes" added; the server stub (`...Provider`) and the `.proto` do not change.
 **What to do:** code of yours that calls the client with the messages does not compile: pass the DTO and read the DTO it
 returns, and drop the argument of an rpc without `params:`. `Mapper` leaves unset, with only a warning on standard error,
 a field whose DTO and message types differ - an enumeration, `bytes`, a nested DTO sent as a message, a date or a decimal
@@ -244,6 +244,10 @@ list you keep by hand on a screen can read it instead (`elasticore-dsl-guide.md`
   opt-in: a project that writes only `@Mask(MaskType.X)` generates the same files and answers the same JSON. A contract
   support class you keep as your own lacks `assertExportedMasked` for a `LIST` field until you add it from
   `build/elasticore/contract/`; until then the run leaves that entity's export tests out and says so.
+- gRPC client (#508): every `<Service>Client` of the 3.0 code, Java and Kotlin, gains `deadlineMs`, read from
+  `grpc.<service>.deadline-ms`, and a private `stub()` that each call goes through. The default, `0`, sets no deadline, so the
+  client behaves as before; set the property, and a call the server does not answer in time throws `StatusRuntimeException`
+  with `DEADLINE_EXCEEDED` (the port guide, "4. gRPC Port"). The 2.x-compatible client does not change.
 
 ---
 

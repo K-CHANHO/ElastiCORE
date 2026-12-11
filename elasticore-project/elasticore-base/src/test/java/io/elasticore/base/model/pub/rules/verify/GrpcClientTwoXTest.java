@@ -123,14 +123,34 @@ public class GrpcClientTwoXTest {
         assertEquals(withoutStamp(twoX), withoutStamp(written));
     }
 
-    /** The 3.0 code writes it too, without a stamp line as every file of it. */
+    /**
+     * The 3.0 code writes it too, without a stamp line as every file of it,
+     * and with the deadline of each call (issue 508): the property, read
+     * where 2.x leaves a blank line, and every call through stub().
+     */
     @Test
-    public void theV3ClientIs2xs() throws Exception {
-        String twoX = twoXClient();
+    public void theV3ClientIs2xsWithTheDeadline() throws Exception {
+        String twoX = withoutStamp(twoXClient());
 
         File v3 = project();
         assertEquals(0, run(v3, "java", "elasticore.rules.v3"));
-        assertEquals(withoutStamp(twoX), found(v3, CLIENT + ".java"));
+        String deadline = String.join(
+                "\n",
+                "    @Value(\"${grpc.partner.orderPortService.deadline-ms:0}\")",
+                "    private long deadlineMs;",
+                "",
+                "    /** The stub of each call, with a deadline deadlineMs from now - none when it is 0. */",
+                "    private OrderPortServiceGrpc.OrderPortServiceBlockingStub stub() {",
+                "        if (deadlineMs > 0) return blockingStub.withDeadlineAfter(deadlineMs,"
+                        + " java.util.concurrent.TimeUnit.MILLISECONDS);",
+                "        return blockingStub;",
+                "    }",
+                "");
+        String afterTheConstructor = "    }\n\n    /*\n     * placeOrder\n";
+        assertTrue(twoX.contains(afterTheConstructor), twoX);
+        String expected = twoX.replace(" = blockingStub.", " = stub().")
+                .replace(afterTheConstructor, "    }\n\n" + deadline + "\n    /*\n     * placeOrder\n");
+        assertEquals(expected, found(v3, CLIENT + ".java"));
     }
 
     private static String withoutStamp(String source) {
@@ -152,7 +172,7 @@ public class GrpcClientTwoXTest {
                         "        val builder = PlaceOrderReq.newBuilder()",
                         "        Mapper.of(input, builder).execute<Any>()",
                         "        val request = builder.build()",
-                        "        val response = blockingStub.placeOrder(request)",
+                        "        val response = stub().placeOrder(request)",
                         "        val output = com.example.rpc.dto.PlaceOrderResp()",
                         "        Mapper.of(response, output).execute<Any>()",
                         "        return output",

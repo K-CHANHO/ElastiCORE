@@ -21,6 +21,6 @@ class ${gRpcServiceName}Client(
     private val blockingStub: ${gRpcServiceName}Grpc.${gRpcServiceName}BlockingStub =
             ${gRpcServiceName}Grpc.newBlockingStub(
                     ManagedChannelBuilder.forAddress(grpcSvcIp, grpcPort).usePlaintext().build())
-
+${gRpcDeadline}
     ${gRpcMethodList}
 }
