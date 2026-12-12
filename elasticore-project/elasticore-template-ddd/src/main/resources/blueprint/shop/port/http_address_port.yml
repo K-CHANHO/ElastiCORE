@@ -1,0 +1,12 @@
+# An outbound HTTP port whose address is not in the model (issue 516).
+#
+# The other system's address differs by environment, so the model names a
+# property instead of an address: the runtime proxy resolves the ${...} in
+# @url from the configuration at each call. HttpPortAddressTest calls the
+# port on a server of its own.
+port:
+  PlaceholderPort:
+    meta: http @url("${probe.base-url}")
+    methods:
+      ping:
+        meta: method @get("/ping")

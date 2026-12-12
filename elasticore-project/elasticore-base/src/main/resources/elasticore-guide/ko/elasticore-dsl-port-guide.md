@@ -139,7 +139,7 @@ Property 키는 `{domainName}.{PortServiceName}.{속성명}` 패턴을 따릅니
 
 | 속성명 | 기본값 | 설명 |
 |--------|--------|------|
-| `url` | `@url()` 어노테이션 값 | 기본 URL 오버라이드 |
+| `url` | `@url()` 어노테이션 값 | 기본 URL: 이 속성이 있으면 이 값, 없으면 `@url()` 값 ("주소 설정 상세" 참고) |
 | `authKey` | `@auth()` 어노테이션 값 | Authorization 헤더 값 (raw) |
 | `apiKey` | `""` | Bearer API 키 (`Bearer {apiKey}` 형태로 설정됨, authKey보다 우선) |
 | `ignoreSSL` | `false` | SSL 인증서 검증 비활성화 (개발/테스트 환경용) |
@@ -198,6 +198,19 @@ insurance.InsuranceApiService.ignoreSSL=true
 # URL 오버라이드
 payment.PaymentApiService.url=https://api.payment.example.com/v2
 ```
+
+#### 주소 설정 상세
+
+런타임 프록시는 호출할 때마다 그 호출이 갈 주소를 정합니다:
+1. `{domainName}.{PortServiceName}.url` 속성이 설정되어 있으면 그 값.
+2. 없으면 `@url()` 값. 그 안의 `${...}` 는 Spring 속성 플레이스홀더이며, 호출하는 시점에 애플리케이션 설정에서 값을 찾아 넣습니다:
+   `@url("${partner.base-url}")`, `@url("http://localhost:${server.port}/fake-courier")`, 기본값을 둔
+   `@url("${partner.base-url:https://api.partner.example.com}")`. 값도 기본값도 없는 플레이스홀더가 있으면 호출은 그 이름을 알려 주는 Spring 오류로 실패합니다.
+
+**주소를 설정에만 두려면** (환경마다 하나씩, 모델에는 없음): `@url("")` 을 쓰고 환경마다 속성을 설정합니다.
+`@url` 이 아예 없는 포트에는 `@ExternalService` 가 붙지 않아, 런타임이 그 포트의 빈을 만들지 않습니다.
+주소가 정해지지 않은 호출 - 속성이 비어 있거나, 속성이 없고 `@url()` 에도 주소가 없는 경우 - 은
+`IllegalStateException: shop.NoUrlPort.url is not set` 으로 실패합니다. 설정할 키를 알려 주고, 아무것도 보내지 않습니다.
 
 #### 프록시 설정 상세
 
@@ -457,7 +470,9 @@ public interface CreditCheckPort {
 | bean `erp.CreditCheckPort.httpAuthProvider` | (같은 빈 - 런타임처럼 Authorization이 든 헤더 목록을 받아 고침. 본문 인자는 `null`) |
 
 **base URL 은 기동할 때 한 번 정해집니다.** Spring 은 HTTP 서비스 클라이언트를 애플리케이션이 뜰 때 만들므로, 그때의
-`base-url`(예전 키 `erp.CreditCheckPort.url` 도)이 끝까지 쓰입니다. 런타임 프록시는 `{id}.url` 을 **호출할 때마다** 읽습니다.
+`base-url`(예전 키 `erp.CreditCheckPort.url` 도)이 끝까지 쓰입니다. 런타임 프록시는 주소를 **호출할 때마다** 정합니다 (2.3).
+`@url` 의 `${...}` 는 여기서도 풀리는데, Spring 이 기동할 때 풉니다. `@url` 이 없는 포트에는 기본값이 없으므로, 두 키 중
+설정에 있는 값이 그 주소입니다.
 
 - 기본값이 서버 자신을 가리키면(같은 서버 안의 가짜 상대, `http://localhost:${server.port}/fake-courier`) 고정 포트로 띄울 때만
   맞습니다. `@SpringBootTest(webEnvironment = RANDOM_PORT)` 의 포트는 클라이언트가 만들어진 뒤에 정해지므로 **포트 0 으로
