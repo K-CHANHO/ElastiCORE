@@ -126,6 +126,65 @@ public class PortArtifactTest {
         assertTrue(render(p).contains("contentType=\"text/plain\""), render(p));
     }
 
+    /**
+     * A Spring placeholder in the url reaches the runtime as the model wrote it (issue 516). Kotlin
+     * reads "${...}" in a string as a template of its own - the interface did not compile - so
+     * there the $ is escaped; in Java, and in the 2.x-compatible output, the text is as it was. A $
+     * the model escaped itself - until now the one way to write a placeholder in a Kotlin project -
+     * is left as it is: escaped again, the backslash would be the text and the $ a template. So is a
+     * $ Kotlin does not read as a template, before a digit or at the end: that url compiled already.
+     * A $ before a letter outside ASCII is left as 3.0 wrote it, too: whether Kotlin reads one as a
+     * template depends on its Unicode tables, and escaping one could change a url that compiles.
+     */
+    @Test
+    public void aPlaceholderInTheUrl_isEscapedInKotlinOnly() {
+        PortSpec p = port("PartnerPort").protocol("http").url("http://${partner.host:localhost}:${partner.port}/api");
+        p.operation("ping", "void").endpoint("/ping", "GET", null);
+
+        String asWritten = "@ExternalService(protocol=\"http\", id=\"integration.PartnerPort\""
+                + " ,url=\"http://${partner.host:localhost}:${partner.port}/api\")";
+        assertTrue(render(p, SourceCode.TemplateSet.COMPATIBLE).contains(asWritten));
+        assertTrue(render(p, SourceCode.TemplateSet.V3).contains(asWritten));
+
+        String kotlin = render(p, SourceCode.TemplateSet.KOTLIN);
+        assertTrue(
+                kotlin.contains("@ExternalService(protocol=\"http\", id=\"integration.PartnerPort\""
+                        + " ,url=\"http://\\${partner.host:localhost}:\\${partner.port}/api\")"),
+                kotlin);
+
+        PortSpec byHand = port("EscapedPort").protocol("http").url("http://\\${partner.host}/api");
+        byHand.operation("ping", "void").endpoint("/ping", "GET", null);
+        String escaped = render(byHand, SourceCode.TemplateSet.KOTLIN);
+        assertTrue(
+                escaped.contains("@ExternalService(protocol=\"http\", id=\"integration.EscapedPort\""
+                        + " ,url=\"http://\\${partner.host}/api\")"),
+                escaped);
+
+        PortSpec noTemplate = port("DollarPort").protocol("http").url("http://h/a$1/b$");
+        noTemplate.operation("ping", "void").endpoint("/ping", "GET", null);
+        String dollars = render(noTemplate, SourceCode.TemplateSet.KOTLIN);
+        assertTrue(
+                dollars.contains(
+                        "@ExternalService(protocol=\"http\", id=\"integration.DollarPort\" ,url=\"http://h/a$1/b$\")"),
+                dollars);
+
+        PortSpec beyondAscii = port("LetterPort").protocol("http").url("http://h/a$é");
+        beyondAscii.operation("ping", "void").endpoint("/ping", "GET", null);
+        String letter = render(beyondAscii, SourceCode.TemplateSet.KOTLIN);
+        assertTrue(
+                letter.contains(
+                        "@ExternalService(protocol=\"http\", id=\"integration.LetterPort\" ,url=\"http://h/a$é\")"),
+                letter);
+    }
+
+    private String render(PortSpec p, SourceCode.TemplateSet set) {
+        return new RuleEngine()
+                .register(new PortBaseRules())
+                .templateSet(set)
+                .run(p, "port")
+                .render();
+    }
+
     // ---- database ---------------------------------------------------------
 
     /** The head of the database port, down to its declaration. */
