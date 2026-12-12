@@ -144,6 +144,26 @@ public class SearchDtoTest {
         assertTrue(render(e).contains("private String statusesItem;"), render(e));
     }
 
+    // ---- the type of a property ----------------------------------------------
+
+    /**
+     * A field a search DTO declares itself with a @dtype is searched by that DTO in the 3.0 output (issue 483).
+     * 2.x declares every search property with the model's type (SearchDtoSrcFilePublisher), and so does the
+     * 2.x-compatible output (issue 475).
+     */
+    @Test
+    public void dtoType_compatibleOutputKeepsTheModelType() {
+        EntitySpec e =
+                srch("Supplier").addField(loader.parse("bizInfo", "BusinessInfo @dtype(BusinessInfoDTO) @search(eq)"));
+        e.fields().get(0).declaredInDto(true);
+
+        String compatible = render(e);
+        assertTrue(compatible.contains("private BusinessInfo bizInfo;"), compatible);
+        assertFalse(compatible.contains("BusinessInfoDTO"), compatible);
+        String clean = renderClean(e);
+        assertTrue(clean.contains("private BusinessInfoDTO bizInfo;"), clean);
+    }
+
     // ---- aliases -----------------------------------------------------------
 
     /** A second value in the condition names the property the caller sends. */
@@ -303,6 +323,53 @@ public class SearchDtoTest {
         String out = renderClean(e);
         assertTrue(out.contains("private Member payer;"), out);
         assertFalse(out.contains("MemberDTO"), out);
+    }
+
+    /** CustomerSrchDTO of Customer @extend(Party), whose status is searched by a bare @search and kind by eq. */
+    private EntitySpec childSearchByCondition() {
+        return exposed("Customer")
+                .parent("Party")
+                .addField(loader.parse("status", "PartyStatus @dtype(String) @search", "Party"))
+                .addField(loader.parse("kind", "PartyStatus @dtype(String) @search(eq)", "Party"));
+    }
+
+    /**
+     * A bare @search on a field the child inherits keeps its @dtype, as one of the entity's own does: toSpec hands it
+     * to setSpec(sp, name, String) (MapperSpecRules), not to a local of the model's type, and with the model's type
+     * the mapper did not compile (PartyStatus cannot be converted to String). Java and Kotlin; a field toSpec
+     * compares still has the model's type. MyBatis and MongoDB write no toSpec: there it keeps the model's type.
+     */
+    @Test
+    public void inheritedFieldWithADtoType_autoConditionKeepsTheDtoType() {
+        String out = renderClean(childSearchByCondition());
+        assertTrue(out.contains("private String status;"), out);
+        assertTrue(out.contains("private PartyStatus kind;"), out);
+
+        String kt = new RuleEngine()
+                .templateSet(SourceCode.TemplateSet.KOTLIN)
+                .register(new SearchDtoBaseRules())
+                .run(childSearchByCondition(), "srchdto")
+                .renderFieldBlock(1);
+        assertTrue(kt.contains("status: String?"), kt);
+        assertTrue(kt.contains("kind: PartyStatus?"), kt);
+
+        for (String mode : new String[] {"mybatis", "mongo"}) {
+            String other = renderClean(childSearchByCondition().config("mode", mode));
+            assertTrue(other.contains("private PartyStatus status;"), mode + ": " + other);
+        }
+    }
+
+    /**
+     * A field the child declares itself is not inherited: it keeps its @dtype where no toSpec reads it with the
+     * model's type, as a field of any entity's own - over MyBatis (issue 483).
+     */
+    @Test
+    public void childsOwnFieldWithADtoType_mybatisKeepsTheDtoType() {
+        String out = renderClean(exposed("Customer")
+                .config("mode", "mybatis")
+                .parent("Party")
+                .addField(loader.parse("grade", "Grade @dtype(String) @search(eq)", "Customer")));
+        assertTrue(out.contains("private String grade;"), out);
     }
 
     /** A field the search DTO declares itself still takes its @dtype. */

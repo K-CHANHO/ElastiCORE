@@ -1,9 +1,14 @@
 package io.elasticore.base.model.pub.rules;
 
+import io.elasticore.base.model.ECoreModel;
+import io.elasticore.base.model.core.BaseECoreModelContext;
 import io.elasticore.base.model.entity.Field;
 import io.elasticore.base.model.loader.module.AbstractModelLoader;
 import io.elasticore.base.model.pub.rules.base.MapperSpecRules;
+import io.elasticore.base.model.pub.rules.verify.BlueprintLoader;
+import io.elasticore.base.model.pub.rules.verify.SpecFactory;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -11,11 +16,15 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -557,6 +566,65 @@ public class MapperSpecTest {
         assertTrue(search.contains("private OrderStatus status;"), search);
     }
 
+    /**
+     * A bare @search on a field an @extend child inherits - Company's status: CompanyStatus @dtype(String) @search -
+     * is handed by the child's toSpec to setSpec(sp, name, String), so the child's search DTO keeps the String it
+     * declares, as for a field of the entity's own: with the model's type (issue 483) the mapper did not compile
+     * (CompanyStatus cannot be converted to String). The search DTO of an @expose child and the one an entity @dto
+     * declares with @searchable(Agent) alike (issue 475); kind, which toSpec compares, keeps the model's type.
+     */
+    @Test
+    public void inheritedAutoCondition_searchDtoDeclaresWhatSetSpecTakes(@TempDir Path tmp) throws Exception {
+        Object[] saved = saveContext();
+        try {
+            ECoreModel model = load(
+                    tmp,
+                    String.join(
+                            "\n",
+                            "entity:",
+                            "  Company:",
+                            "    meta: entity @expose",
+                            "    fields:",
+                            "      companyId: string(15) @id",
+                            "      status: CompanyStatus @dtype(String) @search",
+                            "      kind: CompanyStatus @dtype(String) @search(eq)",
+                            "  Supplier:",
+                            "    meta: entity @expose @extend(Company)",
+                            "    fields:",
+                            "      grade: string(10)",
+                            "  Agent:",
+                            "    meta: entity @dto @extend(Company)",
+                            "    fields:",
+                            "      agentNm: string(30)",
+                            "enumeration:",
+                            "  CompanyStatus:",
+                            "    meta: enum",
+                            "    fields:",
+                            "      code: string(1) @code",
+                            "    enum:",
+                            "      ACTIVE: A",
+                            "      CLOSED: C",
+                            ""));
+            for (String name : new String[] {"SupplierSrchDTO", "AgentSrchDTO"}) {
+                io.elasticore.base.model.dto.DataTransfer dto =
+                        model.getDataTransferModels().findByName(name);
+                assertNotNull(dto, name);
+                String search = new RuleEngine()
+                        .templateSet(SourceCode.TemplateSet.V3)
+                        .register(new io.elasticore.base.model.pub.rules.base.SearchDtoBaseRules())
+                        .run(SpecFactory.fromDto(dto, model, "crm"), "srchdto")
+                        .renderFieldBlock(1);
+                String spec = renderClean(SpecFactory.fromDto(dto, model, "crm"));
+                assertTrue(spec.contains("sp=setSpec(sp, \"status\", searchDTO.getStatus());"), name + ": " + spec);
+                assertTrue(search.contains("private String status;"), name + ": " + search);
+                assertTrue(spec.contains("CompanyStatus kind = searchDTO.getKind();"), name + ": " + spec);
+                assertTrue(search.contains("private CompanyStatus kind;"), name + ": " + search);
+            }
+        } finally {
+            restoreContext(saved);
+        }
+    }
+
     /** Fields without a search annotation take no part. */
     @Test
     public void fieldWithoutSearchAnnotation_isSkipped() {
@@ -567,6 +635,128 @@ public class MapperSpecTest {
         String out = render(e);
         assertTrue(out.contains("shown"), out);
         assertTrue(!out.contains("hidden"), out);
+    }
+
+    // ---- the entity a search DTO searches ----------------------------------
+
+    /**
+     * entity @dto declares its search DTO with the positional @searchable(BusinessInfo), and the search DTO is
+     * searched by that entity, as 2.x reads it (AbstractDataModel): toSpec(BusinessInfoSrchDTO) answers a
+     * Specification<BusinessInfo>, in the 2.x-compatible output the 2.x generator's text, and in the 3.0 output
+     * too (issue 475). Read as @searchable(entity=...) only, the spec was named after the search DTO and the
+     * runner wrote no toSpec for it.
+     */
+    @Test
+    public void aPositionalSearchableNamesTheEntitySearched(@TempDir Path tmp) throws Exception {
+        Object[] saved = saveContext();
+        try {
+            ECoreModel model = load(
+                    tmp,
+                    String.join(
+                            "\n",
+                            "entity:",
+                            "  BusinessInfo:",
+                            "    meta: entity @embeddable @dto",
+                            "    fields:",
+                            "      bizNo: string(13)",
+                            "      bizNm: string(100)",
+                            ""));
+            io.elasticore.base.model.dto.DataTransfer dto =
+                    model.getDataTransferModels().findByName("BusinessInfoSrchDTO");
+            assertNotNull(dto);
+            assertEquals("BusinessInfo", dto.getMetaInfo().getMetaAnnotationValue("searchable"));
+
+            EntitySpec spec = SpecFactory.fromDto(dto, model, "crm");
+            assertEquals("BusinessInfo", spec.getName());
+            String compatible = render(spec);
+            assertEquals(
+                    String.join(
+                            "\n",
+                            "    public static Specification<BusinessInfo> toSpec(BusinessInfoSrchDTO searchDTO){",
+                            "        Specification<BusinessInfo> b = (r, q, c) -> c.conjunction();",
+                            "        return toSpec(searchDTO, b);",
+                            "    }",
+                            "    ",
+                            "    ",
+                            "    public static Specification<BusinessInfo> toSpec(BusinessInfoSrchDTO searchDTO,"
+                                    + " Specification<BusinessInfo> sp){",
+                            "        sp=setSpec(sp, \"bizNo\", searchDTO.getBizNo());",
+                            "        sp=setSpec(sp, \"bizNm\", searchDTO.getBizNm());",
+                            "        return sp;",
+                            "    }",
+                            ""),
+                    compatible);
+
+            String v3 = new RuleEngine()
+                    .templateSet(SourceCode.TemplateSet.V3)
+                    .register(new MapperSpecRules())
+                    .register(new io.elasticore.base.model.pub.rules.base.MapperSpecShellRules())
+                    .run(SpecFactory.fromDto(dto, model, "crm"), "mapper")
+                    .renderBlock("spec");
+            assertTrue(
+                    v3.contains("public static Specification<BusinessInfo> toSpec(BusinessInfoSrchDTO searchDTO,"
+                            + " Specification<BusinessInfo> sp){"),
+                    v3);
+        } finally {
+            restoreContext(saved);
+        }
+    }
+
+    private static ECoreModel load(Path tmp, String entities) throws Exception {
+        Path dir = tmp.resolve("blueprint/crm");
+        Files.createDirectories(dir.resolve("model"));
+        Files.write(
+                dir.resolve("env.yml"),
+                String.join(
+                                "\n",
+                                "elasticore:",
+                                "  enable: true",
+                                "  config:",
+                                "    domainName: crm",
+                                "    framework: springboot",
+                                "    mode: jpa",
+                                "    j2ee: jakarta",
+                                "  namespace:",
+                                "    entity: io.acme.crm.entity",
+                                "    dto: io.acme.crm.dto",
+                                "    repository: io.acme.crm.repository",
+                                "    service: io.acme.crm.service",
+                                "    control: io.acme.crm.controller",
+                                "")
+                        .getBytes(StandardCharsets.UTF_8));
+        Files.write(dir.resolve("model/entity.yml"), entities.getBytes(StandardCharsets.UTF_8));
+        BlueprintLoader loader = BlueprintLoader.load(tmp.resolve("blueprint").toString());
+        assertEquals(1, loader.allModels().size());
+        return loader.allModels().get(0);
+    }
+
+    private static final String[] CONTEXT = {"STATIC_DOMAIN_MAP", "context", "tmpCtx"};
+
+    /** The model context is static; a load leaves its domains there for the tests after it. */
+    private static Object[] saveContext() throws Exception {
+        Object[] saved = new Object[CONTEXT.length];
+        for (int i = 0; i < CONTEXT.length; i++) {
+            java.lang.reflect.Field f = BaseECoreModelContext.class.getDeclaredField(CONTEXT[i]);
+            f.setAccessible(true);
+            Object value = f.get(null);
+            saved[i] = value instanceof Map ? new java.util.HashMap<Object, Object>((Map<?, ?>) value) : value;
+        }
+        return saved;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void restoreContext(Object[] saved) throws Exception {
+        for (int i = 0; i < CONTEXT.length; i++) {
+            java.lang.reflect.Field f = BaseECoreModelContext.class.getDeclaredField(CONTEXT[i]);
+            f.setAccessible(true);
+            if (saved[i] instanceof Map) {
+                Map map = (Map) f.get(null);
+                map.clear();
+                map.putAll((Map) saved[i]);
+            } else {
+                f.set(null, saved[i]);
+            }
+        }
     }
 
     // ---- helpers -------------------------------------------------------

@@ -1,5 +1,6 @@
 package io.elasticore.base.model.pub.rules;
 
+import io.elasticore.base.model.pub.rules.base.MapperAssembleRules;
 import io.elasticore.base.model.pub.rules.lang.java.MapperFileRules;
 import org.junit.jupiter.api.Test;
 
@@ -108,6 +109,77 @@ public class MapperFileTest {
                 .run(contentDomain(), "mapper");
 
         assertFalse(code.isMake());
+    }
+
+    // ---- an embeddable's section -------------------------------------------
+
+    /**
+     * 2.x writes no list methods for an @embeddable (MapperSrcPublisher), and neither does the 2.x-compatible
+     * mapper: the section ends with toDTO and toEntity, and the next one follows after the two separator lines
+     * 2.x writes (issue 475). The 3.0 mappers keep them: a List<BusinessInfo> @dtype(List<BusinessInfoDTO>) field
+     * maps through toBusinessInfoDTOList.
+     */
+    @Test
+    public void anEmbeddableHasNoListMethodsInThe2xCompatibleMapper() {
+        String out = render(withSections(SourceCode.TemplateSet.COMPATIBLE));
+
+        assertFalse(out.contains("toBusinessInfoDTOList"), out);
+        assertFalse(out.contains("toBusinessInfoList"), out);
+        assertTrue(
+                out.contains("        BusinessInfoDTO to = new BusinessInfoDTO();\n"
+                        + "        mapping(from,to,c);\n"
+                        + "        return to;\n"
+                        + "    }\n"
+                        + "    \n"
+                        + "    \n"
+                        + "    public static void mapping(Branch from, BranchDTO to, boolean isSkipNull){"),
+                out);
+        assertTrue(
+                out.contains("        BusinessInfo to = new BusinessInfo();\n"
+                        + "        mapping(from,to,c,em);\n"
+                        + "        return to;\n"
+                        + "    }\n"
+                        + "    \n"
+                        + "    \n"
+                        + "    public static void mapping(BranchDTO from, Branch to, boolean isSkipNull){"),
+                out);
+        // an entity keeps them
+        assertTrue(out.contains("public static List<BranchDTO> toBranchDTOList(List<Branch> fromList){"), out);
+        assertTrue(out.contains("public static List<Branch> toBranchList(List<BranchDTO> fromList){"), out);
+
+        String v3 = String.join("", withSections(SourceCode.TemplateSet.V3).mapperSections());
+        assertTrue(
+                v3.contains("public static List<BusinessInfoDTO> toBusinessInfoDTOList(List<BusinessInfo> fromList){"),
+                v3);
+        assertTrue(
+                v3.contains("public static List<BusinessInfo> toBusinessInfoList(List<BusinessInfoDTO> fromList){"),
+                v3);
+    }
+
+    /** The sections of an embeddable and an entity, joined as the runner joins them. */
+    private DomainSpec withSections(SourceCode.TemplateSet set) {
+        List<String> forward = new ArrayList<String>();
+        List<String> reverse = new ArrayList<String>();
+        for (String name : new String[] {"BusinessInfo", "Branch"}) {
+            EntitySpec e = new EntitySpec(name)
+                    .domain("crm", "Crm")
+                    .knownEmbeddable("BusinessInfo", java.util.Arrays.asList("bizNo"));
+            SourceCode code = new RuleEngine()
+                    .templateSet(set)
+                    .register(new MapperAssembleRules())
+                    .run(e, "mapper");
+            forward.add(code.renderBlock("forward"));
+            reverse.add(code.renderBlock("reverse"));
+        }
+        List<String> ordered = new ArrayList<String>(forward);
+        ordered.addAll(reverse);
+        DomainSpec d = new DomainSpec("crm", "Crm").pkg("dto", "p.dto").pkg("entity", "p.entity");
+        for (int i = 0; i < ordered.size(); i++) {
+            String lead = i == 0 ? "    \n" : "    \n    \n";
+            String tail = i == ordered.size() - 1 ? "    " : "";
+            d.mapperSection(lead + ordered.get(i) + tail);
+        }
+        return d;
     }
 
     // ---- golden access ----------------------------------------------------
