@@ -137,6 +137,15 @@ public class PortBaseRules implements CodeRules {
      * plain ", " after the first, then " ," before each of the rest - and a
      * builder has one separator. Reproducing that irregularity is the point
      * of the compatibility mode, so the text stays literal here.
+     *
+     * The url may hold a Spring placeholder, which the runtime resolves:
+     * Kotlin reads "${...}" in a string as a template of its own, so there
+     * the $ is escaped to reach the runtime as written: a $ before "{", "_",
+     * an ASCII letter or a backtick-quoted name, and not one right after a
+     * backslash, which the model escaped itself. ASCII only: before another
+     * letter Kotlin may read no template, and escaping there would change a
+     * url that compiles, so that $ is left as 3.0 wrote it. Java's is as it
+     * was.
      */
     private String serviceAnnotation(PortSpec p) {
         if ("dbms".equalsIgnoreCase(p.protocol())) {
@@ -150,9 +159,12 @@ public class PortBaseRules implements CodeRules {
 
         if (!"http".equalsIgnoreCase(p.protocol()) || p.url() == null) return "";
 
+        String url = ctx(p).syntax() == Syntax.KOTLIN
+                ? p.url().replaceAll("(?<!\\\\)\\$(?=[{_A-Za-z]|`[^`]+`)", "\\\\\\$")
+                : p.url();
         StringBuilder sb = new StringBuilder();
-        sb.append(String.format("@ExternalService(protocol=\"http\", id=%s ,url=%s",
-                RuleText.quote(p.id()), RuleText.quote(p.url())));
+        sb.append(String.format(
+                "@ExternalService(protocol=\"http\", id=%s ,url=%s", RuleText.quote(p.id()), RuleText.quote(url)));
         if (p.authKey() != null && !p.authKey().isEmpty()) {
             sb.append(String.format(", authKey=%s", RuleText.quote(p.authKey())));
         }
