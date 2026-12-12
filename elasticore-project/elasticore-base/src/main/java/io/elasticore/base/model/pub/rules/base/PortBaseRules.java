@@ -146,6 +146,12 @@ public class PortBaseRules implements CodeRules {
      * letter Kotlin may read no template, and escaping there would change a
      * url that compiles, so that $ is left as 3.0 wrote it. Java's is as it
      * was.
+     *
+     * The runtime registers an HTTP port by this annotation, so the 3.0 code
+     * writes it for a port without a url as well - its address is {id}.url
+     * in the configuration - with an empty url beside whatever else the model
+     * gave. 2.x writes none for such a port, and the 2.x-compatible output
+     * with it.
      */
     private String serviceAnnotation(PortSpec p) {
         if ("dbms".equalsIgnoreCase(p.protocol())) {
@@ -157,11 +163,13 @@ public class PortBaseRules implements CodeRules {
                     RuleText.quote(p.id()), RuleText.quote(p.sqlSource()));
         }
 
-        if (!"http".equalsIgnoreCase(p.protocol()) || p.url() == null) return "";
+        if (!"http".equalsIgnoreCase(p.protocol())) return "";
+        if (p.url() == null && ctx(p).compatible()) return "";
 
+        String written = p.url() == null ? "" : p.url();
         String url = ctx(p).syntax() == Syntax.KOTLIN
-                ? p.url().replaceAll("(?<!\\\\)\\$(?=[{_A-Za-z]|`[^`]+`)", "\\\\\\$")
-                : p.url();
+                ? written.replaceAll("(?<!\\\\)\\$(?=[{_A-Za-z]|`[^`]+`)", "\\\\\\$")
+                : written;
         StringBuilder sb = new StringBuilder();
         sb.append(String.format(
                 "@ExternalService(protocol=\"http\", id=%s ,url=%s", RuleText.quote(p.id()), RuleText.quote(url)));

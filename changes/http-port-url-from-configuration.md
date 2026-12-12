@@ -25,9 +25,9 @@
     sent. `IllegalStateException` is what a port call already throws for a configuration it cannot run with
     (`JdbcDbmsGateway`: a JPQL port query without JPA) and what the runtime throws for a key that is missing
     (`FieldCrypto`: `elasticore.crypto.key is not set, ...`).
-  - The port guide (2.3 "Address settings in detail", 2.7; en and ko) says where the address comes from, and that
-    an address kept only in configuration is written `@url("")` in the model: a port with no `@url` at all still
-    gets no `@ExternalService`.
+  - The port guide (2.3 "Address settings in detail", 2.7; en and ko) says where the address comes from. On 3.0
+    an address kept only in configuration is written `@url("")` in the model, since a port with no `@url` gets no
+    `@ExternalService` there; from 3.1 it needs no `@url` (`http-port-without-url.md`).
 - Upgrading: a port that reached a server on port 80 of its own host through an empty address now fails; give it
   `{id}.url=http://localhost`. Nothing else that worked changes: an address with `${` in it failed every call.
 - Checked: `PortAddressTest`, through the runtime proxy against a local server, on `elasticore-springboot3` (Spring

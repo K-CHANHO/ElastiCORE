@@ -207,8 +207,8 @@ The runtime proxy decides where a call goes when the call is made:
    `@url("${partner.base-url}")`, `@url("http://localhost:${server.port}/fake-courier")`, or with a default,
    `@url("${partner.base-url:https://api.partner.example.com}")`. A placeholder with no value and no default fails the call with Spring's error, which names it.
 
-**The address only in configuration** (one per environment, none in the model): write `@url("")` and set the property in each environment.
-A port with no `@url` at all gets no `@ExternalService`, so the runtime makes no bean for it.
+**The address only in configuration** (one per environment, none in the model): leave `@url` out and set the property in each environment.
+The interface is an `@ExternalService` all the same - an empty url, and the model's `@auth` and `@timeout` - so the runtime makes its bean. The 2.x-compatible output (`output = 'v2'`) writes the annotation only with an `@url`: write `@url("")` there.
 A call left without an address - the property is blank, or it is not set and `@url()` gives none - fails with
 `IllegalStateException: shop.NoUrlPort.url is not set`, naming the key to set, and sends nothing.
 
