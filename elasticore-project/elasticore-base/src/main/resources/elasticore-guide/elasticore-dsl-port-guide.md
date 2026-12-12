@@ -129,6 +129,16 @@ port:
 - `@body` - sent as the request body
 - Path variable: if the URL has `{paramName}`, it is substituted automatically
 - Anything else: sent as a query parameter
+- With `contentType="application/x-www-form-urlencoded"` an object parameter is sent as a form. Its names and values
+  follow the JSON of the same object:
+  - a field goes under its JSON name: `grantType: string @json("grant_type")` is sent as `grant_type`;
+  - an enum is its `@json` value, and a list is one field for each element (`scopes=read&scopes=write`);
+  - a date is the text the DTO's JSON has: a `date` `2026-12-12` and a `datetime` `2026-12-12 10:15:30`, or as their
+    `@format` says, and a `time` `09:30:00`;
+  - a decimal is sent in plain digits: a `money` `12350`, not `1.235E+4`;
+  - a null field is left out, and a `@writeonly` field is sent - a form is a request. Its value is sent plain: a
+    `@writeonly` `datetime` is `2026-12-12T10:15:30`, whatever its `@format`;
+  - a parameter declared as `org.springframework.util.MultiValueMap` is the form itself and is sent as it is.
 
 ### 2.3 Runtime properties (application.yml / application.properties)
 
