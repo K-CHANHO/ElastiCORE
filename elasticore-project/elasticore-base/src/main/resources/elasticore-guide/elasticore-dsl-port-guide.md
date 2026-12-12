@@ -139,7 +139,7 @@ Property keys follow the pattern `{domainName}.{PortServiceName}.{propertyName}`
 
 | Property | Default | Description |
 |--------|--------|------|
-| `url` | value of the `@url()` annotation | Overrides the base URL |
+| `url` | value of the `@url()` annotation | The base URL: this property when it is set, otherwise the `@url()` value (see "Address settings in detail") |
 | `authKey` | value of the `@auth()` annotation | Authorization header value (raw) |
 | `apiKey` | `""` | Bearer API key (set as `Bearer {apiKey}`, takes precedence over authKey) |
 | `ignoreSSL` | `false` | Disables SSL certificate verification (for development/test environments) |
@@ -198,6 +198,19 @@ insurance.InsuranceApiService.ignoreSSL=true
 # URL override
 payment.PaymentApiService.url=https://api.payment.example.com/v2
 ```
+
+#### Address settings in detail
+
+The runtime proxy decides where a call goes when the call is made:
+1. `{domainName}.{PortServiceName}.url`, when the property is set.
+2. Otherwise the `@url()` value. A `${...}` in it is a Spring property placeholder, resolved from the application's configuration at that call:
+   `@url("${partner.base-url}")`, `@url("http://localhost:${server.port}/fake-courier")`, or with a default,
+   `@url("${partner.base-url:https://api.partner.example.com}")`. A placeholder with no value and no default fails the call with Spring's error, which names it.
+
+**The address only in configuration** (one per environment, none in the model): write `@url("")` and set the property in each environment.
+A port with no `@url` at all gets no `@ExternalService`, so the runtime makes no bean for it.
+A call left without an address - the property is blank, or it is not set and `@url()` gives none - fails with
+`IllegalStateException: shop.NoUrlPort.url is not set`, naming the key to set, and sends nothing.
 
 #### Proxy settings in detail
 
@@ -457,7 +470,9 @@ sets `PortAuth.passErrorBodies`). If there is no answer at all (connection refus
 | bean `erp.CreditCheckPort.httpAuthProvider` | (same bean - like the runtime, it receives the header list that holds Authorization and changes it. The body argument is `null`) |
 
 **The base URL is fixed once, at startup.** Spring creates the HTTP service client when the application starts, so the `base-url`
-at that time (the old key `erp.CreditCheckPort.url` too) is used to the end. The runtime proxy reads `{id}.url` **on every call**.
+at that time (the old key `erp.CreditCheckPort.url` too) is used to the end. The runtime proxy decides the address **on every call** (2.3).
+A `${...}` in `@url` is resolved here too, by Spring at startup. A port without `@url` has no default: its address is the one
+the configuration gives under either key.
 
 - If the default points at the server itself (a fake counterpart inside the same server, `http://localhost:${server.port}/fake-courier`), it
   is correct only when you start on a fixed port. The port of `@SpringBootTest(webEnvironment = RANDOM_PORT)` is decided after the client is created, so **the call
