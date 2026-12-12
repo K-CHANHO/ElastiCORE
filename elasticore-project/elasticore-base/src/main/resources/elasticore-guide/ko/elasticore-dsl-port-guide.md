@@ -207,8 +207,8 @@ payment.PaymentApiService.url=https://api.payment.example.com/v2
    `@url("${partner.base-url}")`, `@url("http://localhost:${server.port}/fake-courier")`, 기본값을 둔
    `@url("${partner.base-url:https://api.partner.example.com}")`. 값도 기본값도 없는 플레이스홀더가 있으면 호출은 그 이름을 알려 주는 Spring 오류로 실패합니다.
 
-**주소를 설정에만 두려면** (환경마다 하나씩, 모델에는 없음): `@url("")` 을 쓰고 환경마다 속성을 설정합니다.
-`@url` 이 아예 없는 포트에는 `@ExternalService` 가 붙지 않아, 런타임이 그 포트의 빈을 만들지 않습니다.
+**주소를 설정에만 두려면** (환경마다 하나씩, 모델에는 없음): `@url` 을 쓰지 않고 환경마다 속성을 설정합니다.
+그래도 인터페이스에는 `@ExternalService` 가 붙어 - url 은 비어 있고, 모델의 `@auth` 와 `@timeout` 은 그대로 - 런타임이 빈을 만듭니다. 2.x 호환 출력(`output = 'v2'`)은 `@url` 이 있을 때만 어노테이션을 쓰니, 거기서는 `@url("")` 을 씁니다.
 주소가 정해지지 않은 호출 - 속성이 비어 있거나, 속성이 없고 `@url()` 에도 주소가 없는 경우 - 은
 `IllegalStateException: shop.NoUrlPort.url is not set` 으로 실패합니다. 설정할 키를 알려 주고, 아무것도 보내지 않습니다.
 

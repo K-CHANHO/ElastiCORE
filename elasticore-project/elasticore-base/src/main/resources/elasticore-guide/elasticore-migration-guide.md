@@ -248,6 +248,13 @@ list you keep by hand on a screen can read it instead (`elasticore-dsl-guide.md`
   `grpc.<service>.deadline-ms`, and a private `stub()` that each call goes through. The default, `0`, sets no deadline, so the
   client behaves as before; set the property, and a call the server does not answer in time throws `StatusRuntimeException`
   with `DEADLINE_EXCEEDED` (the port guide, "4. gRPC Port"). The 2.x-compatible client does not change.
+- HTTP port without `@url` (#516): on the port runtime its interface, Java and Kotlin, gains
+  `@ExternalService(protocol="http", id="shop.NoUrlPort" ,url="")`, with the model's `@auth` and `@timeout` values; 3.0 wrote no
+  annotation, so the port had no bean. The runtime now registers one, which calls `{domain}.{Port}.url`; a call without an address
+  fails with `shop.NoUrlPort.url is not set` (the port guide, 2.3). A bean of your own for such a port stays the one injected:
+  the registered one is dropped beside it, or kept under the port's name when yours is `@Primary`. A bean declared
+  `@ConditionalOnMissingBean` is skipped where the port runtime's registration is loaded first, as for any port with `@url`.
+  A port generated as a Spring client (`httpPort: spring`) and the 2.x-compatible output do not change.
 
 ---
 

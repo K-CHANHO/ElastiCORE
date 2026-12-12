@@ -177,6 +177,33 @@ public class PortArtifactTest {
                 letter);
     }
 
+    /**
+     * A port without a url has its address in configuration (issue 516). The runtime registers a port
+     * by this annotation, so the 3.0 code writes it for every HTTP port - an empty url, and the
+     * authorization key and the timeouts the model gave - where 2.x, and the 2.x-compatible output
+     * with it, writes none.
+     */
+    @Test
+    public void aPortWithoutAUrl_isAnExternalServiceInThe30Code() {
+        PortSpec p = port("NoUrlPort")
+                .protocol("http")
+                .authKey("Bearer k")
+                .timeout("connectTimeout", 300)
+                .timeout("readTimeout", 500);
+        p.operation("ping", "void").endpoint("/ping", "GET", null);
+
+        String annotation = "@ExternalService(protocol=\"http\", id=\"integration.NoUrlPort\" ,url=\"\","
+                + " authKey=\"Bearer k\", connectTimeout=300, readTimeout=500)\n";
+        String java = render(p, SourceCode.TemplateSet.V3).replace("\r\n", "\n");
+        assertTrue(java.contains(annotation + "public interface NoUrlPort "), java);
+        String kotlin = render(p, SourceCode.TemplateSet.KOTLIN).replace("\r\n", "\n");
+        assertTrue(kotlin.contains(annotation + "interface NoUrlPort "), kotlin);
+
+        String compatible = render(p, SourceCode.TemplateSet.COMPATIBLE);
+        assertFalse(compatible.contains("@ExternalService"), compatible);
+        assertTrue(compatible.contains("public interface NoUrlPort "), compatible);
+    }
+
     private String render(PortSpec p, SourceCode.TemplateSet set) {
         return new RuleEngine()
                 .register(new PortBaseRules())

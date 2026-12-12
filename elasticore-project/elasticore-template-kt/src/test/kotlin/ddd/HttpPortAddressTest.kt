@@ -1,11 +1,16 @@
 package ddd
 
 import com.sun.net.httpserver.HttpServer
+import io.elasticore.blueprint.domain.integration.port.NoUrlPort
 import io.elasticore.blueprint.domain.integration.port.PlaceholderPort
+import io.elasticore.blueprint.domain.integration.port.TimeoutOnlyPort
 import io.elasticore.runtime.port.ExternalService
 import io.elasticore.springboot3.bean.PortServiceRegistrar
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.context.annotation.AnnotationConfigApplicationContext
@@ -18,13 +23,15 @@ import java.net.InetSocketAddress
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * An HTTP port whose address is only in configuration (issue 516), generated
- * in Kotlin from blueprint/integration/port/http_address_port.yml and called
- * for real: the port registrar finds the interface, and the call reaches a
+ * HTTP ports whose address is only in configuration (issue 516), generated in
+ * Kotlin from blueprint/integration/port/http_address_port.yml and called for
+ * real: the port registrar finds the three interfaces, and each call reaches a
  * server in this JVM at the address the configuration gives.
  *
  * The Kotlin interface of a port with a placeholder in `@url` used to hold it
- * unescaped - a string template to Kotlin - and did not compile.
+ * unescaped - a string template to Kotlin - and did not compile. A port
+ * without `@url` used to be generated without the annotation the registrar
+ * looks for, so nothing could be given one.
  */
 class HttpPortAddressTest {
 
@@ -87,5 +94,42 @@ class HttpPortAddressTest {
         val declared = PlaceholderPort::class.java.getAnnotation(ExternalService::class.java)
 
         assertEquals("\${probe.base-url}", declared.url)
+    }
+
+    /** No `@url` in the model: the port is a bean all the same, and integration.<Port>.url is its address. */
+    @Test
+    fun `a port without a url is a bean that calls its property`() {
+        val ports = startWith(
+            mapOf(
+                "integration.NoUrlPort.url" to "$base/no-url",
+                "integration.TimeoutOnlyPort.url" to "$base/timeout-only",
+            ),
+        )
+
+        ports.getBean(NoUrlPort::class.java).ping()
+        ports.getBean(TimeoutOnlyPort::class.java).ping()
+
+        assertEquals(listOf("GET /no-url/ping", "GET /timeout-only/ping"), requests)
+    }
+
+    /** What the model says beside the address stays with the port. */
+    @Test
+    fun `a port without a url keeps its timeouts`() {
+        val declared = TimeoutOnlyPort::class.java.getAnnotation(ExternalService::class.java)
+
+        assertNotNull(declared, "TimeoutOnlyPort carries no @ExternalService")
+        assertEquals("", declared.url)
+        assertEquals(300, declared.connectTimeout)
+        assertEquals(500, declared.readTimeout)
+    }
+
+    @Test
+    fun `without its property a call fails naming the key`() {
+        val ports = startWith(emptyMap())
+
+        val thrown = assertThrows(IllegalStateException::class.java) { ports.getBean(NoUrlPort::class.java).ping() }
+
+        assertEquals("integration.NoUrlPort.url is not set", thrown.message)
+        assertTrue(requests.isEmpty(), requests.toString())
     }
 }

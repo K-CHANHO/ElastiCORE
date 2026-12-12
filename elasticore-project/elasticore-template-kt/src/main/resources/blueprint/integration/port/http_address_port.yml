@@ -1,13 +1,26 @@
-# An HTTP port whose address is not in the model (issue 516).
+# HTTP ports whose address is not in the model (issue 516).
 #
-# The other system's address differs by environment, so the model names a
-# property instead of an address: the runtime proxy resolves the ${...} in
-# @url from the configuration at each call. In Kotlin a "${...}" is a string
-# template, so the generated interface writes it escaped. HttpPortAddressTest
-# calls the port on a server of its own.
+# The other system's address differs by environment, so the model gives none:
+# the runtime proxy calls integration.<Port>.url from the configuration, or
+# resolves the ${...} in @url from it, at each call. In Kotlin a "${...}" is a
+# string template, so the generated interface writes it escaped. What the model
+# does say beside the address - here the timeouts - stays on the generated
+# interface. HttpPortAddressTest calls the three on a server of its own.
 port:
   PlaceholderPort:
     meta: http @url("${probe.base-url}")
+    methods:
+      ping:
+        meta: method @get("/ping")
+
+  NoUrlPort:
+    meta: http
+    methods:
+      ping:
+        meta: method @get("/ping")
+
+  TimeoutOnlyPort:
+    meta: http @timeout(connect=300, read=500)
     methods:
       ping:
         meta: method @get("/ping")
