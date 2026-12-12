@@ -27,13 +27,15 @@ import static io.elasticore.base.model.pub.rules.Ctx.ctx;
  */
 public class SearchDtoBaseRules implements CodeRules {
 
-
     /**
      * A field that names its DTO type is declared with that type: a relation
-     * appears as the counterpart's DTO, not as the entity.
+     * appears as the counterpart's DTO, not as the entity. 2.x declares every
+     * search property with the model's type (SearchDtoSrcFilePublisher), and
+     * so does the 2.x-compatible output (issue 475).
      */
     @Rule(value = "srchdto-type", target = "srchdto", order = 1)
     void dtoType(EntitySpec e, FieldSpec f) {
+        if (ctx(e).compatible()) return;
         String declared = f.dtoTypeName();
         if (inheritedKeepsTheModelType(e, f)) return;
         if (searchedByTheModelType(e, f)) return;
@@ -48,20 +50,35 @@ public class SearchDtoBaseRules implements CodeRules {
      * 483) - through @extend, or from X of a @rollup(entity=X) without @extend
      * (EntitySpec.parentName): role: Role @dtype(RoleDTO) of the parent is private Role role
      * in the child's search DTO, as 2.x writes it, because the mapper's toSpec reads every
-     * search property with the model's type (MapperSpecRules). The parent's own search DTO
+     * compared property with the model's type (MapperSpecRules). The parent's own search DTO
      * searches such a relation by its flattened key (roleRoleId), which the child's fields
      * never got: they come with the parent's entity fields, not through the DTO's own. A
-     * field the search DTO declares itself is not inherited. The 3.0 Java and Kotlin code
-     * only: the 2.x-compatible output is left as it was, and so is the TypeScript client,
-     * which sends a relation by its key and has no interface for an embedded value of its
-     * own - it keeps the value's DTO.
+     * field the search DTO declares itself is not inherited. Over JPA a bare @search is typed
+     * as one of the entity's own is (searchedByTheModelType, readByToSpecAsTheModelType):
+     * toSpec hands it to setSpec(sp, name, String), and with the model's type (status:
+     * CompanyStatus @dtype(String) @search) the mapper did not compile. The Java and Kotlin
+     * code only: the TypeScript client sends a relation by its key and has no interface for
+     * an embedded value of its own - it keeps the value's DTO. The 2.x-compatible output,
+     * which declares the model's type for every field, never asks (srchdto-type returns first).
      */
     static boolean inheritedKeepsTheModelType(EntitySpec e, FieldSpec f) {
         SourceCode c = ctx(e);
-        if (c.compatible() || c.syntax() == Syntax.TYPESCRIPT) return false;
+        if (c.syntax() == Syntax.TYPESCRIPT) return false;
         if (e.parentName() == null || f.declaredInDto()) return false;
         String declaring = f.declaringName();
-        return declaring != null && !declaring.equals(e.getName());
+        if (declaring == null || declaring.equals(e.getName())) return false;
+        return !handedToSetSpec(e, decide(c, e, f).properties);
+    }
+
+    /**
+     * Whether the JPA mapper's toSpec hands a field's value to setSpec(sp, name, String) - a bare @search ("auto") -
+     * rather than reading it into a local of the model's type (MapperSpecRules): the search DTO keeps the type
+     * setSpec takes. MyBatis and MongoDB write no toSpec.
+     */
+    private static boolean handedToSetSpec(EntitySpec e, java.util.List<SearchProperty> properties) {
+        return RulesConfig.persistenceOfMode(e.config("mode")) == RulesConfig.Persistence.JPA
+                && !properties.isEmpty()
+                && "auto".equals(properties.get(0).op());
     }
 
     /**
@@ -75,12 +92,13 @@ public class SearchDtoBaseRules implements CodeRules {
      * type spelled out in full, or its primitive (int for Integer). The Java and Kotlin code over JPA, so one
      * model gives one search API in both languages - the Kotlin toSpec reads the property into an untyped local
      * and compiled either way, but declared String where Java declares OrderStatus. MyBatis and MongoDB read the
-     * property as it is declared, the TypeScript client describes the JSON with its own types, and the
-     * 2.x-compatible output is left as it was.
+     * property as it is declared, and the TypeScript client describes the JSON with its own types. The
+     * 2.x-compatible output, which declares the model's type for every field, never asks (srchdto-type returns
+     * first).
      */
     static boolean readByToSpecAsTheModelType(EntitySpec e, FieldSpec f) {
         SourceCode c = ctx(e);
-        if (c.compatible() || c.syntax() == Syntax.TYPESCRIPT) return false;
+        if (c.syntax() == Syntax.TYPESCRIPT) return false;
         if (sameTypeAsTheModel(f.dtoTypeName(), f.typeName())) return false;
         // The search DTO an entity gets (@expose, entity @dto) holds the entity's non-base fields as its own
         // items, so only a search DTO the developer wrote declares fields of its own.
@@ -92,7 +110,7 @@ public class SearchDtoBaseRules implements CodeRules {
         SearchProperty.Kind kind = properties.get(0).kind();
         return kind != SearchProperty.Kind.PLAIN
                 && kind != SearchProperty.Kind.EMPTY
-                && !"auto".equals(properties.get(0).op());
+                && !handedToSetSpec(e, properties);
     }
 
     /**

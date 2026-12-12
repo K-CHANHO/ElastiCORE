@@ -15,8 +15,9 @@
   else that of the one model every inherited key field comes from. An entity that declares its composite key, and
   every model without such a child, generates what it did; the 3.0 code writes no repository, service or controller
   for such a child and does not change.
-- Not covered here: the 2.x-compatible output still writes no `PairChildRepository` (issue 475, point 4), so the
-  repository helper does not compile yet; a parent in another domain is imported from the child's entity package.
+- Not covered here: the repository, which the 2.x-compatible output writes for such a child with issue 475's point 4
+  (`v2-extend-child-inherited-key.md`), as `JpaRepository<PairChild,PairIdentity>`; a parent in another domain is
+  imported from the child's entity package.
 - Checked: `ServiceCompatFileTest.inheritedCompositeKey_isWrappedInTheParentsIdentity` and
   `inheritedCompositeKey_ofNoSingleModelKeepsTheEntitysName`, `RollupParentTest.aChildOfACompositeKeyIsFoundByItsParentsKeyClass`
   (generated through `RulesGenRunner`); all fail without the change. Against H2 with Hibernate 6.6.53 (a throwaway

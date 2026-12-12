@@ -99,10 +99,21 @@ public class DddAggregateRules implements CodeRules, io.elasticore.base.model.pu
      * Left in place it would be a type saying you may search for something you
      * cannot reach - and nothing would use it, since the service and the
      * endpoint that would take it are already gone.
+     *
+     * Only a search DTO that names its member by @template or by
+     * entity=X in @searchable(entity=X) is declined, as a member's own is
+     * (the one @expose, @service or @pageable writes). One declared with the
+     * positional form, @searchable(X), as a plain entity @dto declares its
+     * own, was not read as a view of X until issue 475, so it was written
+     * for a member too, and a project may use it: it is kept, now searched
+     * by X.
      */
     @Rule(value = "ddd-search-dto", target = "srchdto", order = 1)
     void searchDto(EntitySpec e) {
-        declineUnlessRoot(e);
+        String template = e.metaValue("template");
+        boolean named = (template != null && !template.isEmpty())
+                || e.metaProperties("searchable").containsKey("entity");
+        if (named) declineUnlessRoot(e);
     }
 
     /**

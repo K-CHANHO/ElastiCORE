@@ -1131,7 +1131,9 @@ public final class SpecFactory {
                 }
             }
 
-            String declaredType = fs.dtoTypeName();
+            // A search DTO declares the model's type, as 2.x does (srchdto-type
+            // in the 2.x-compatible output, the only one that reads this list).
+            String declaredType = searchable ? null : fs.dtoTypeName();
             if (declaredType != null && !declaredType.isEmpty()) {
                 String pkg = componentPackage(declaredType);
                 if (pkg != null) shadow.add(pkg + ".*");
@@ -1605,12 +1607,17 @@ public final class SpecFactory {
         op.endpoint(url, httpMethod, contentType);
     }
 
-    /** The entity a DTO is a view of: its @template, or what @searchable names. */
+    /**
+     * The entity a DTO is a view of: its @template, or the entity @searchable
+     * names, written @searchable(entity=X) or, as entity @dto declares its search
+     * DTO, @searchable(X) - read as 2.x reads them (AbstractDataModel).
+     */
     private static String viewedEntityOf(io.elasticore.base.model.dto.DataTransfer dto) {
         String template = io.elasticore.base.model.dto.TemplateList.namesOf(dto.getMetaInfo());
         if (template != null && !template.isEmpty()) return template;
 
-        String searchable = dto.getMetaInfo().getMetaAnnotationValue("searchable.entity");
+        String searchable = dto.getMetaInfo()
+                .getMetaAnnotationValue(io.elasticore.base.model.dto.DataTransferAnnotation.META_SEARCHABLE_NAME);
         if (searchable != null && !searchable.isEmpty()) return searchable;
         return null;
     }
