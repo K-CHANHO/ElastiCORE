@@ -129,6 +129,16 @@ port:
 - `@body` - 요청 본문으로 전송
 - 경로 변수: URL에 `{paramName}`이 있으면 자동 치환
 - 그 외: 쿼리 파라미터로 전송
+- `contentType="application/x-www-form-urlencoded"` 이면 객체 파라미터를 form 으로 보냅니다. 이름과 값은 같은 객체의
+  JSON 을 따릅니다:
+  - 필드는 JSON 이름으로 나갑니다: `grantType: string @json("grant_type")` 은 `grant_type` 으로 보냅니다;
+  - enum 은 `@json` 값으로, 리스트는 원소마다 필드 하나로 보냅니다 (`scopes=read&scopes=write`);
+  - 날짜는 DTO 의 JSON 에 쓰이는 문자열입니다: `date` 는 `2026-12-12`, `datetime` 은 `2026-12-12 10:15:30` (`@format` 이
+    있으면 그 형식), `time` 은 `09:30:00`;
+  - 소수는 지수 없이 보냅니다: `money` 는 `1.235E+4` 가 아니라 `12350`;
+  - null 인 필드는 빼고, `@writeonly` 필드는 보냅니다 - form 은 요청이기 때문입니다. 값은 그대로 나갑니다:
+    `@writeonly` `datetime` 은 `@format` 과 상관없이 `2026-12-12T10:15:30` 입니다;
+  - `org.springframework.util.MultiValueMap` 으로 선언한 파라미터는 그 자체가 form 이라 그대로 보냅니다.
 
 ### 2.3 Runtime Properties (application.yml / application.properties)
 
