@@ -56,6 +56,62 @@ public class SpringHttpPortTest {
         assertFalse(out.contains("@ExternalService") || out.contains("@HttpEndpoint"), out);
     }
 
+    /**
+     * A void method has no reply to check, and the client reads error answers as replies: its
+     * exchange answers the status, and the caller's method throws on a 4xx/5xx (issue 518).
+     */
+    @Test
+    public void aVoidMethodChecksTheStatus() {
+        PortSpec p = port(true);
+        p.operation("ping", "void").endpoint("/ping", "GET", null);
+        p.operation("alert", "void")
+                .param("String", "kind")
+                .param("SearchDTO", "cond")
+                .endpoint("/alert", "GET", null);
+        p.operation("remove", "void").param("String", "bizNo").endpoint("/partners/{bizNo}", "DELETE", null);
+
+        String java = render(p, SourceCode.TemplateSet.V3).replace("\r\n", "\n");
+        assertTrue(
+                java.contains("    default void ping() {\n"
+                        + "        io.elasticore.springboot3.http.PortAuth.requireSuccess(\"erp.CreditCheckPort\", \"ping\","
+                        + " pingExchange());\n"
+                        + "    }"),
+                java);
+        assertTrue(
+                java.contains("    @GetExchange(url = \"/ping\")\n"
+                        + "    org.springframework.http.ResponseEntity<String> pingExchange();"),
+                java);
+        // With a query object: one caller's method does both.
+        assertTrue(
+                java.contains(
+                        "io.elasticore.springboot3.http.PortAuth.requireSuccess(\"erp.CreditCheckPort\", \"alert\","
+                                + " alertExchange(kind, HttpQuery.of(cond)));"),
+                java);
+        assertTrue(
+                java.contains("org.springframework.http.ResponseEntity<String> removeExchange("
+                        + "@PathVariable(\"bizNo\") String bizNo);"),
+                java);
+        // A method with a reply is as it was.
+        assertTrue(java.contains("    CreditResultDTO checkCredit(@PathVariable(\"bizNo\") String bizNo);"), java);
+
+        String kt = render(p, SourceCode.TemplateSet.KOTLIN).replace("\r\n", "\n");
+        assertTrue(
+                kt.contains("    fun ping() {\n"
+                        + "        io.elasticore.springboot3.http.PortAuth.requireSuccess(\"erp.CreditCheckPort\", \"ping\","
+                        + " pingExchange())\n"
+                        + "    }"),
+                kt);
+        assertTrue(kt.contains("    fun pingExchange(): org.springframework.http.ResponseEntity<String>\n"), kt);
+        assertTrue(
+                kt.contains("io.elasticore.springboot3.http.PortAuth.requireSuccess(\"erp.CreditCheckPort\", \"alert\","
+                        + " alertExchange(kind, HttpQuery.of(cond)))\n"),
+                kt);
+        assertTrue(
+                kt.contains("fun removeExchange(@PathVariable(\"bizNo\") bizNo: String):"
+                        + " org.springframework.http.ResponseEntity<String>\n"),
+                kt);
+    }
+
     @Test
     public void withoutTheSwitchThePortIsWhatItWas() {
         String out = render(port(false), SourceCode.TemplateSet.V3);
@@ -102,6 +158,42 @@ public class SpringHttpPortTest {
         assertTrue(SpringHttpPorts.runtimeOnlyReason(unbound).contains("{id}"));
 
         org.junit.jupiter.api.Assertions.assertNull(SpringHttpPorts.runtimeOnlyReason(port(true)));
+    }
+
+    /**
+     * A per-call HttpAuthProvider (or HttpTransformer) sets the headers on the runtime; a Spring client
+     * sent it as the query or the body with no Authorization header (issue 519), so the port stays.
+     */
+    @Test
+    public void aPortThatTakesAnAuthProviderStaysOnTheRuntime() {
+        PortSpec get = new PortSpec("ProfilePort", "erp").protocol("http");
+        get.operation("me", "ProfileDTO")
+                .param("io.elasticore.runtime.port.HttpAuthProvider", "auth")
+                .endpoint("/me", "GET", null);
+        String reason = SpringHttpPorts.runtimeOnlyReason(get);
+        org.junit.jupiter.api.Assertions.assertNotNull(reason);
+        assertTrue(reason.startsWith("me() takes an HttpAuthProvider"), reason);
+
+        PortSpec post = new PortSpec("ProfileEditPort", "erp").protocol("http");
+        post.operation("update", "ProfileDTO")
+                .param("ProfileDTO", "body")
+                .param("HttpAuthProvider", "auth")
+                .endpoint("/me", "POST", null);
+        assertTrue(
+                SpringHttpPorts.runtimeOnlyReason(post).startsWith("update() takes an HttpAuthProvider"),
+                SpringHttpPorts.runtimeOnlyReason(post));
+
+        PortSpec transformer = new PortSpec("TransformPort", "erp").protocol("http");
+        transformer
+                .operation("me", "R")
+                .param("io.elasticore.runtime.port.HttpTransformer", "t")
+                .endpoint("/me", "GET", null);
+        assertTrue(SpringHttpPorts.runtimeOnlyReason(transformer).contains("HttpTransformer"));
+
+        // A type that only ends in the same letters is an object like any other.
+        PortSpec other = new PortSpec("OtherPort", "erp").protocol("http");
+        other.operation("me", "R").param("MyHttpAuthProviderDTO", "d").endpoint("/me", "GET", null);
+        org.junit.jupiter.api.Assertions.assertNull(SpringHttpPorts.runtimeOnlyReason(other));
     }
 
     @Test

@@ -69,6 +69,14 @@ public final class SpringHttpPorts {
             int objects = 0;
             boolean typedParts = false;
             for (String[] param : op.params()) {
+                String carried = runtimeArgument(param);
+                if (carried != null) {
+                    // The runtime takes such an argument out of the request and lets it
+                    // set the headers (and the body); a Spring client would send it as an
+                    // object, with no Authorization header (issue 519).
+                    return where + " takes an " + carried + ": the runtime lets it set the headers, a Spring client"
+                            + " would send it as the query or the body";
+                }
                 if (!PortSpec.Operation.isSimple(param)) objects++;
                 if (param[0].startsWith("@MultipartContentType")) typedParts = true;
                 if (PortSpec.Operation.isSimple(param) && PortSpec.Operation.typeOf(param).trim().endsWith("[]")) {
@@ -92,6 +100,19 @@ public final class SpringHttpPorts {
                 }
             }
         }
+        return null;
+    }
+
+    /**
+     * HttpAuthProvider or HttpTransformer when the parameter is declared as one of
+     * them (with or without its package), else null. The generator sees only the
+     * declared type, so a parameter declared as an implementing class is not
+     * recognised; the port guide asks for the interface.
+     */
+    static String runtimeArgument(String[] param) {
+        String type = PortSpec.Operation.typeOf(param).trim();
+        String simple = type.substring(type.lastIndexOf('.') + 1);
+        if ("HttpAuthProvider".equals(simple) || "HttpTransformer".equals(simple)) return simple;
         return null;
     }
 
@@ -152,7 +173,12 @@ public final class SpringHttpPorts {
             }
 
             String returnType = s.nullableType(op.returnType());
-            String exchangeName = queryObjects.isEmpty() ? op.name() : op.name() + "Exchange";
+            boolean returns = !"void".equals(op.returnType()) && op.returnType() != null;
+            // A void method has no reply for its caller to check, and the generated client reads
+            // error answers as replies (PortAuth.passErrorBodies): its exchange answers the status,
+            // which the caller's method checks (issue 518).
+            boolean checked = !returns;
+            String exchangeName = queryObjects.isEmpty() && !checked ? op.name() : op.name() + "Exchange";
             if (!queryObjects.isEmpty()) {
                 // A name no DSL parameter takes: search ports often have one called query.
                 exchangeParams.add("@RequestParam " + s.parameter("MultiValueMap<String, String>", QUERY_PARAM));
@@ -163,11 +189,22 @@ public final class SpringHttpPorts {
              .varLine("methodList", " * %s", op.description())
              .varLine("methodList", "*/");
 
-            if (!queryObjects.isEmpty()) {
+            if (!queryObjects.isEmpty() || checked) {
                 // The method a caller sees keeps its objects; the exchange takes them as a query.
-                boolean returns = !"void".equals(op.returnType()) && op.returnType() != null;
                 String call = String.format("%s(%s)", exchangeName, String.join(", ", callArgs));
-                if (s == Syntax.KOTLIN) {
+                if (checked) {
+                    call = String.format(
+                            "io.elasticore.springboot3.http.PortAuth.requireSuccess(%s, %s, %s)",
+                            RuleText.quote(p.id()), RuleText.quote(op.name()), call);
+                }
+                if (s == Syntax.KOTLIN && checked) {
+                    c.varLine(
+                                    "methodList",
+                                    "%s {",
+                                    s.methodSignature("", returnType, op.name(), String.join(", ", callerParams)))
+                            .varLine("methodList", "    %s", call)
+                            .varLine("methodList", "}");
+                } else if (s == Syntax.KOTLIN) {
                     // methodSignature leaves a void return out, as Kotlin wants it.
                     c.varLine("methodList", "%s = %s",
                             s.methodSignature("", returnType, op.name(), String.join(", ", callerParams)), call);
@@ -179,10 +216,14 @@ public final class SpringHttpPorts {
                 c.varLine("methodList", "");
             }
 
+            String exchangeReturn = checked ? "org.springframework.http.ResponseEntity<String>" : returnType;
             c.varLine("methodList", "%s", exchangeAnnotation(verb, url, contentType, multipart));
-            c.varLine("methodList", "%s", s.statement(s.methodSignature("", returnType, exchangeName,
-                    String.join(", ", exchangeParams))))
-             .varLine("methodList", "");
+            c.varLine(
+                            "methodList",
+                            "%s",
+                            s.statement(s.methodSignature(
+                                    "", exchangeReturn, exchangeName, String.join(", ", exchangeParams))))
+                    .varLine("methodList", "");
         }
     }
 
