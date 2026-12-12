@@ -90,6 +90,8 @@ public class GrpcStubTest {
         for (SourceCode.TemplateSet set :
                 new SourceCode.TemplateSet[] {SourceCode.TemplateSet.COMPATIBLE, SourceCode.TemplateSet.V3}) {
             String out = render(sync(), "grpc_svc_client", set);
+            // The 3.0 code calls through the stub that sets the deadline (issue 508).
+            String stub = set == SourceCode.TemplateSet.V3 ? "stub()" : "blockingStub";
 
             assertTrue(
                     out.contains(String.join(
@@ -101,7 +103,7 @@ public class GrpcStubTest {
                             "        SyncStatusRequest.Builder builder = SyncStatusRequest.newBuilder();",
                             "        Mapper.of(input, builder).execute();",
                             "        SyncStatusRequest request = builder.build();",
-                            "        SyncStatusReply response = blockingStub.getSyncStatus(request);",
+                            "        SyncStatusReply response = " + stub + ".getSyncStatus(request);",
                             "        kr.co.acme.dto.SyncStatusReply output = new kr.co.acme.dto.SyncStatusReply();",
                             "        Mapper.of(response, output).execute();",
                             "        return output;",
@@ -125,7 +127,7 @@ public class GrpcStubTest {
                         "        val builder = SyncStatusRequest.newBuilder()",
                         "        Mapper.of(input, builder).execute<Any>()",
                         "        val request = builder.build()",
-                        "        val response = blockingStub.getSyncStatus(request)",
+                        "        val response = stub().getSyncStatus(request)",
                         "        val output = kr.co.acme.dto.SyncStatusReply()",
                         "        Mapper.of(response, output).execute<Any>()",
                         "        return output",
@@ -159,7 +161,7 @@ public class GrpcStubTest {
                 out.contains(String.join(
                         "\n",
                         "    fun getSyncStatus(request: SyncStatusRequest): SyncStatusReply {",
-                        "        val response = blockingStub.getSyncStatus(request)",
+                        "        val response = stub().getSyncStatus(request)",
                         "        return response",
                         "    }")),
                 out);
@@ -195,7 +197,7 @@ public class GrpcStubTest {
                         "    fun ping(): kr.co.acme.dto.SyncStatusReply {",
                         "        val builder = _Empty.newBuilder()",
                         "        val request = builder.build()",
-                        "        val response = blockingStub.ping(request)")),
+                        "        val response = stub().ping(request)")),
                 out);
         assertFalse(out.contains("Mapper.of(input"), out);
     }
@@ -251,6 +253,124 @@ public class GrpcStubTest {
                 SourceCode.TemplateSet.COMPATIBLE);
 
         assertTrue(out.contains("${grpc.syncEdge.ip:localhost}"), out);
+    }
+
+    // ---- the deadline of each call (issue 508) -------------------------
+
+    /** Two rpcs, so that every call is more than one. */
+    private ProtoServiceSpec twoRpcs() {
+        return sync().rpc("ping", "_Empty", "SyncStatusReply", null, false, null, "kr.co.acme.dto.SyncStatusReply");
+    }
+
+    /** The calls that skip stub(): each one waits for an answer as long as it takes. */
+    private static boolean callsTheStoredStub(String out) {
+        return java.util.regex.Pattern.compile("blockingStub\\.\\w+\\(request\\)")
+                .matcher(out)
+                .find();
+    }
+
+    private static int count(String text, String part) {
+        return text.split(java.util.regex.Pattern.quote(part), -1).length - 1;
+    }
+
+    /**
+     * The 3.0 code reads grpc.<client>.deadline-ms, 0 by default, and every
+     * call goes through stub(), which sets the deadline from the moment of the
+     * call: set once on the stored stub, it would run out that long after
+     * start-up.
+     */
+    @Test
+    public void javaClient_callsEveryRpcThroughAStubWithTheDeadline() {
+        String out = render(twoRpcs(), "grpc_svc_client", SourceCode.TemplateSet.V3);
+
+        assertTrue(
+                out.contains(String.join(
+                        "\n",
+                        "        blockingStub = SyncGrpcServiceGrpc.newBlockingStub(channel);",
+                        "    }",
+                        "",
+                        "    @Value(\"${grpc.syncGrpcService.deadline-ms:0}\")",
+                        "    private long deadlineMs;",
+                        "",
+                        "    /** The stub of each call, with a deadline deadlineMs from now - none when it is 0. */",
+                        "    private SyncGrpcServiceGrpc.SyncGrpcServiceBlockingStub stub() {",
+                        "        if (deadlineMs > 0) return blockingStub.withDeadlineAfter(deadlineMs,"
+                                + " java.util.concurrent.TimeUnit.MILLISECONDS);",
+                        "        return blockingStub;",
+                        "    }",
+                        "",
+                        "    /*",
+                        "     * reads the status",
+                        "    */")),
+                out);
+        assertTrue(out.contains("        SyncStatusReply response = stub().getSyncStatus(request);\n"), out);
+        assertTrue(out.contains("        SyncStatusReply response = stub().ping(request);\n"), out);
+        assertEquals(2, count(out, " = stub()."), out);
+        assertFalse(callsTheStoredStub(out), out);
+    }
+
+    @Test
+    public void kotlinClient_callsEveryRpcThroughAStubWithTheDeadline() {
+        String out = render(twoRpcs(), "grpc_svc_client", SourceCode.TemplateSet.KOTLIN);
+
+        assertTrue(
+                out.contains(String.join(
+                        "\n",
+                        "                    ManagedChannelBuilder.forAddress(grpcSvcIp, grpcPort).usePlaintext().build())",
+                        "",
+                        "    @Value(\"\\${grpc.syncGrpcService.deadline-ms:0}\")",
+                        "    private var deadlineMs: Long = 0",
+                        "",
+                        "    /** The stub of each call, with a deadline deadlineMs from now - none when it is 0. */",
+                        "    private fun stub(): SyncGrpcServiceGrpc.SyncGrpcServiceBlockingStub {",
+                        "        if (deadlineMs > 0) return blockingStub.withDeadlineAfter(deadlineMs,"
+                                + " java.util.concurrent.TimeUnit.MILLISECONDS)",
+                        "        return blockingStub",
+                        "    }",
+                        "",
+                        "    /*",
+                        "     * reads the status",
+                        "    */")),
+                out);
+        assertTrue(out.contains("        val response = stub().getSyncStatus(request)\n"), out);
+        assertTrue(out.contains("        val response = stub().ping(request)\n"), out);
+        assertEquals(2, count(out, " = stub()."), out);
+        assertFalse(callsTheStoredStub(out), out);
+    }
+
+    /** As the address, the deadline is read under the name the DSL gave @client. */
+    @Test
+    public void client_readsTheDeadlineUnderTheNameTheDslGaveIt() {
+        ProtoServiceSpec p = sync().client(true, "interface.syncService");
+
+        String java = render(p, "grpc_svc_client", SourceCode.TemplateSet.V3);
+        assertTrue(java.contains("    @Value(\"${grpc.interface.syncService.deadline-ms:0}\")\n"), java);
+        String kotlin = render(p, "grpc_svc_client", SourceCode.TemplateSet.KOTLIN);
+        assertTrue(kotlin.contains("    @Value(\"\\${grpc.interface.syncService.deadline-ms:0}\")\n"), kotlin);
+    }
+
+    /**
+     * The 2.x-compatible client is 2.x's (GrpcClientTwoXTest): no deadline,
+     * every call on the stored stub, and where the 3.0 code has the deadline,
+     * the blank line 2.x writes between the constructor and the methods.
+     */
+    @Test
+    public void compatibleClient_hasNoDeadline() {
+        String out = render(twoRpcs(), "grpc_svc_client", SourceCode.TemplateSet.COMPATIBLE);
+
+        assertFalse(out.contains("deadline"), out);
+        assertFalse(out.contains("stub()"), out);
+        assertTrue(out.contains("        SyncStatusReply response = blockingStub.getSyncStatus(request);\n"), out);
+        assertTrue(out.contains("        SyncStatusReply response = blockingStub.ping(request);\n"), out);
+        assertTrue(
+                out.contains(String.join(
+                        "\n",
+                        "        blockingStub = SyncGrpcServiceGrpc.newBlockingStub(channel);",
+                        "    }",
+                        "",
+                        "    /*",
+                        "     * reads the status")),
+                out);
     }
 
     // ---- what the DSL did not ask for ----------------------------------

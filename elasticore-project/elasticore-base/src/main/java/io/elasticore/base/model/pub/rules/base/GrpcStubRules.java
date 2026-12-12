@@ -63,8 +63,10 @@ public class GrpcStubRules implements CodeRules {
      * return what 2.x's did (issue 485): the dto: class of a plain DTO,
      * converted to and from the protobuf message with Mapper; the message
      * itself for a DTO marked proto; nothing for an rpc with no parameter.
-     * The Java client is 2.x's, line for line, for DTOs and messages; for a
-     * type that is no DTO it keeps the message, where 2.x wrote null.
+     * The 2.x-compatible Java client is 2.x's, line for line, for DTOs and
+     * messages; the 3.0 code's has the deadline of each call besides (issue
+     * 508). For a type that is no DTO both keep the message, where 2.x wrote
+     * null.
      */
     @Rule(value = "grpc-client", target = "grpc_svc_client", order = 10)
     void client(ProtoServiceSpec p) {
@@ -85,6 +87,13 @@ public class GrpcStubRules implements CodeRules {
         // The client's own package, which the messages are in: 2.x left the Java
         // template's import line empty, as an unset slot renders it.
         if (syntax != Syntax.JAVA) c.var("importList", String.format("%s.*", p.javaPackage()));
+        // The 2.x-compatible output leaves the deadline's slot unset, so it is the
+        // blank line 2.x writes there, and calls the stored stub as 2.x does.
+        String stub = "blockingStub";
+        if (!c.compatible()) {
+            deadline(c, syntax, p, prefix);
+            stub = "stub()";
+        }
 
         for (ProtoServiceSpec.Rpc rpc : p.rpcs()) {
             describe(c, rpc);
@@ -125,8 +134,7 @@ public class GrpcStubRules implements CodeRules {
             c.varLine(
                     "gRpcMethodList",
                     "    %s",
-                    syntax.localVar(
-                            rpc.outputType(), "response", String.format("blockingStub.%s(request)", rpc.name())));
+                    syntax.localVar(rpc.outputType(), "response", String.format("%s.%s(request)", stub, rpc.name())));
             if (output == null) {
                 c.varLine("gRpcMethodList", "    %s", syntax.statement("return response"));
             } else {
@@ -142,6 +150,40 @@ public class GrpcStubRules implements CodeRules {
             // 2.x writes the Java methods one after the other; Kotlin's are apart.
             if (syntax != Syntax.JAVA) c.varLine("gRpcMethodList", "");
         }
+    }
+
+    /**
+     * The deadline of each call (issue 508): grpc.&lt;client&gt;.deadline-ms, 0
+     * for none, and the stub() every call goes through. withDeadlineAfter
+     * counts from when it is called, so it is called for each call: on the
+     * stored stub it would count from start-up.
+     */
+    private static void deadline(SourceCode c, Syntax syntax, ProtoServiceSpec p, String prefix) {
+        boolean kotlin = syntax == Syntax.KOTLIN;
+        String stubType = String.format("%sGrpc.%sBlockingStub", p.getName(), p.getName());
+        c.varLine("gRpcDeadline", "")
+                .varLine(
+                        "gRpcDeadline",
+                        "    @Value(\"%s\")",
+                        placeholder(syntax, String.format("%s.deadline-ms:0", prefix)))
+                .varLine(
+                        "gRpcDeadline",
+                        "    %s",
+                        syntax.declaration(
+                                kotlin ? "private var" : "private", "long", "deadlineMs", kotlin ? " = 0" : "", true))
+                .varLine("gRpcDeadline", "")
+                .varLine(
+                        "gRpcDeadline",
+                        "    /** The stub of each call, with a deadline deadlineMs from now - none when it is 0. */")
+                .varLine("gRpcDeadline", "    %s {", syntax.methodSignature("private", stubType, "stub", ""))
+                .varLine(
+                        "gRpcDeadline",
+                        "        if (deadlineMs > 0) %s",
+                        syntax.statement("return blockingStub.withDeadlineAfter(deadlineMs,"
+                                + " java.util.concurrent.TimeUnit.MILLISECONDS)"))
+                .varLine("gRpcDeadline", "        %s", syntax.statement("return blockingStub"))
+                .varLine("gRpcDeadline", "    }")
+                .varLine("gRpcDeadline", "");
     }
 
     /**

@@ -51,7 +51,7 @@
 `public com.acme.dto.PlaceOrderResp placeOrder(com.acme.dto.PlaceOrderReq input)`. 3.0 은 메시지로
 `public PlaceOrderResp placeOrder(PlaceOrderReq request)` 라고 썼습니다. `params:` 가 없는 rpc 는 파라미터를 받지 않습니다
 (3.0: `_Empty request`). `@proto`(또는 `@grpc`)로 표시한 DTO 는 3.0 처럼 메시지입니다. Java 클라이언트는 다시 2.x 의 것과
-한 줄 한 줄 같고, 서버 스텁(`...Provider`)과 `.proto` 는 바뀌지 않습니다.
+한 줄 한 줄 같고("작은 변경"의 데드라인이 더해집니다), 서버 스텁(`...Provider`)과 `.proto` 는 바뀌지 않습니다.
 **할 일:** 클라이언트를 메시지로 부르는 개발자 코드는 컴파일되지 않습니다: DTO 를 넘기고 돌려받은 DTO 를 읽고,
 `params:` 가 없는 rpc 의 인자는 지웁니다. `Mapper` 는 DTO 와 메시지의 타입이 다른 필드를 비워 두고 표준 오류에 경고만
 찍습니다 - 열거형, `bytes`, 메시지로 보내는 중첩 DTO, 다시 읽는 날짜나 소수: 그런 DTO 는 `@proto` 로 표시해 protobuf
@@ -244,6 +244,10 @@ characters`)는 속성 이름 대신 응답 언어의 필드 라벨을 말합니
   선택입니다: `@Mask(MaskType.X)` 만 쓰는 프로젝트는 같은 파일을 생성하고 같은 JSON 을 답합니다. 개발자의 것으로 둔
   계약 테스트 지원 클래스에는 `LIST` 필드용 `assertExportedMasked` 가 없으니 `build/elasticore/contract/` 에서
   가져와 더합니다. 그 전까지 실행은 그 엔티티의 내보내기 테스트를 빼고 그렇게 알립니다.
+- gRPC 클라이언트(#508): 3.0 코드의 모든 `<Service>Client`(Java·Kotlin)에 `grpc.<service>.deadline-ms` 에서 읽는
+  `deadlineMs` 와, 모든 호출이 거치는 private `stub()` 이 생깁니다. 기본값 `0` 은 데드라인을 두지 않으니 클라이언트는
+  전과 같이 동작합니다. 속성을 정하면 서버가 제때 답하지 않은 호출은 `DEADLINE_EXCEEDED` 인 `StatusRuntimeException` 을
+  던집니다(포트 가이드 "4. gRPC Port"). 2.x 호환 클라이언트는 바뀌지 않습니다.
 
 ---
 

@@ -1002,6 +1002,19 @@ dependencies {
 
 - 같은 블록이 Java 와 Kotlin 에 다 맞습니다 (`language = 'kotlin'`: Kotlin 서버·클라이언트가 Java 스텁을 씁니다).
 - 클라이언트는 `grpc.<service>.ip` (기본 `localhost`) 와 `grpc.<service>.port` (기본 `9090`) 를 읽습니다. 예: `grpc.userGrpcService.port: 9090`.
+- `grpc.<service>.deadline-ms` 도 읽습니다(기본 `0`, 데드라인 없음; 3.0 코드): 각 호출에 주는 밀리초로, 호출한 때부터
+  셉니다. 그때까지 서버가 답하지 않은 호출은 상태가 `DEADLINE_EXCEEDED` 인 `io.grpc.StatusRuntimeException` 을 던집니다.
+  데드라인이 지난 여느 gRPC 호출과 같습니다. 2.x 호환 클라이언트(`output = 'v2'`)에는 2.x 처럼 데드라인이 없습니다.
+  `<service>` 는 `@client(...)` 가 준 이름이고, 없으면 첫 글자를 소문자로 쓴 서비스 이름입니다:
+
+```yaml
+grpc:
+  userGrpcService:
+    ip: 10.0.0.5
+    port: 9090
+    deadline-ms: 30000   # 0 이거나 없으면: 데드라인 없음
+```
+
 - 이 설정은 생성된 코드를 컴파일합니다. 실행 시 클라이언트의 전송 계층과, 생성된 `...Provider`
   (생성된 `ImplBase` 를 상속한 Spring `@Component`) 를 서비스하는 서버는 생성되지 않습니다 - 프로젝트에 맞게 고르세요.
 
