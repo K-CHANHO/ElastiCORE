@@ -6,11 +6,40 @@ import org.springframework.http.codec.json.JacksonJsonDecoder;
 import org.springframework.http.codec.json.JacksonJsonEncoder;
 import org.springframework.http.codec.xml.JacksonXmlDecoder;
 import org.springframework.http.codec.xml.JacksonXmlEncoder;
+import org.springframework.util.MultiValueMap;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.core.StreamWriteFeature;
+import tools.jackson.core.exc.StreamWriteException;
 import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectWriter;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.module.SimpleModule;
+import tools.jackson.databind.ser.std.ToStringSerializer;
 import tools.jackson.dataformat.xml.XmlMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.time.DayOfWeek;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.Month;
+import java.time.MonthDay;
+import java.time.OffsetDateTime;
+import java.time.OffsetTime;
+import java.time.Period;
+import java.time.Year;
+import java.time.YearMonth;
+import java.time.ZonedDateTime;
+import java.util.Arrays;
+import java.util.Calendar;
+import java.util.Date;
+import java.util.Map;
+import javax.xml.datatype.XMLGregorianCalendar;
 
 /**
  * The JSON and XML codecs a port's WebClient reads and writes with, on
@@ -26,7 +55,100 @@ final class HttpCodecs {
 
     private static final XmlMapper XML = XmlMapper.builder().build();
 
+    /**
+     * What a form's fields are read from: the JSON mapper, with a date or time value as its toString()
+     * (datesAsToString). The JSON mapper itself, which writes a JSON body, is left as it is.
+     */
+    private static final JsonMapper FORM =
+            JSON.rebuild().addModule(datesAsToString()).build();
+
+    /** Writes a form value's JSON text, a decimal in plain digits: a money of 12350 is 12350, not 1.235E+4. */
+    private static final ObjectWriter FORM_TEXT = FORM.writer().with(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN);
+
     private HttpCodecs() {
+    }
+
+    /**
+     * On 3.0 a form sends a date or time value as its toString(), as it did before it followed the JSON: a field's
+     * pattern - the generator's @JsonFormat, a @format - is not applied. 3.1 sends the JSON's text. A java.sql date
+     * is a Date, and an XMLGregorianCalendar is found by its superclass.
+     */
+    private static SimpleModule datesAsToString() {
+        SimpleModule module = new SimpleModule();
+        for (Class<?> type : Arrays.asList(
+                Date.class,
+                Calendar.class,
+                XMLGregorianCalendar.class,
+                LocalDate.class,
+                LocalDateTime.class,
+                LocalTime.class,
+                OffsetDateTime.class,
+                OffsetTime.class,
+                ZonedDateTime.class,
+                Instant.class,
+                Duration.class,
+                Period.class,
+                Year.class,
+                YearMonth.class,
+                MonthDay.class,
+                Month.class,
+                DayOfWeek.class)) {
+            module.addSerializer(type, ToStringSerializer.instance);
+        }
+        return module;
+    }
+
+    /**
+     * Adds a form field for each property the JSON of an object holds, under the property's JSON name. Jackson 3
+     * writes an object without a property as an empty one.
+     */
+    static void addFormFields(MultiValueMap<String, String> form, Object source) {
+        for (Map.Entry<String, JsonNode> property : FORM.valueToTree(source).properties()) {
+            add(form, property.getKey(), property.getValue());
+        }
+    }
+
+    /** Adds one form field, its value as the JSON writes it. */
+    static void addFormField(MultiValueMap<String, String> form, String name, Object value) {
+        add(form, name, FORM.valueToTree(value));
+    }
+
+    /**
+     * A value goes as its JSON text, and when that JSON text is a string, as the string's content. A list is one
+     * field for each element, and null is no field.
+     */
+    private static void add(MultiValueMap<String, String> form, String name, JsonNode value) {
+        if (value.isArray()) {
+            for (JsonNode element : value) {
+                add(form, name, element);
+            }
+        } else if (!value.isNull()) {
+            form.add(name, value.isString() ? value.stringValue() : content(json(value)));
+        }
+    }
+
+    /** A value's JSON text, a decimal in plain digits where Jackson writes it so. */
+    private static String json(JsonNode value) {
+        try {
+            return FORM_TEXT.writeValueAsString(value);
+        } catch (StreamWriteException notPlain) {
+            // Jackson writes no decimal of a scale past 9999 in plain digits; such a value goes as the JSON writes it.
+            return value.toString();
+        }
+    }
+
+    /** The content of a JSON text that is a string, as the parser reads it; any other text as it is. */
+    private static String content(String json) {
+        try (JsonParser parser = JSON.createParser(json)) {
+            if (parser.nextToken() != JsonToken.VALUE_STRING) {
+                return json;
+            }
+            String text = parser.getString();
+            return parser.nextToken() == null ? text : json;
+        } catch (JacksonException notJson) {
+            // Only a @JsonRawValue can hold text that is not JSON. The parser throws on it, and it goes as it is.
+            return json;
+        }
     }
 
     static void configure(ClientCodecConfigurer configurer) {
