@@ -248,6 +248,13 @@ characters`)는 속성 이름 대신 응답 언어의 필드 라벨을 말합니
   `deadlineMs` 와, 모든 호출이 거치는 private `stub()` 이 생깁니다. 기본값 `0` 은 데드라인을 두지 않으니 클라이언트는
   전과 같이 동작합니다. 속성을 정하면 서버가 제때 답하지 않은 호출은 `DEADLINE_EXCEEDED` 인 `StatusRuntimeException` 을
   던집니다(포트 가이드 "4. gRPC Port"). 2.x 호환 클라이언트는 바뀌지 않습니다.
+- `@url` 없는 HTTP 포트(#516): 포트 런타임에서 그 인터페이스(Java·Kotlin)에
+  `@ExternalService(protocol="http", id="shop.NoUrlPort" ,url="")` 가 붙고, 모델의 `@auth`·`@timeout` 값도 함께 실립니다. 3.0 은
+  어노테이션을 쓰지 않아 그 포트의 빈이 없었습니다. 이제 런타임이 빈을 등록하고, 그 빈은 `{domain}.{Port}.url` 을 호출합니다. 주소 없는
+  호출은 `shop.NoUrlPort.url is not set` 으로 실패합니다(포트 가이드 2.3). 그런 포트에 직접 만든 빈이 있으면 그 빈이 그대로 주입됩니다:
+  등록된 빈은 그 옆에서 빠지고, 직접 만든 빈이 `@Primary` 이면 포트 이름으로 남습니다. `@ConditionalOnMissingBean` 으로 선언한
+  빈은 포트 런타임의 등록이 먼저 로드되는 곳에서는 건너뛰어집니다. `@url` 이 있는 포트도 그렇습니다.
+  Spring 클라이언트로 생성되는 포트(`httpPort: spring`)와 2.x 호환 출력은 바뀌지 않습니다.
 
 ---
 

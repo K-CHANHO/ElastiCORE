@@ -1,0 +1,25 @@
+# Outbound HTTP ports whose address is not in the model (issue 516).
+#
+# The other system's address differs by environment, so the model gives none:
+# the runtime proxy calls shop.<Port>.url from the configuration, or resolves
+# the ${...} in @url from it, at each call. What the model does say beside the
+# address - here the timeouts - stays on the generated interface.
+# HttpPortAddressTest calls the three on a server of its own.
+port:
+  PlaceholderPort:
+    meta: http @url("${probe.base-url}")
+    methods:
+      ping:
+        meta: method @get("/ping")
+
+  NoUrlPort:
+    meta: http
+    methods:
+      ping:
+        meta: method @get("/ping")
+
+  TimeoutOnlyPort:
+    meta: http @timeout(connect=300, read=500)
+    methods:
+      ping:
+        meta: method @get("/ping")

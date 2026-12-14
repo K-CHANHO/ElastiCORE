@@ -180,6 +180,27 @@ public class HttpServiceProxyFactory {
         }
 
         /**
+         * The address a call goes to, decided at each call: the property {@code {id}.url}; when
+         * that is not set, the annotation's url with its ${...} resolved through the
+         * Environment, as a Spring HTTP service client resolves its base-url.
+         *
+         * @return the base URL of the call
+         * @throws IllegalStateException when neither gives an address, naming the key to set
+         * @throws IllegalArgumentException the Environment's, when a ${...} has no value and no default
+         */
+        private String serverUrl() {
+            String key = this.externalService.id() + ".url";
+            String url = environment.getProperty(key);
+            if (url == null) {
+                url = environment.resolveRequiredPlaceholders(this.externalService.url());
+            }
+            if (url.trim().isEmpty()) {
+                throw new IllegalStateException(key + " is not set");
+            }
+            return url;
+        }
+
+        /**
          * Resolves the effective HTTP timeout configuration for this external service.
          * Each timeout value is resolved independently following the precedence:
          * per-port runtime property -&gt; DSL annotation value -&gt; global runtime
@@ -299,7 +320,7 @@ public class HttpServiceProxyFactory {
             HttpMethod httpMethod = getHttpMethod(endpoint);
             String callUrl = endpoint.url();
             String contentType = endpoint.contentType();
-            String svrUrl = environment.getProperty(this.externalService.id() + ".url", this.externalService.url());
+            String svrUrl = serverUrl();
             List<Map<String, String>> header = getHeaderMapList();
 
             String keyNames = endpoint.paramNames(); // e.g., "catalogId,modelId"
@@ -590,8 +611,7 @@ public class HttpServiceProxyFactory {
 
             HttpMethod httpMethod = getHttpMethod(endpoint);
 
-            String svrUrl = environment.getProperty(this.externalService.id() + ".url"
-                    , this.externalService.url());
+            String svrUrl = serverUrl();
 
             List<Map<String, String>> header = getHeaderMapList();
 
