@@ -31,8 +31,16 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.Month;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
 import java.util.Arrays;
+import java.util.Calendar;
 import java.util.Collections;
+import java.util.Date;
+import java.util.GregorianCalendar;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -43,9 +51,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * What the runtime proxy sends as an application/x-www-form-urlencoded body (issue 520): the fields the JSON of
- * the same object holds - a property under its JSON name, an enum as its JSON value, a list as repeated fields, a
- * date as the JSON text - and a WRITE_ONLY property with them, since a form is a request. A MultiValueMap and a
- * String are sent as they are.
+ * the same object holds - a property under its JSON name, an enum as its JSON value, a list as repeated fields; on
+ * 3.0 a date or time value as its toString(), as before - and a WRITE_ONLY property with them, since a form is a
+ * request. A MultiValueMap and a String are sent as they are.
  */
 public class PortFormTest {
 
@@ -163,6 +171,50 @@ public class PortFormTest {
 
         public Duration getValidFor() {
             return validFor;
+        }
+    }
+
+    /** Date and time values as a hand-written class holds them, where their JSON text and their toString() differ. */
+    public static class Moments {
+        private OffsetDateTime offset;
+        private ZonedDateTime zoned;
+        private LocalTime time;
+        private List<LocalTime> times;
+        private Month month;
+        private Date date;
+        private java.sql.Timestamp stamp;
+        private Calendar calendar;
+
+        public OffsetDateTime getOffset() {
+            return offset;
+        }
+
+        public ZonedDateTime getZoned() {
+            return zoned;
+        }
+
+        public LocalTime getTime() {
+            return time;
+        }
+
+        public List<LocalTime> getTimes() {
+            return times;
+        }
+
+        public Month getMonth() {
+            return month;
+        }
+
+        public Date getDate() {
+            return date;
+        }
+
+        public java.sql.Timestamp getStamp() {
+            return stamp;
+        }
+
+        public Calendar getCalendar() {
+            return calendar;
         }
     }
 
@@ -360,6 +412,9 @@ public class PortFormTest {
         @HttpEndpoint(method = "POST", url = "/schedule", contentType = FORM, paramNames = "form")
         String schedule(Schedule form);
 
+        @HttpEndpoint(method = "POST", url = "/moments", contentType = FORM, paramNames = "form")
+        String moments(Moments form);
+
         @HttpEndpoint(method = "POST", url = "/reading", contentType = FORM, paramNames = "form")
         String read(Reading form);
 
@@ -457,19 +512,60 @@ public class PortFormTest {
     }
 
     /**
-     * A datetime of a generated DTO goes in the DTO's JSON format - the generator gives every datetime a
-     * @JsonFormat - and a date in its @format; a time gets the seconds the JSON text always has. Before,
-     * toString(): 2026-12-12T10:15:30, 2027-01-31, 09:30.
+     * On 3.0 a date of a generated DTO goes as it did, as its toString(): the @JsonFormat the generator gives a
+     * datetime, a date's @format and a @writeonly field's are not applied. 3.1 sends the DTO's JSON format.
      */
     @Test
-    public void aDateTimeGoesInTheFormatOfItsDto() throws Exception {
+    public void aDateOfAGeneratedDtoGoesAsItDid() throws Exception {
         TokenForm form = new TokenForm();
-        form.issuedAt = LocalDateTime.of(2026, 12, 12, 10, 15, 30);
+        form.issuedOn = LocalDate.of(2026, 12, 12);
         form.expiresOn = LocalDate.of(2027, 1, 31);
+        form.issuedAt = LocalDateTime.of(2026, 12, 12, 10, 15, 30, 123000000);
         form.openAt = LocalTime.of(9, 30);
+        form.secretAt = LocalDateTime.of(2026, 12, 12, 10, 15);
         port.token(form);
-        assertEquals(
-                form("issuedAt", "2026-12-12 10:15:30", "expiresOn", "20270131", "openAt", "09:30:00"), received());
+
+        MultiValueMap<String, String> expected = form(
+                "issuedOn", "2026-12-12",
+                "expiresOn", "2027-01-31",
+                "issuedAt", "2026-12-12T10:15:30.123",
+                "openAt", "09:30",
+                "secretAt", "2026-12-12T10:15");
+        assertEquals(expected, received());
+    }
+
+    /** A date or time value of a hand-written class goes as its toString() too, as it did. */
+    @Test
+    public void aDateOrTimeOfAnyKindGoesAsItsToString() throws Exception {
+        Moments form = new Moments();
+        form.offset = OffsetDateTime.of(2026, 12, 12, 10, 15, 0, 0, ZoneOffset.ofHours(9));
+        form.zoned = ZonedDateTime.of(2026, 12, 12, 10, 15, 30, 120000000, ZoneId.of("Asia/Seoul"));
+        form.time = LocalTime.of(9, 30, 15, 120000000);
+        form.month = Month.DECEMBER;
+        form.date = new Date(1797038130000L);
+        form.stamp = new java.sql.Timestamp(1797038130000L);
+        form.calendar = new GregorianCalendar();
+        form.calendar.setTimeInMillis(1797038130000L);
+        port.moments(form);
+
+        MultiValueMap<String, String> expected = form(
+                "offset", "2026-12-12T10:15+09:00",
+                "zoned", "2026-12-12T10:15:30.120+09:00[Asia/Seoul]",
+                "time", "09:30:15.120",
+                "month", "DECEMBER",
+                "date", form.date.toString(),
+                "stamp", form.stamp.toString(),
+                "calendar", form.calendar.toString());
+        assertEquals(expected, received());
+    }
+
+    /** A list of times is one field for each element, each as its toString(); before, one field: [09:30, 10:00]. */
+    @Test
+    public void aListOfTimesGoesAsOneFieldForEachAsItsToString() throws Exception {
+        Moments form = new Moments();
+        form.times = Arrays.asList(LocalTime.of(9, 30), LocalTime.of(10, 0));
+        port.moments(form);
+        assertEquals("times=09%3A30&times=10%3A00", receivedBody());
     }
 
     /** Without a @JsonFormat a LocalDate goes as its ISO text, as it did: not as the array [2026,12,12]. */
@@ -481,7 +577,7 @@ public class PortFormTest {
         assertEquals(form("day", "2026-12-12"), received());
     }
 
-    /** A Duration too, as it did and as Jackson 3 writes it; Jackson 2 would write a number of seconds. */
+    /** A Duration too, as its toString(), as it did. */
     @Test
     public void aDurationGoesAsItsIsoText() throws Exception {
         Schedule form = new Schedule();
@@ -490,13 +586,13 @@ public class PortFormTest {
         assertEquals(form("validFor", "PT1H"), received());
     }
 
-    /** Without a @JsonFormat a LocalDateTime is the JSON's ISO text, which always has seconds; before, T10:15. */
+    /** A LocalDateTime without seconds goes as its toString(), without them, as it did; the JSON would add them. */
     @Test
-    public void aLocalDateTimeWithoutAFormatGetsItsSeconds() throws Exception {
+    public void aLocalDateTimeGoesAsItsToString() throws Exception {
         Schedule form = new Schedule();
         form.at = LocalDateTime.of(2026, 12, 12, 10, 15);
         port.schedule(form);
-        assertEquals(form("at", "2026-12-12T10:15:00"), received());
+        assertEquals(form("at", "2026-12-12T10:15"), received());
     }
 
     /** The JSON writes a byte[] as a string of Base64, and the form sends that string's content; before, [B@... */

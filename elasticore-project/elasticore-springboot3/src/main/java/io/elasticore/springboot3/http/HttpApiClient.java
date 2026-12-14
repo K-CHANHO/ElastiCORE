@@ -790,8 +790,8 @@ public class HttpApiClient {
     /**
      * Converts a POJO to MultiValueMap for application/x-www-form-urlencoded requests.
      * A form writes what the JSON of the same object writes (issue 520): each property under its JSON name
-     * ({@code @JsonProperty}), an enum as its JSON value, a list as one field for each element, a date as the
-     * JSON text, and nothing for null.
+     * ({@code @JsonProperty}), an enum as its JSON value, a list as one field for each element, and nothing for
+     * null. On 3.0 a date or time value goes as its toString(), as before.
      *
      * @param obj the POJO to convert
      * @return MultiValueMap containing field names and string values
