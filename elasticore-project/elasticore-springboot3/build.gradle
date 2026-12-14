@@ -124,6 +124,9 @@ dependencies {
     implementation 'org.apache.commons:commons-jexl3:3.0'
     implementation 'com.fasterxml.jackson.dataformat:jackson-dataformat-yaml'
     implementation 'com.fasterxml.jackson.dataformat:jackson-dataformat-xml'
+    // The form of an HTTP port is read with the Java time and JDK 8 modules (jackson2 HttpCodecs).
+    implementation 'com.fasterxml.jackson.datatype:jackson-datatype-jsr310'
+    implementation 'com.fasterxml.jackson.datatype:jackson-datatype-jdk8'
 
     // nano ID
     api 'com.aventrix.jnanoid:jnanoid:2.0.0'

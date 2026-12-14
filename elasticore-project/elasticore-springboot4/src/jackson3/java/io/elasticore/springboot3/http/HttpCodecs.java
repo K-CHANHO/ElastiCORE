@@ -1,16 +1,29 @@
 package io.elasticore.springboot3.http;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.ClientCodecConfigurer;
 import org.springframework.http.codec.json.JacksonJsonDecoder;
 import org.springframework.http.codec.json.JacksonJsonEncoder;
 import org.springframework.http.codec.xml.JacksonXmlDecoder;
 import org.springframework.http.codec.xml.JacksonXmlEncoder;
+import org.springframework.util.MultiValueMap;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.core.StreamWriteFeature;
+import tools.jackson.core.exc.StreamWriteException;
 import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectWriter;
+import tools.jackson.databind.cfg.MapperConfig;
+import tools.jackson.databind.introspect.Annotated;
+import tools.jackson.databind.introspect.JacksonAnnotationIntrospector;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.dataformat.xml.XmlMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 
 /**
  * The JSON and XML codecs a port's WebClient reads and writes with, on
@@ -26,7 +39,80 @@ final class HttpCodecs {
 
     private static final XmlMapper XML = XmlMapper.builder().build();
 
+    /**
+     * What a form's fields are read from: the JSON mapper, with WRITE_ONLY read as read-write
+     * (WriteOnlyAsReadWrite). The JSON mapper itself, which writes a JSON body, is left as it is.
+     */
+    private static final JsonMapper FORM =
+            JSON.rebuild().annotationIntrospector(new WriteOnlyAsReadWrite()).build();
+
+    /** Writes a form value's JSON text, a decimal in plain digits: a money of 12350 is 12350, not 1.235E+4. */
+    private static final ObjectWriter FORM_TEXT = FORM.writer().with(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN);
+
     private HttpCodecs() {
+    }
+
+    /**
+     * Reads WRITE_ONLY as read-write. The JSON leaves a WRITE_ONLY property out when it writes; a form is a request,
+     * and a client secret is what a token form sends, so the form writes it as the JSON writes the rest: under the
+     * name the JSON gives it, in its @JsonFormat. The form mapper only writes.
+     */
+    private static final class WriteOnlyAsReadWrite extends JacksonAnnotationIntrospector {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public JsonProperty.Access findPropertyAccess(MapperConfig<?> config, Annotated annotated) {
+            JsonProperty.Access access = super.findPropertyAccess(config, annotated);
+            return access == JsonProperty.Access.WRITE_ONLY ? JsonProperty.Access.READ_WRITE : access;
+        }
+    }
+
+    /**
+     * Adds a form field for each property the JSON of an object holds, under the property's JSON name. Jackson 3
+     * writes a date as text and an object without a property as an empty one.
+     */
+    static void addFormFields(MultiValueMap<String, String> form, Object source) {
+        for (Map.Entry<String, JsonNode> property : FORM.valueToTree(source).properties()) {
+            add(form, property.getKey(), property.getValue());
+        }
+    }
+
+    /**
+     * A value goes as its JSON text, and when that JSON text is a string, as the string's content. A list is one
+     * field for each element, and null is no field.
+     */
+    private static void add(MultiValueMap<String, String> form, String name, JsonNode value) {
+        if (value.isArray()) {
+            for (JsonNode element : value) {
+                add(form, name, element);
+            }
+        } else if (!value.isNull()) {
+            form.add(name, value.isString() ? value.stringValue() : content(json(value)));
+        }
+    }
+
+    /** A value's JSON text, a decimal in plain digits where Jackson writes it so. */
+    private static String json(JsonNode value) {
+        try {
+            return FORM_TEXT.writeValueAsString(value);
+        } catch (StreamWriteException notPlain) {
+            // Jackson writes no decimal of a scale past 9999 in plain digits; such a value goes as the JSON writes it.
+            return value.toString();
+        }
+    }
+
+    /** The content of a JSON text that is a string, as the parser reads it; any other text as it is. */
+    private static String content(String json) {
+        try (JsonParser parser = JSON.createParser(json)) {
+            if (parser.nextToken() != JsonToken.VALUE_STRING) {
+                return json;
+            }
+            String text = parser.getString();
+            return parser.nextToken() == null ? text : json;
+        } catch (JacksonException notJson) {
+            // Only a @JsonRawValue can hold text that is not JSON. The parser throws on it, and it goes as it is.
+            return json;
+        }
     }
 
     static void configure(ClientCodecConfigurer configurer) {

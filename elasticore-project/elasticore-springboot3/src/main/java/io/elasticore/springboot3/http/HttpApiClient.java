@@ -788,7 +788,9 @@ public class HttpApiClient {
 
     /**
      * Converts a POJO to MultiValueMap for application/x-www-form-urlencoded requests.
-     * Extracts all non-static fields and converts their values to strings.
+     * A form writes what the JSON of the same object writes (issue 520): each property under its JSON name
+     * ({@code @JsonProperty}), an enum as its JSON value, a list as one field for each element, a date as the
+     * JSON text, and nothing for null. A WRITE_ONLY property is written with the others, since a form is a request.
      *
      * @param obj the POJO to convert
      * @return MultiValueMap containing field names and string values
@@ -800,27 +802,7 @@ public class HttpApiClient {
             return formData;
         }
 
-        Class<?> clazz = obj.getClass();
-
-        while (clazz != null && clazz != Object.class) {
-            for (Field field : clazz.getDeclaredFields()) {
-                if (java.lang.reflect.Modifier.isStatic(field.getModifiers())) {
-                    continue;
-                }
-
-                field.setAccessible(true);
-                try {
-                    Object value = field.get(obj);
-                    if (value != null) {
-                        formData.add(field.getName(), value.toString());
-                    }
-                } catch (IllegalAccessException e) {
-                    log.warn("Failed to access field: {}", field.getName(), e);
-                }
-            }
-            clazz = clazz.getSuperclass();
-        }
-
+        HttpCodecs.addFormFields(formData, obj);
         return formData;
     }
 
