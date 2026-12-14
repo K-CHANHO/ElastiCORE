@@ -1,0 +1,13 @@
+# An HTTP port whose address is not in the model (issue 516).
+#
+# The other system's address differs by environment, so the model names a
+# property instead of an address: the runtime proxy resolves the ${...} in
+# @url from the configuration at each call. In Kotlin a "${...}" is a string
+# template, so the generated interface writes it escaped. HttpPortAddressTest
+# calls the port on a server of its own.
+port:
+  PlaceholderPort:
+    meta: http @url("${probe.base-url}")
+    methods:
+      ping:
+        meta: method @get("/ping")

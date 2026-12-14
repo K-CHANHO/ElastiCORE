@@ -59,8 +59,7 @@ class HttpServiceProxyFactoryTest {
     @BeforeEach
     void setUp() {
         // Basic environment setup
-        lenient().when(environment.getProperty("testService.url", "http://api.test.com"))
-                .thenReturn("http://api.test.com");
+        lenient().when(environment.getProperty("testService.url")).thenReturn("http://api.test.com");
         lenient().when(environment.getProperty("testService.authKey", ""))
                 .thenReturn("test-auth-token");
 
@@ -190,8 +189,7 @@ class HttpServiceProxyFactoryTest {
     void invalidServerUrl() {
         try (MockedStatic<HttpApiClient> mockedHttpClient = mockStatic(HttpApiClient.class)) {
             // given
-            when(environment.getProperty("testService.url", "http://api.test.com"))
-                    .thenReturn("invalid-url");
+            when(environment.getProperty("testService.url")).thenReturn("invalid-url");
 
             mockedHttpClient
                     .when(() -> HttpApiClient.exchangeResponseEntity(
