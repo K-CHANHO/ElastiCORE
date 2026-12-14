@@ -1,6 +1,5 @@
 package io.elasticore.springboot3.http;
 
-import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -791,7 +790,7 @@ public class HttpApiClient {
      * Converts a POJO to MultiValueMap for application/x-www-form-urlencoded requests.
      * A form writes what the JSON of the same object writes (issue 520): each property under its JSON name
      * ({@code @JsonProperty}), an enum as its JSON value, a list as one field for each element, a date as the
-     * JSON text, and nothing for null.
+     * JSON text, and nothing for null. A WRITE_ONLY property is written with the others, since a form is a request.
      *
      * @param obj the POJO to convert
      * @return MultiValueMap containing field names and string values
@@ -804,32 +803,6 @@ public class HttpApiClient {
         }
 
         HttpCodecs.addFormFields(formData, obj);
-
-        // The JSON leaves a WRITE_ONLY property out when it writes. A form is a request - a client secret is
-        // exactly what a token form sends - so those are added, under the annotation's name, or the field's.
-        Class<?> clazz = obj.getClass();
-
-        while (clazz != null && clazz != Object.class) {
-            for (Field field : clazz.getDeclaredFields()) {
-                JsonProperty property = field.getAnnotation(JsonProperty.class);
-                if (property == null || property.access() != JsonProperty.Access.WRITE_ONLY) {
-                    continue;
-                }
-
-                field.setAccessible(true);
-                try {
-                    Object value = field.get(obj);
-                    if (value != null) {
-                        String name = property.value().isEmpty() ? field.getName() : property.value();
-                        HttpCodecs.addFormField(formData, name, value);
-                    }
-                } catch (IllegalAccessException e) {
-                    log.warn("Failed to access field: {}", field.getName(), e);
-                }
-            }
-            clazz = clazz.getSuperclass();
-        }
-
         return formData;
     }
 

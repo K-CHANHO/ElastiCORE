@@ -1,5 +1,6 @@
 package io.elasticore.springboot3.http;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.JsonToken;
@@ -10,6 +11,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectWriter;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.introspect.Annotated;
+import com.fasterxml.jackson.databind.introspect.JacksonAnnotationIntrospector;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.dataformat.xml.XmlMapper;
 import com.fasterxml.jackson.datatype.jdk8.Jdk8Module;
@@ -38,9 +41,9 @@ final class HttpCodecs {
 
     /**
      * What a form's fields are read from: the JSON mapper with the Java time and JDK 8 modules, which Jackson 3 has
-     * built in. The JSON mapper itself refuses a date, and a form has always sent one. A date and a duration are
-     * written as text, an object without a property is an empty form, and a decimal keeps its digits (a tree
-     * otherwise reads 1200.00 as 1.2E+3).
+     * built in, and WRITE_ONLY read as read-write (WriteOnlyAsReadWrite). The JSON mapper itself refuses a date, and
+     * a form has always sent one. A date and a duration are written as text, an object without a property is an empty
+     * form, and a decimal keeps its digits (a tree otherwise reads 1200.00 as 1.2E+3).
      */
     private static final ObjectMapper FORM = JSON.copy()
             .registerModule(new JavaTimeModule())
@@ -48,12 +51,28 @@ final class HttpCodecs {
             .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
             .disable(SerializationFeature.WRITE_DURATIONS_AS_TIMESTAMPS)
             .disable(SerializationFeature.FAIL_ON_EMPTY_BEANS)
-            .setNodeFactory(new JsonNodeFactory(true));
+            .setNodeFactory(new JsonNodeFactory(true))
+            .setAnnotationIntrospector(new WriteOnlyAsReadWrite());
 
     /** Writes a form value's JSON text, a decimal in plain digits: a money of 12350 is 12350, not 1.235E+4. */
     private static final ObjectWriter FORM_TEXT = FORM.writer().with(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN);
 
     private HttpCodecs() {
+    }
+
+    /**
+     * Reads WRITE_ONLY as read-write. The JSON leaves a WRITE_ONLY property out when it writes; a form is a request,
+     * and a client secret is what a token form sends, so the form writes it as the JSON writes the rest: under the
+     * name the JSON gives it, in its @JsonFormat. The form mapper only writes.
+     */
+    private static final class WriteOnlyAsReadWrite extends JacksonAnnotationIntrospector {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public JsonProperty.Access findPropertyAccess(Annotated annotated) {
+            JsonProperty.Access access = super.findPropertyAccess(annotated);
+            return access == JsonProperty.Access.WRITE_ONLY ? JsonProperty.Access.READ_WRITE : access;
+        }
     }
 
     /** Adds a form field for each property the JSON of an object holds, under the property's JSON name. */
@@ -63,11 +82,6 @@ final class HttpCodecs {
             String name = names.next();
             add(form, name, tree.get(name));
         }
-    }
-
-    /** Adds one form field, its value as the JSON writes it. */
-    static void addFormField(MultiValueMap<String, String> form, String name, Object value) {
-        add(form, name, FORM.valueToTree(value));
     }
 
     /**

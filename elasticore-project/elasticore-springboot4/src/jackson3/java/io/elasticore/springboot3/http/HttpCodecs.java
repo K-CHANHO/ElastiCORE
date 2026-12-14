@@ -1,5 +1,6 @@
 package io.elasticore.springboot3.http;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.ClientCodecConfigurer;
 import org.springframework.http.codec.json.JacksonJsonDecoder;
@@ -15,6 +16,9 @@ import tools.jackson.core.exc.StreamWriteException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectWriter;
+import tools.jackson.databind.cfg.MapperConfig;
+import tools.jackson.databind.introspect.Annotated;
+import tools.jackson.databind.introspect.JacksonAnnotationIntrospector;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.dataformat.xml.XmlMapper;
 
@@ -36,28 +40,41 @@ final class HttpCodecs {
     private static final XmlMapper XML = XmlMapper.builder().build();
 
     /**
-     * Writes a form value's JSON text, a decimal in plain digits: a money of 12350 is 12350, not 1.235E+4. The JSON
-     * mapper itself, which writes a JSON body, is left as it is.
+     * What a form's fields are read from: the JSON mapper, with WRITE_ONLY read as read-write
+     * (WriteOnlyAsReadWrite). The JSON mapper itself, which writes a JSON body, is left as it is.
      */
-    private static final ObjectWriter FORM_TEXT = JSON.writer().with(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN);
+    private static final JsonMapper FORM =
+            JSON.rebuild().annotationIntrospector(new WriteOnlyAsReadWrite()).build();
+
+    /** Writes a form value's JSON text, a decimal in plain digits: a money of 12350 is 12350, not 1.235E+4. */
+    private static final ObjectWriter FORM_TEXT = FORM.writer().with(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN);
 
     private HttpCodecs() {
     }
 
     /**
-     * Adds a form field for each property the JSON of an object holds, under the property's JSON name. The mapper
-     * is the one that writes a JSON body: Jackson 3 writes a date as text and an object without a property as an
-     * empty one.
+     * Reads WRITE_ONLY as read-write. The JSON leaves a WRITE_ONLY property out when it writes; a form is a request,
+     * and a client secret is what a token form sends, so the form writes it as the JSON writes the rest: under the
+     * name the JSON gives it, in its @JsonFormat. The form mapper only writes.
      */
-    static void addFormFields(MultiValueMap<String, String> form, Object source) {
-        for (Map.Entry<String, JsonNode> property : JSON.valueToTree(source).properties()) {
-            add(form, property.getKey(), property.getValue());
+    private static final class WriteOnlyAsReadWrite extends JacksonAnnotationIntrospector {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public JsonProperty.Access findPropertyAccess(MapperConfig<?> config, Annotated annotated) {
+            JsonProperty.Access access = super.findPropertyAccess(config, annotated);
+            return access == JsonProperty.Access.WRITE_ONLY ? JsonProperty.Access.READ_WRITE : access;
         }
     }
 
-    /** Adds one form field, its value as the JSON writes it. */
-    static void addFormField(MultiValueMap<String, String> form, String name, Object value) {
-        add(form, name, JSON.valueToTree(value));
+    /**
+     * Adds a form field for each property the JSON of an object holds, under the property's JSON name. Jackson 3
+     * writes a date as text and an object without a property as an empty one.
+     */
+    static void addFormFields(MultiValueMap<String, String> form, Object source) {
+        for (Map.Entry<String, JsonNode> property : FORM.valueToTree(source).properties()) {
+            add(form, property.getKey(), property.getValue());
+        }
     }
 
     /**

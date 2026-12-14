@@ -136,8 +136,8 @@ port:
   - a date is the text the DTO's JSON has: a `date` `2026-12-12` and a `datetime` `2026-12-12 10:15:30`, or as their
     `@format` says, and a `time` `09:30:00`;
   - a decimal is sent in plain digits: a `money` `12350`, not `1.235E+4`;
-  - a null field is left out, and a `@writeonly` field is sent - a form is a request. Its value is sent plain: a
-    `@writeonly` `datetime` is `2026-12-12T10:15:30`, whatever its `@format`;
+  - a null field is left out, and a `@writeonly` field is sent - a form is a request - written as the others are:
+    under its JSON name, and a `@writeonly` `datetime` is `2026-12-12 10:15:30` too;
   - a parameter declared as `org.springframework.util.MultiValueMap` is the form itself and is sent as it is.
 
 ### 2.3 Runtime properties (application.yml / application.properties)

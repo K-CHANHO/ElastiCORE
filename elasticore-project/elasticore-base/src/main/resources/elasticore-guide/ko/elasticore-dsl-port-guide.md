@@ -136,8 +136,8 @@ port:
   - 날짜는 DTO 의 JSON 에 쓰이는 문자열입니다: `date` 는 `2026-12-12`, `datetime` 은 `2026-12-12 10:15:30` (`@format` 이
     있으면 그 형식), `time` 은 `09:30:00`;
   - 소수는 지수 없이 보냅니다: `money` 는 `1.235E+4` 가 아니라 `12350`;
-  - null 인 필드는 빼고, `@writeonly` 필드는 보냅니다 - form 은 요청이기 때문입니다. 값은 그대로 나갑니다:
-    `@writeonly` `datetime` 은 `@format` 과 상관없이 `2026-12-12T10:15:30` 입니다;
+  - null 인 필드는 빼고, `@writeonly` 필드는 보냅니다 - form 은 요청이기 때문입니다. 다른 필드와 같이 씁니다:
+    JSON 이름으로 나가고, `@writeonly` `datetime` 도 `2026-12-12 10:15:30` 입니다;
   - `org.springframework.util.MultiValueMap` 으로 선언한 파라미터는 그 자체가 form 이라 그대로 보냅니다.
 
 ### 2.3 Runtime Properties (application.yml / application.properties)

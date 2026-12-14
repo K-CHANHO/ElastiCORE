@@ -201,6 +201,74 @@ public class PortFormTest {
         }
     }
 
+    /** WRITE_ONLY said on a getter and on a setter, not on the field. */
+    public static class Login {
+        private String user;
+        private String password;
+        private String pin;
+
+        public String getUser() {
+            return user;
+        }
+
+        @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+        public String getPassword() {
+            return password;
+        }
+
+        public String getPin() {
+            return pin;
+        }
+
+        @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+        public void setPin(String pin) {
+            this.pin = pin;
+        }
+    }
+
+    /** WRITE_ONLY values that the JSON writes in a form of its own: an enum with a code, a list, a money. */
+    public static class Secrets {
+        @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+        private GrantKind kind;
+
+        @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+        private List<String> scopes;
+
+        @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+        private Money limit;
+
+        public GrantKind getKind() {
+            return kind;
+        }
+
+        public List<String> getScopes() {
+            return scopes;
+        }
+
+        public Money getLimit() {
+            return limit;
+        }
+    }
+
+    /** WRITE_ONLY on a public setter, and a getter that is not public. */
+    public static class PinForm {
+        private String pin;
+
+        String getPin() {
+            return pin;
+        }
+
+        @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+        public void setPin(String pin) {
+            this.pin = pin;
+        }
+    }
+
+    /** A field and no accessor: the JSON writes nothing of it. */
+    public static class Opaque {
+        private String hidden;
+    }
+
     /** Nothing but WRITE_ONLY fields, and no annotation on the class: the JSON of it holds no property. */
     public static class Credentials {
         @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
@@ -344,6 +412,18 @@ public class PortFormTest {
 
         @HttpEndpoint(method = "POST", url = "/token", contentType = FORM, paramNames = "form")
         String tokenOf(Credentials form);
+
+        @HttpEndpoint(method = "POST", url = "/login", contentType = FORM, paramNames = "form")
+        String login(Login form);
+
+        @HttpEndpoint(method = "POST", url = "/opaque", contentType = FORM, paramNames = "form")
+        String opaque(Opaque form);
+
+        @HttpEndpoint(method = "POST", url = "/pin", contentType = FORM, paramNames = "form")
+        String pin(PinForm form);
+
+        @HttpEndpoint(method = "POST", url = "/secrets", contentType = FORM, paramNames = "form")
+        String secrets(Secrets form);
 
         @HttpEndpoint(method = "POST", url = "/token", contentType = FORM, paramNames = "form")
         String tokenOf(MultiValueMap<String, String> form);
@@ -533,17 +613,67 @@ public class PortFormTest {
     }
 
     /**
-     * The JSON leaves a WRITE_ONLY property out when it writes; a form is a request and sends it, as it did. Its
-     * value goes on its own, without the field's @JsonFormat: a datetime keeps the T it had.
+     * The JSON leaves a WRITE_ONLY property out when it writes; a form is a request and sends it, as it did, written
+     * as the DTO's other properties are: a @writeonly datetime in the DTO's format, as the other datetimes.
      */
     @Test
     public void aWriteOnlyFieldIsStillSent() throws Exception {
         TokenForm form = new TokenForm();
         form.code = "x";
         form.password = "pw";
+        form.issuedAt = LocalDateTime.of(2026, 12, 12, 10, 15, 30);
         form.secretAt = LocalDateTime.of(2026, 12, 12, 10, 15, 30);
         port.token(form);
-        assertEquals(form("code", "x", "password", "pw", "secretAt", "2026-12-12T10:15:30"), received());
+
+        MultiValueMap<String, String> expected = form(
+                "code", "x",
+                "issuedAt", "2026-12-12 10:15:30",
+                "password", "pw",
+                "secretAt", "2026-12-12 10:15:30");
+        assertEquals(expected, received());
+    }
+
+    /** An object the JSON writes nothing of is an empty form, on Jackson 2 as on Jackson 3, and not an error. */
+    @Test
+    public void anObjectWithNothingToWriteIsAnEmptyForm() throws Exception {
+        Opaque form = new Opaque();
+        form.hidden = "no accessor";
+        port.opaque(form);
+        assertEquals("", receivedBody());
+    }
+
+    /** WRITE_ONLY on a getter or a setter is found too, as the JSON finds it; before, those were not sent. */
+    @Test
+    public void aWriteOnlyGetterOrSetterIsSent() throws Exception {
+        Login form = new Login();
+        form.user = "u";
+        form.password = "pw";
+        form.pin = "1234";
+        port.login(form);
+        assertEquals(form("user", "u", "password", "pw", "pin", "1234"), received());
+    }
+
+    /**
+     * A WRITE_ONLY property read through a getter that is not public is sent, as a form sent its field before: read
+     * as read-write, the property keeps that getter.
+     */
+    @Test
+    public void aWriteOnlySetterWithAHiddenGetterIsSent() throws Exception {
+        PinForm form = new PinForm();
+        form.pin = "1234";
+        port.pin(form);
+        assertEquals("pin=1234", receivedBody());
+    }
+
+    /** A WRITE_ONLY enum, list and money go as the others do: kind=ac, one field for each element, plain digits. */
+    @Test
+    public void aWriteOnlyEnumListAndMoneyGoAsTheOthersDo() throws Exception {
+        Secrets form = new Secrets();
+        form.kind = GrantKind.AUTH;
+        form.scopes = Arrays.asList("read", "write");
+        form.limit = Money.of(12345).rounded(-1);
+        port.secrets(form);
+        assertEquals(form("kind", "ac", "scopes", "read", "scopes", "write", "limit", "12350"), received());
     }
 
     /** client_secret; before, clientSecret. */

@@ -14,15 +14,17 @@
     when that JSON text is a string, as the string's content.
   - An enum is its `@json` value. A date is the text the DTO's JSON has: a `date` is `2026-12-12` and a `datetime`
     `2026-12-12 10:15:30`, or as their `@format` says, and a `time` `09:30:00`.
-  - A `@writeonly` field (`WRITE_ONLY`) is still sent, under the name its `@json` gives it. A form is a request, and
-    a client secret is what a token form sends. The JSON leaves it out when it writes, so `toFormData` adds it from
-    the field, as the JSON writes that value on its own: an enum by its `@json` value and a list as repeated
-    fields, but without the field's `@format`. A `@writeonly` `datetime` is `2026-12-12T10:15:30`, the `T` form it
-    had before.
+  - A `@writeonly` field (`WRITE_ONLY`) is still sent. A form is a request, and a client secret is what a token form
+    sends. The JSON leaves it out when it writes, so the form's mapper reads `WRITE_ONLY` as read-write and writes it
+    as it writes the rest: under the name the JSON gives it (its `@json`, a class's `@JsonNaming`), in its
+    `@JsonFormat` (a `@writeonly` `datetime` is `2026-12-12 10:15:30` too), and also when `WRITE_ONLY` is said on
+    a getter or a setter. The form mapper only writes; nothing is read with it.
+  - This is 3.1. On 3.0 a date or time value goes as its `toString()`, as before, and a `@writeonly` field is added
+    from the field.
   - `elasticore-springboot3` reads the tree with a Jackson 2 mapper that has the Java time and JDK 8 modules (the
     mapper of a JSON body has neither and refuses a date); its `build.gradle` now names the two, which came with
-    `spring-boot-starter-webflux` before. `elasticore-springboot4` reads it with the Jackson 3 mapper that writes a
-    JSON body, which has both built in.
+    `spring-boot-starter-webflux` before. `elasticore-springboot4` reads it with a copy of the Jackson 3 mapper that
+    writes a JSON body, which has both built in; the JSON body itself is not changed.
   - The port guide (2.2, en and ko) says what a form sends, and that a `MultiValueMap` parameter is sent as it is.
 - Upgrading: this changes what goes out for a DTO that uses `@json`, an enum with a code, or a list. Those forms
   were wrong for the server, so nothing has to be done for them. A model that worked around it by naming the Java
@@ -51,8 +53,8 @@
     (before, the form was sent: the getter not called, the object as its `toString()`);
   - a plain `Map` given as the form is sent as its entries (before, the call failed with
     `InaccessibleObjectException`);
-  - the fields go in the order the JSON writes them, the `@writeonly` ones last (before, in the order the class
-    declares them). A server should not depend on that order.
+  - the fields go in the order the JSON writes them, the `@writeonly` ones among them (before, in the order the
+    class declares them). A server should not depend on that order.
 
   A port that has to send a form some other way can take a `MultiValueMap` in place of the DTO.
 - Not changed: a `MultiValueMap` and a `String` are sent as they are. A `date` without a `@format`, a number
@@ -64,16 +66,20 @@
   and `elasticore-springboot4` (Jackson 3):
   - the token form of the issue: `grant_type`, `kind=ac`, `scopes=read&scopes=write`;
   - a `datetime` and a `date` with a `@format` as the generator writes them, and a `time`; a `LocalDateTime`
-    without a `@JsonFormat`; a `@writeonly` field with a JSON name; a `byte[]`; a `@JsonRawValue` that holds a JSON
-    string; an object, a map, an `Optional`, a null in a list, a `@JsonIgnore` field, a field without a getter and
-    a getter without a field; a `money` inside an object; a `money` of a scale past 9999. These fail on the code
-    before the change;
-  - a `date`, a `LocalDate` and a `Duration` without a `@JsonFormat`, a `@writeonly` field without a JSON name and
-    a `@writeonly` `datetime`, a form of `@writeonly` fields alone, a superclass's fields, a number, a decimal and
-    a boolean, a NaN, a `money` (`12350`, `1000`), a `@JsonRawValue` that holds an object or text that is not
-    JSON, a `MultiValueMap` and a `String`. These pass there too and keep that behaviour.
+    without a `@JsonFormat`; a `@writeonly` field with a JSON name, a `@writeonly` `datetime` in the DTO's format, a
+    `@writeonly` enum, list and `money`; a `byte[]`; a `@JsonRawValue` that holds a JSON string; an object, a map,
+    an `Optional`, a null in a list, a `@JsonIgnore` field, a field without a getter, a getter without a field and
+    an object the JSON writes nothing of; a `money` inside an object; a `money` of a scale past 9999. These fail on
+    the code before the change;
+  - a `date`, a `LocalDate` and a `Duration` without a `@JsonFormat`, a `@writeonly` field without a JSON name,
+    `WRITE_ONLY` on a getter and on a setter, also with a getter that is not public, a form of `@writeonly` fields
+    alone, a superclass's fields, a number, a decimal and a boolean, a NaN, a `money` (`12350`, `1000`), a
+    `@JsonRawValue` that holds an object or text that is not JSON, a `MultiValueMap` and a `String`. These pass
+    there too and keep that behaviour.
 
   `Jackson2CodedEnumFormTest` (Jackson 2 only): an enum written by the `CustomSerializer` the generator gives it on
-  Spring Boot 3, alone and in a list.
+  Spring Boot 3, alone and in a list. `Jackson2NamingFormTest` and `Jackson3NamingFormTest`: a class-level
+  `@JsonNaming` names a `@writeonly` property too (`client_secret`); each fails on the code before the change.
 - Files: `HttpApiClient.java`, `HttpCodecs.java` (Jackson 2 and Jackson 3), `elasticore-springboot3/build.gradle`,
-  `PortFormTest.java`, `Jackson2CodedEnumFormTest.java`, `elasticore-dsl-port-guide.md` (en, ko).
+  `PortFormTest.java`, `Jackson2CodedEnumFormTest.java`, `Jackson2NamingFormTest.java`, `Jackson3NamingFormTest.java`,
+  `elasticore-dsl-port-guide.md` (en, ko).
