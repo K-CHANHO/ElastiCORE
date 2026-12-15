@@ -126,6 +126,8 @@ dependencies {
         testImplementation 'com.squareup.okio:okio:3.4.0'
         testImplementation 'com.squareup.okio:okio-jvm:3.4.0'
     }
+    // The protobuf messages of MapperProtobufTest; see elasticore-springboot3.
+    testImplementation 'com.google.protobuf:protobuf-java:3.25.5'
     testImplementation 'org.springframework:spring-test'
     testImplementation 'org.mockito:mockito-core'
     testImplementation 'org.mockito:mockito-junit-jupiter'

@@ -143,6 +143,10 @@ dependencies {
         testImplementation 'com.squareup.okio:okio:3.4.0'
         testImplementation 'com.squareup.okio:okio-jvm:3.4.0'
     }
+    // Mapper between a DTO and protobuf's own messages (MapperProtobufTest), at the version the
+    // template and the port guide's gRPC build use. Only the tests: the mapper tells a protobuf
+    // class by its name, and an application without gRPC does not have protobuf-java.
+    testImplementation 'com.google.protobuf:protobuf-java:3.25.5'
     testImplementation 'org.springframework:spring-test:5.3.30'
 
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
