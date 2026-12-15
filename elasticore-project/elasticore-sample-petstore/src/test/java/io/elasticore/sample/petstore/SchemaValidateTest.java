@@ -27,13 +27,34 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.sql.init.schema-locations=classpath:db/schema-h2.sql",
         "spring.sql.init.data-locations=classpath:data.sql"})
 @AutoConfigureMockMvc
-@org.springframework.context.annotation.Import({IntegrityKindCheck.class, LikeSearchCheck.class, WordsSearchCheck.class})
+@org.springframework.context.annotation.Import({
+    IntegrityKindCheck.class, LikeSearchCheck.class, WordsSearchCheck.class, GroupBySummaryCheck.class
+})
 class SchemaValidateTest {
 
     @Autowired MockMvc mvc;
     @Autowired IntegrityKindCheck integrity;
     @Autowired LikeSearchCheck like;
     @Autowired WordsSearchCheck words;
+    @Autowired GroupBySummaryCheck summary;
+
+    /** A summary per customer from one grouped query: conditional counts and a sum, a having, an order by alias (issue 529). */
+    @Test
+    void aGroupedQuerySummarizesEachCustomersOrders() {
+        summary.summarizesEachCustomersOrders();
+    }
+
+    /** An average of whole numbers keeps its fraction (issue 529). */
+    @Test
+    void aGroupedAverageOfWholeNumbersKeepsItsFraction() {
+        summary.averagesWholeNumbersWithTheirFraction();
+    }
+
+    /** The SUM of an INT column past Integer.MAX_VALUE is a Long (issue 529). */
+    @Test
+    void aSumOfWholeNumbersPastIntegerMaxValueIsALong() {
+        summary.sumsWholeNumbersPastIntegerMaxValue();
+    }
 
     /** One search box over several fields (issue 182). */
     @Test

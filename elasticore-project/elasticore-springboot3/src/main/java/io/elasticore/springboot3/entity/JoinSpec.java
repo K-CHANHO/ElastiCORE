@@ -3,6 +3,7 @@ package io.elasticore.springboot3.entity;
 import jakarta.persistence.criteria.*;
 import org.springframework.data.jpa.domain.Specification;
 
+import io.elasticore.springboot3.bean.PortRows;
 import io.elasticore.springboot3.mapper.Mapper;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Tuple;
@@ -42,6 +43,13 @@ public class JoinSpec<T> implements Specification<T> {
     private final List<ExistsDef> existsConditions = new ArrayList<>();
     /** Scalar subquery projections added via selectSubquery(). */
     private final List<ScalarSubQueryDef> scalarSubQueries = new ArrayList<>();
+
+    /** GROUP BY columns added via groupBy(), each selected under its alias. */
+    private final List<SelectDef> groupBys = new ArrayList<>();
+    /** Aggregate columns added via count(), sum(), avg(), min() and max(). */
+    private final List<AggregateDef> aggregates = new ArrayList<>();
+    /** HAVING comparisons added via having(). */
+    private final List<HavingDef> havings = new ArrayList<>();
 
     /** The current cross-join being built (used by link()). */
     private CrossJoinDef currentCrossJoin;
@@ -83,8 +91,41 @@ public class JoinSpec<T> implements Specification<T> {
      * @return this JoinSpec for chaining
      */
     public JoinSpec<T> orderBy(FieldInfo<?> field, boolean ascending) {
-        orders.add(new OrderDef(field, ascending));
+        orders.add(new OrderDef(field, null, ascending));
         return this;
+    }
+
+    /**
+     * Adds an ORDER BY clause for a selected column, named by its alias: an aggregate's, a groupBy's or a select's.
+     * Read with list(em, type), findAllAsMap(em) or findAll(em, type, pageable), not by a repository.
+     *
+     * @param alias     the alias the column is selected under
+     * @param ascending true for ascending order, false for descending
+     * @return this JoinSpec for chaining
+     */
+    public JoinSpec<T> orderBy(String alias, boolean ascending) {
+        orders.add(new OrderDef(null, alias, ascending));
+        return this;
+    }
+
+    /**
+     * Adds an ascending ORDER BY clause for the column selected under the alias.
+     *
+     * @param alias the alias the column is selected under
+     * @return this JoinSpec for chaining
+     */
+    public JoinSpec<T> orderByAsc(String alias) {
+        return orderBy(alias, true);
+    }
+
+    /**
+     * Adds a descending ORDER BY clause for the column selected under the alias.
+     *
+     * @param alias the alias the column is selected under
+     * @return this JoinSpec for chaining
+     */
+    public JoinSpec<T> orderByDesc(String alias) {
+        return orderBy(alias, false);
     }
 
     /**
@@ -133,6 +174,167 @@ public class JoinSpec<T> implements Specification<T> {
         return this;
     }
 
+    // ===== GROUP BY and aggregates =====
+
+    /**
+     * Groups the rows by the field and selects it under the alias: the query answers one row per group, each
+     * aggregate taken over the group's rows. Read a grouped spec with list(em, type) or findAllAsMap(em).
+     *
+     * @param field the field to group by
+     * @param alias the alias for the field in query results
+     * @return this JoinSpec for chaining
+     */
+    public JoinSpec<T> groupBy(FieldInfo<?> field, String alias) {
+        groupBys.add(new SelectDef(field, alias));
+        return this;
+    }
+
+    /**
+     * Selects the number of rows of each group (of every row, without groupBy) under the alias.
+     *
+     * @param alias the alias for the count in query results
+     * @return this JoinSpec for chaining
+     */
+    public JoinSpec<T> count(String alias) {
+        return aggregate(SubQuery.AggregateType.COUNT, null, alias, null);
+    }
+
+    /**
+     * Selects the number of rows of each group the condition holds for: COUNT(CASE WHEN condition THEN 1 END).
+     * As in a where, a condition through an association - customer().grade(...) - joins it for the whole query, so a
+     * row without it leaves every column; a Specification that joins it with JoinType.LEFT keeps such rows.
+     *
+     * @param alias     the alias for the count in query results
+     * @param condition the condition, as where takes it; null counts every row
+     * @return this JoinSpec for chaining
+     */
+    public JoinSpec<T> count(String alias, Specification<T> condition) {
+        return aggregate(SubQuery.AggregateType.COUNT, null, alias, condition);
+    }
+
+    /**
+     * Selects the sum of the field over each group's rows; null for a group of no value. An Integer, Short or Byte
+     * field is summed as a Long, as JPQL's SUM, so a total past Integer.MAX_VALUE fits.
+     *
+     * @param field the numeric field to sum
+     * @param alias the alias for the sum in query results
+     * @return this JoinSpec for chaining
+     */
+    public JoinSpec<T> sum(FieldInfo<?> field, String alias) {
+        return aggregate(SubQuery.AggregateType.SUM, field, alias, null);
+    }
+
+    /**
+     * Selects the sum of the field over the rows the condition holds for: SUM(CASE WHEN condition THEN field END),
+     * null for a group where it holds for none. An Integer, Short or Byte field is summed as a Long.
+     * As in a where, a condition through an association - customer().grade(...) - joins it for the whole query, so a
+     * row without it leaves every column; a Specification that joins it with JoinType.LEFT keeps such rows.
+     *
+     * @param field     the numeric field to sum
+     * @param alias     the alias for the sum in query results
+     * @param condition the condition, as where takes it; null sums every row
+     * @return this JoinSpec for chaining
+     */
+    public JoinSpec<T> sum(FieldInfo<?> field, String alias, Specification<T> condition) {
+        return aggregate(SubQuery.AggregateType.SUM, field, alias, condition);
+    }
+
+    /**
+     * Selects the average of the field over each group's rows, a Double.
+     *
+     * @param field the numeric field to average
+     * @param alias the alias for the average in query results
+     * @return this JoinSpec for chaining
+     */
+    public JoinSpec<T> avg(FieldInfo<?> field, String alias) {
+        return aggregate(SubQuery.AggregateType.AVG, field, alias, null);
+    }
+
+    /**
+     * Selects the average of the field over the rows the condition holds for: AVG(CASE WHEN condition THEN field END).
+     * As in a where, a condition through an association - customer().grade(...) - joins it for the whole query, so a
+     * row without it leaves every column; a Specification that joins it with JoinType.LEFT keeps such rows.
+     *
+     * @param field     the numeric field to average
+     * @param alias     the alias for the average in query results
+     * @param condition the condition, as where takes it; null averages every row
+     * @return this JoinSpec for chaining
+     */
+    public JoinSpec<T> avg(FieldInfo<?> field, String alias, Specification<T> condition) {
+        return aggregate(SubQuery.AggregateType.AVG, field, alias, condition);
+    }
+
+    /**
+     * Selects the smallest value of the field in each group: a number, a date or a text.
+     *
+     * @param field the field to find the minimum of
+     * @param alias the alias for the minimum in query results
+     * @return this JoinSpec for chaining
+     */
+    public JoinSpec<T> min(FieldInfo<?> field, String alias) {
+        return aggregate(SubQuery.AggregateType.MIN, field, alias, null);
+    }
+
+    /**
+     * Selects the smallest value of the field among the rows the condition holds for:
+     * MIN(CASE WHEN condition THEN field END).
+     * As in a where, a condition through an association - customer().grade(...) - joins it for the whole query, so a
+     * row without it leaves every column; a Specification that joins it with JoinType.LEFT keeps such rows.
+     *
+     * @param field     the field to find the minimum of
+     * @param alias     the alias for the minimum in query results
+     * @param condition the condition, as where takes it; null takes every row
+     * @return this JoinSpec for chaining
+     */
+    public JoinSpec<T> min(FieldInfo<?> field, String alias, Specification<T> condition) {
+        return aggregate(SubQuery.AggregateType.MIN, field, alias, condition);
+    }
+
+    /**
+     * Selects the largest value of the field in each group: a number, a date or a text.
+     *
+     * @param field the field to find the maximum of
+     * @param alias the alias for the maximum in query results
+     * @return this JoinSpec for chaining
+     */
+    public JoinSpec<T> max(FieldInfo<?> field, String alias) {
+        return aggregate(SubQuery.AggregateType.MAX, field, alias, null);
+    }
+
+    /**
+     * Selects the largest value of the field among the rows the condition holds for:
+     * MAX(CASE WHEN condition THEN field END).
+     * As in a where, a condition through an association - customer().grade(...) - joins it for the whole query, so a
+     * row without it leaves every column; a Specification that joins it with JoinType.LEFT keeps such rows.
+     *
+     * @param field     the field to find the maximum of
+     * @param alias     the alias for the maximum in query results
+     * @param condition the condition, as where takes it; null takes every row
+     * @return this JoinSpec for chaining
+     */
+    public JoinSpec<T> max(FieldInfo<?> field, String alias, Specification<T> condition) {
+        return aggregate(SubQuery.AggregateType.MAX, field, alias, condition);
+    }
+
+    private JoinSpec<T> aggregate(
+            SubQuery.AggregateType type, FieldInfo<?> field, String alias, Specification<T> condition) {
+        aggregates.add(new AggregateDef(type, field, alias, condition));
+        return this;
+    }
+
+    /**
+     * Keeps the groups whose column, named by its alias, compares with the value: HAVING alias op value. Several
+     * havings all hold.
+     *
+     * @param alias the alias of an aggregate or a groupBy
+     * @param op    EQ, NEQ, GT, GTE, LT or LTE
+     * @param value the value to compare with
+     * @return this JoinSpec for chaining
+     */
+    public JoinSpec<T> having(String alias, Op op, Object value) {
+        havings.add(new HavingDef(alias, op, value));
+        return this;
+    }
 
     // ===== Subquery =====
 
@@ -376,6 +578,10 @@ public class JoinSpec<T> implements Specification<T> {
 
     @Override
     public Predicate toPredicate(Root<T> root, CriteriaQuery<?> query, CriteriaBuilder cb) {
+        if (isGrouped() || orders.stream().anyMatch(o -> o.alias() != null)) {
+            throw new IllegalStateException("A repository reads entities: a JoinSpec with groupBy, an aggregate or an"
+                    + " order by alias is read with list(em, type) or findAllAsMap(em)");
+        }
         // Two maps: by path and by entity type
         Map<String, Join<?, ?>> joinByPath = new LinkedHashMap<>();
         Map<Class<?>, Join<?, ?>> joinByType = new HashMap<>();
@@ -594,7 +800,8 @@ public class JoinSpec<T> implements Specification<T> {
     }
 
     // ===== Inner Classes =====
-    private record OrderDef(FieldInfo<?> field, boolean ascending) {}
+    /** An ORDER BY of a field, or of a selected column named by its alias (then field is null). */
+    private record OrderDef(FieldInfo<?> field, String alias, boolean ascending) {}
 
     /**
      * Functional interface for building a correlated subquery predicate.
@@ -703,8 +910,9 @@ public class JoinSpec<T> implements Specification<T> {
      * @return list of maps where keys are field aliases and values are field values
      */
     public List<Map<String, Object>> findAllAsMap(EntityManager em) {
-        if (selectDefs.isEmpty() && scalarSubQueries.isEmpty()) {
-            throw new IllegalStateException("No fields selected. Call select() or selectSubquery() before findAllAsMap()");
+        if (selectDefs.isEmpty() && scalarSubQueries.isEmpty() && !isGrouped()) {
+            throw new IllegalStateException(
+                    "No fields selected. Call select(), selectSubquery(), groupBy() or an aggregate before findAllAsMap()");
         }
 
         CriteriaBuilder cb = em.getCriteriaBuilder();
@@ -721,17 +929,34 @@ public class JoinSpec<T> implements Specification<T> {
         // Apply cross joins and get crossRootByType
         Map<Class<?>, Root<?>> crossRootByType = applyCrossJoins(root, query, cb, joinByPath, joinByType);
 
-        // Build selections
+        // Build selections, each kept by its alias for having and orderBy
         List<Selection<?>> selections = new ArrayList<>();
+        Map<String, Expression<?>> byAlias = new LinkedHashMap<>();
         for (SelectDef sd : selectDefs) {
             Path<?> path = resolveFieldPath(root, joinByPath, joinByType, crossRootByType, sd.field());
             selections.add(path.alias(sd.alias()));
+            byAlias.put(sd.alias(), path);
         }
 
         // ===== Append: Scalar subquery selections =====
         for (ScalarSubQueryDef ssd : scalarSubQueries) {
             Subquery<?> subquery = buildScalarSubquery(ssd.subQuery(), root, query, cb, joinByPath, joinByType);
             selections.add(subquery.alias(ssd.alias()));
+            byAlias.put(ssd.alias(), subquery);
+        }
+
+        // ===== Append: GROUP BY columns and aggregates =====
+        List<Expression<?>> grouping = new ArrayList<>();
+        for (SelectDef gd : groupBys) {
+            Path<?> path = resolveFieldPath(root, joinByPath, joinByType, crossRootByType, gd.field());
+            grouping.add(path);
+            selections.add(path.alias(gd.alias()));
+            byAlias.put(gd.alias(), path);
+        }
+        for (AggregateDef ad : aggregates) {
+            Expression<?> aggregate = buildAggregate(ad, root, query, cb, joinByPath, joinByType, crossRootByType);
+            selections.add(aggregate.alias(ad.alias()));
+            byAlias.put(ad.alias(), aggregate);
         }
 
         query.multiselect(selections);
@@ -742,35 +967,59 @@ public class JoinSpec<T> implements Specification<T> {
             query.where(predicate);
         }
 
+        // Apply group by and having
+        if (!grouping.isEmpty()) {
+            query.groupBy(grouping);
+        }
+        if (!havings.isEmpty()) {
+            List<Predicate> kept = new ArrayList<>();
+            for (HavingDef hd : havings) {
+                kept.add(compare(cb, column(byAlias, hd.alias()), hd.op(), hd.value()));
+            }
+            query.having(kept.toArray(new Predicate[0]));
+        }
+
         // Apply distinct
         if (distinct) {
             query.distinct(true);
         }
 
         // Apply orderBy
-        applyOrderBy(root, query, cb, joinByPath, joinByType, crossRootByType);
+        applyOrderBy(root, query, cb, joinByPath, joinByType, crossRootByType, byAlias);
 
         // Execute query
         List<Tuple> tuples = em.createQuery(query).getResultList();
 
         // Convert to Map
         List<Map<String, Object>> result = new ArrayList<>();
-        List<String> allAliases = new ArrayList<>();
-        for (SelectDef sd : selectDefs) {
-            allAliases.add(sd.alias());
-        }
-        for (ScalarSubQueryDef ssd : scalarSubQueries) {
-            allAliases.add(ssd.alias());
-        }
-
         for (Tuple tuple : tuples) {
             Map<String, Object> map = new LinkedHashMap<>();
-            for (String alias : allAliases) {
+            for (String alias : byAlias.keySet()) {
                 map.put(alias, tuple.get(alias));
             }
             result.add(map);
         }
         return result;
+    }
+
+    /**
+     * Executes the query and fills each row into the type by alias, as a DBMS port fills its result: the field named
+     * as the alias (camel case, in any case) takes the value converted to its type - a COUNT's Long into an Integer
+     * field, a SUM's BigDecimal into a Double one. A single-value type (Long, String ...) takes the first column. A
+     * Map type answers the rows of findAllAsMap(em), the aliases as given.
+     *
+     * @param <D>  the type each row is filled into
+     * @param em   the EntityManager to use for query execution
+     * @param type the class each row is filled into
+     * @return the rows, each filled into the type
+     */
+    @SuppressWarnings("unchecked")
+    public <D> List<D> list(EntityManager em, Class<D> type) {
+        List<Map<String, Object>> rows = findAllAsMap(em);
+        if (Map.class.isAssignableFrom(type)) {
+            return (List<D>) rows;
+        }
+        return PortRows.list(rows, type);
     }
 
     // ===== Case 2: findAll with DTO =====
@@ -796,8 +1045,11 @@ public class JoinSpec<T> implements Specification<T> {
      * @param dtoClass the DTO class to map results into
      * @param pageable the pagination and sorting parameters
      * @return a Page of DTO instances
+     * @throws IllegalStateException on a spec with groupBy or an aggregate, whose rows are its groups
      */
     public <D> Page<D> findAll(EntityManager em, Class<D> dtoClass, Pageable pageable) {
+        refuseGrouped("findAll(em, type, pageable) pages");
+
         // Count query
         long total = count(em);
 
@@ -822,9 +1074,11 @@ public class JoinSpec<T> implements Specification<T> {
 
         // Build selections
         List<Selection<?>> selections = new ArrayList<>();
+        Map<String, Expression<?>> byAlias = new LinkedHashMap<>();
         for (SelectDef sd : selectDefs) {
             Path<?> path = resolveFieldPath(root, joinByPath, joinByType, crossRootByType, sd.field());
             selections.add(path.alias(sd.alias()));
+            byAlias.put(sd.alias(), path);
         }
         query.multiselect(selections);
 
@@ -840,7 +1094,7 @@ public class JoinSpec<T> implements Specification<T> {
         }
 
         // Apply orderBy
-        applyOrderBy(root, query, cb, joinByPath, joinByType, crossRootByType);
+        applyOrderBy(root, query, cb, joinByPath, joinByType, crossRootByType, byAlias);
 
         // Apply paging orderBy if not already ordered
         if (orders.isEmpty() && pageable.getSort().isSorted()) {
@@ -879,8 +1133,11 @@ public class JoinSpec<T> implements Specification<T> {
      *
      * @param em the EntityManager to use for query execution
      * @return the number of matching rows
+     * @throws IllegalStateException on a spec with groupBy or an aggregate: it would count the rows, not the groups
      */
     public long count(EntityManager em) {
+        refuseGrouped("count(em) counts");
+
         CriteriaBuilder cb = em.getCriteriaBuilder();
         CriteriaQuery<Long> query = cb.createQuery(Long.class);
         Root<T> root = query.from(rootClass);
@@ -1087,17 +1344,95 @@ public class JoinSpec<T> implements Specification<T> {
         };
     }
 
-    private void applyOrderBy(Root<T> root, CriteriaQuery<?> query, CriteriaBuilder cb,
-                              Map<String, Join<?, ?>> joinByPath, Map<Class<?>, Join<?, ?>> joinByType,
-                              Map<Class<?>, Root<?>> crossRootByType) {
+    private void applyOrderBy(
+            Root<T> root,
+            CriteriaQuery<?> query,
+            CriteriaBuilder cb,
+            Map<String, Join<?, ?>> joinByPath,
+            Map<Class<?>, Join<?, ?>> joinByType,
+            Map<Class<?>, Root<?>> crossRootByType,
+            Map<String, Expression<?>> byAlias) {
         if (!orders.isEmpty()) {
             List<Order> jpaOrders = new ArrayList<>();
             for (OrderDef od : orders) {
-                Path<?> path = resolveFieldPath(root, joinByPath, joinByType, crossRootByType, od.field());
-                jpaOrders.add(od.ascending() ? cb.asc(path) : cb.desc(path));
+                Expression<?> sortKey = od.alias() != null
+                        ? column(byAlias, od.alias())
+                        : resolveFieldPath(root, joinByPath, joinByType, crossRootByType, od.field());
+                jpaOrders.add(od.ascending() ? cb.asc(sortKey) : cb.desc(sortKey));
             }
             query.orderBy(jpaOrders);
         }
+    }
+
+    /** Whether the query answers one row per group: it has a groupBy or an aggregate. */
+    private boolean isGrouped() {
+        return !groupBys.isEmpty() || !aggregates.isEmpty();
+    }
+
+    /** Refuses what reads the rows before they are grouped - a count, a page - on a grouped spec. */
+    private void refuseGrouped(String what) {
+        if (isGrouped()) {
+            throw new IllegalStateException(what + " the rows before they are grouped: a JoinSpec with groupBy or an"
+                    + " aggregate is read with list(em, type) or findAllAsMap(em)");
+        }
+    }
+
+    /** The column selected under the alias. */
+    private static Expression<?> column(Map<String, Expression<?>> byAlias, String alias) {
+        Expression<?> column = byAlias.get(alias);
+        if (column == null) {
+            throw new IllegalArgumentException("No column is selected as '" + alias + "': having and orderBy name the"
+                    + " alias of a select, a groupBy or an aggregate");
+        }
+        return column;
+    }
+
+    /**
+     * An aggregate column. A condition makes its argument CASE WHEN condition THEN field END (THEN 1 for a count),
+     * with no ELSE: a row the condition does not hold for is NULL, which no aggregate takes - a COUNT counts only the
+     * rows it holds for, and a SUM of none is NULL, not 0. The condition is a where's, so an enum value in it is
+     * written as its stored code, and a path through an association joins it for the whole query. An Integer, Short or
+     * Byte field is summed as a BIGINT: Hibernate answers their SUM in their own type, which a large total overflows.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private Expression<?> buildAggregate(
+            AggregateDef ad,
+            Root<T> root,
+            CriteriaQuery<?> query,
+            CriteriaBuilder cb,
+            Map<String, Join<?, ?>> joinByPath,
+            Map<Class<?>, Join<?, ?>> joinByType,
+            Map<Class<?>, Root<?>> crossRootByType) {
+        Expression argument = ad.field() == null
+                ? cb.literal(1)
+                : resolveFieldPath(root, joinByPath, joinByType, crossRootByType, ad.field());
+        Predicate condition =
+                ad.condition() == null ? null : ((Specification<T>) ad.condition()).toPredicate(root, query, cb);
+        if (condition != null) {
+            argument = cb.selectCase().when(condition, argument);
+        }
+        return switch (ad.type()) {
+            case COUNT -> cb.count(argument);
+            case SUM -> cb.sum(SUMMED_AS_LONG.contains(ad.field().getType()) ? cb.toLong(argument) : argument);
+            case AVG -> cb.avg(argument);
+            case MIN -> cb.least(argument);
+            case MAX -> cb.greatest(argument);
+        };
+    }
+
+    /** HAVING column op value: the comparisons a group's number, date or text is kept by. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static Predicate compare(CriteriaBuilder cb, Expression column, Op op, Object value) {
+        return switch (op) {
+            case EQ -> cb.equal(column, value);
+            case NEQ -> cb.notEqual(column, value);
+            case GT -> cb.greaterThan(column, (Comparable) value);
+            case GTE -> cb.greaterThanOrEqualTo(column, (Comparable) value);
+            case LT -> cb.lessThan(column, (Comparable) value);
+            case LTE -> cb.lessThanOrEqualTo(column, (Comparable) value);
+            default ->
+                throw new IllegalArgumentException("having compares with EQ, NEQ, GT, GTE, LT or LTE, not " + op);
+        };
     }
 
     // ===== Inner Class =====
@@ -1116,4 +1451,14 @@ public class JoinSpec<T> implements Specification<T> {
     private record ExistsDef(SubQuery<?> subQuery, boolean negated) {}
 
     private record ScalarSubQueryDef(String alias, SubQuery<?> subQuery) {}
+
+    /** An aggregate column: field is null for a count, condition null for every row. */
+    private record AggregateDef(
+            SubQuery.AggregateType type, FieldInfo<?> field, String alias, Specification<?> condition) {}
+
+    private record HavingDef(String alias, Op op, Object value) {}
+
+    /** The field types a SUM widens to a Long, as JPQL's SUM does: Hibernate's criteria SUM keeps them. */
+    private static final Set<Class<?>> SUMMED_AS_LONG =
+            Set.of(Integer.class, int.class, Short.class, short.class, Byte.class, byte.class);
 }

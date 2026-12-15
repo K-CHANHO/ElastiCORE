@@ -36,7 +36,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @org.springframework.context.annotation.Import({
     AbstractEntityCheck.class, SoftDeleteHierarchyCheck.class, IntegrityKindCheck.class, LikeSearchCheck.class,
-    WordsSearchCheck.class
+    WordsSearchCheck.class, GroupBySummaryCheck.class
 })
 abstract class SchemaValidateOnDatabase {
 
@@ -47,6 +47,7 @@ abstract class SchemaValidateOnDatabase {
     @Autowired IntegrityKindCheck integrity;
     @Autowired LikeSearchCheck like;
     @Autowired WordsSearchCheck words;
+    @Autowired GroupBySummaryCheck summary;
     @Autowired io.elasticore.sample.petstore.infrastructure.persistence.CategoryRepository categories;
 
     /** What the export writes in the portable language runs here: each metric of a dataset, over its table. */
@@ -123,6 +124,24 @@ abstract class SchemaValidateOnDatabase {
     @Test
     void aWordsSearchFindsEveryWordInAnyField() throws Exception {
         words.findsEveryWordInAnyField(mvc);
+    }
+
+    /** A summary per customer from one grouped query, each column's condition written as CASE WHEN (issue 529). */
+    @Test
+    void aGroupedQuerySummarizesEachCustomersOrders() {
+        summary.summarizesEachCustomersOrders();
+    }
+
+    /** An average of whole numbers keeps its fraction - SQL Server's AVG of an INT alone would not (issue 529). */
+    @Test
+    void aGroupedAverageOfWholeNumbersKeepsItsFraction() {
+        summary.averagesWholeNumbersWithTheirFraction();
+    }
+
+    /** The SUM of an INT column past Integer.MAX_VALUE - SQL Server's own SUM of an INT overflows (issue 529). */
+    @Test
+    void aSumOfWholeNumbersPastIntegerMaxValueIsALong() {
+        summary.sumsWholeNumbersPastIntegerMaxValue();
     }
 
     /** An abstract entity's rows are in its subclasses' tables, and one repository reads them together. */

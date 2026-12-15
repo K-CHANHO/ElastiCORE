@@ -380,6 +380,60 @@ JoinSpec<RentCompany> query = Q.$RentCompany.joinSpec();
 .select(Q.RentCompany.getComName(), "name")
 ```
 
+### Group by와 집계
+쿼리 하나가 그룹마다 한 행을 돌려주고, 각 열은 그 그룹의 행에 대한 집계이며, 조건이 있으면 열마다 자기 조건을
+가집니다. 예를 들어 고객별 요약을 네이티브 SQL 없이 씁니다:
+
+```java
+List<CustomerOrderSummary> rows = Q.PurchaseOrder.joinSpec()
+        .where(Q.PurchaseOrder.status(Op.NEQ, OrderStatus.CANCELLED))
+        .groupBy(Q.PurchaseOrder.customer().getCustomerId(), "customerId")
+        .count("placed")                                                           // COUNT(1)
+        .count("notShipped", Q.PurchaseOrder.status(Op.NEQ, OrderStatus.SHIPPED))  // COUNT(CASE WHEN ... THEN 1 END)
+        .sum(Q.PurchaseOrder.getTotal(), "revenue",
+                Q.PurchaseOrder.status(Op.EQ, OrderStatus.SHIPPED))                // SUM(CASE WHEN ... THEN total END)
+        .having("placed", Op.GTE, 2)                                               // HAVING COUNT(1) >= 2
+        .orderByDesc("revenue")
+        .list(em, CustomerOrderSummary.class);
+
+public class CustomerOrderSummary {   // filled by alias
+    private Long customerId;
+    private Integer placed;           // a COUNT is a Long; an Integer field takes it too
+    private Long notShipped;
+    private Money revenue;            // the sum of a money field is a Money
+}
+```
+
+- `groupBy(field, alias)`는 행을 필드로 묶고 그 필드를 alias로 조회합니다. `count(alias)`와
+  `sum` / `avg` / `min` / `max(field, alias)`는 집계를 alias로 조회합니다. `groupBy`가 없으면 `where`가 남긴
+  모든 행에 대해 한 행이 됩니다.
+- 각 메서드의 마지막 인자는 선택 조건으로, `where`가 받는 것과 같은 `Specification`입니다. `ELSE` 없이
+  `CASE WHEN 조건 THEN 필드 END`(count는 `THEN 1`)로 쓰이므로 조건이 맞지 않는 행은 NULL이 되고, NULL은 어떤 집계에도
+  들어가지 않습니다: count는 조건이 맞는 행만 세고, 맞는 행이 없으면 `SUM`, `AVG`, `MIN`, `MAX`는 0이 아니라
+  `null`입니다. 조건의 enum 값은 `where`에서처럼 컬럼에 저장된 코드(`@db(code)`)와 비교됩니다.
+  `Q.PurchaseOrder.customer().grade(Op.EQ, "VIP")`처럼 연관을 거치는 조건은 `where`에서처럼 쿼리 전체에 그 연관을
+  조인합니다: 연관이 없는 행(고객이 없는 주문)은 그 열만이 아니라 모든 열에서 빠집니다. 그런 행을 남기려면 연관을
+  LEFT로 조인하는 `Specification`으로 조건을 씁니다:
+  `(root, query, cb) -> cb.equal(root.join("customer", JoinType.LEFT).get("grade"), "VIP")`.
+- `having(alias, op, value)`는 alias로 가리킨 집계나 `groupBy` 열이 값과 비교해 맞는 그룹만 남깁니다:
+  `EQ`, `NEQ`, `GT`, `GTE`, `LT`, `LTE`. `having`을 여러 번 부르면 모두 맞아야 합니다.
+- `orderBy(alias, ascending)`, `orderByAsc(alias)`, `orderByDesc(alias)`는 alias로 가리킨 조회 열로 정렬합니다.
+  리포지토리에는 그런 열이 없으므로, 이렇게 정렬한 spec은 리포지토리가 거절합니다.
+- `list(em, Dto.class)`는 DBMS 포트가 결과를 채우듯 각 행을 alias로 DTO에 채웁니다: alias와 이름이 같은 필드가
+  값을 받고, 값은 그 필드의 타입으로 변환됩니다. `list(em, Map.class)`는 `findAllAsMap(em)`의 행을 alias 그대로
+  돌려줍니다. `COUNT`는 `Long`입니다. `AVG`는 소수 부분을 버리지 않는 `Double`입니다(1과 2의 평균은
+  1.5): `INT`의 `AVG`가 소수 부분을 버리는 SQL Server에서는 Hibernate가 먼저 컬럼을 캐스트합니다. `Integer`(또는 `Short`,
+  `Byte`) 필드의 `SUM`은 JPQL의 `SUM`처럼 `Long`입니다: 컬럼을 `BIGINT`로 더하므로 `Integer.MAX_VALUE`를 넘는
+  합계도 담깁니다. `BigDecimal` 필드의 합은 `BigDecimal`입니다. `MIN`과 `MAX`는 필드의 타입이고,
+  컨버터가 있는 필드는 `SUM`, `MIN`, `MAX`에서 자기 타입을 유지합니다 - `money` 필드의 합은 `Money`이고,
+  `quantity` 필드의 합은 `int`인 `Quantity`라서 `Integer.MAX_VALUE`를 넘으면 실패합니다. 값 하나짜리
+  타입(`Long`, `String`)은 첫 번째 열을 받습니다.
+- 그룹으로 묶은 spec의 행은 그룹입니다. `count(em)`과 `findAll(em, type, pageable)`은 묶기 전의 행을 세게 되므로,
+  `groupBy`나 집계가 있는 spec에서는 `IllegalStateException`을 던지고, 리포지토리의 `findAll(spec)`도
+  마찬가지입니다. 그룹 수는 `list(em, type).size()`입니다.
+- 두 날짜 사이 일수의 평균은 제공하지 않습니다: Criteria API에는 이식 가능한 날짜 차이가 없습니다. 그런 값은
+  DBMS 포트의 SQL로 구합니다.
+
 ### 서브쿼리
 ```java
 .subquery(Q.RentCompany.getComId(), Op.IN,
@@ -410,6 +464,7 @@ List<RentCompany> results = repository.findAll(query);
 List<RentalDTO> dtos = query.findAll(em, RentalDTO.class);
 List<RentalDTO> paged = query.findAll(em, RentalDTO.class, pageable);
 List<Map<String, Object>> maps = query.findAllAsMap(em);
+List<RentalDTO> rows = query.list(em, RentalDTO.class);   // filled by alias, as a DBMS port's result
 long count = query.count(em);
 ```
 
