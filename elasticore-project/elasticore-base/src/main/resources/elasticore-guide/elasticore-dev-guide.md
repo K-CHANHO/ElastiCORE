@@ -380,6 +380,60 @@ JoinSpec<RentCompany> query = Q.$RentCompany.joinSpec();
 .select(Q.RentCompany.getComName(), "name")
 ```
 
+### Group by and aggregates
+One query answers one row per group, and each column is an aggregate over the group's rows, with a condition of its own
+when it has one. A summary per customer, for example, needs no native SQL:
+
+```java
+List<CustomerOrderSummary> rows = Q.PurchaseOrder.joinSpec()
+        .where(Q.PurchaseOrder.status(Op.NEQ, OrderStatus.CANCELLED))
+        .groupBy(Q.PurchaseOrder.customer().getCustomerId(), "customerId")
+        .count("placed")                                                           // COUNT(1)
+        .count("notShipped", Q.PurchaseOrder.status(Op.NEQ, OrderStatus.SHIPPED))  // COUNT(CASE WHEN ... THEN 1 END)
+        .sum(Q.PurchaseOrder.getTotal(), "revenue",
+                Q.PurchaseOrder.status(Op.EQ, OrderStatus.SHIPPED))                // SUM(CASE WHEN ... THEN total END)
+        .having("placed", Op.GTE, 2)                                               // HAVING COUNT(1) >= 2
+        .orderByDesc("revenue")
+        .list(em, CustomerOrderSummary.class);
+
+public class CustomerOrderSummary {   // filled by alias
+    private Long customerId;
+    private Integer placed;           // a COUNT is a Long; an Integer field takes it too
+    private Long notShipped;
+    private Money revenue;            // the sum of a money field is a Money
+}
+```
+
+- `groupBy(field, alias)` groups the rows by the field and selects it under the alias. `count(alias)` and
+  `sum` / `avg` / `min` / `max(field, alias)` select an aggregate under its alias; without `groupBy` they make one row
+  over every row the `where` keeps.
+- The last argument of each is an optional condition, the `Specification` that `where` takes. It is written as
+  `CASE WHEN condition THEN field END` (`THEN 1` for a count) with no `ELSE`, so a row it does not hold for is NULL,
+  which no aggregate takes: a count counts only the rows it holds for, and a `SUM`, `AVG`, `MIN` or `MAX` of no such
+  row is `null`, not 0. An enum value in it is compared with the code the column stores (`@db(code)`), as in a `where`.
+  A condition through an association, such as `Q.PurchaseOrder.customer().grade(Op.EQ, "VIP")`, joins it for the
+  whole query, as a `where` does: a row without it - an order with no customer - leaves every column, not only that
+  one. To keep such rows, write the condition as a `Specification` that joins it left:
+  `(root, query, cb) -> cb.equal(root.join("customer", JoinType.LEFT).get("grade"), "VIP")`.
+- `having(alias, op, value)` keeps the groups whose aggregate or `groupBy` column, named by its alias, compares with the
+  value: `EQ`, `NEQ`, `GT`, `GTE`, `LT` or `LTE`. Several `having` calls must all hold.
+- `orderBy(alias, ascending)`, `orderByAsc(alias)` and `orderByDesc(alias)` order by a selected column named by its
+  alias. A repository has no such column, and refuses a spec ordered so.
+- `list(em, Dto.class)` fills each row into the DTO by alias, as a DBMS port fills its result: the field named as the
+  alias takes the value, converted to the field's type. `list(em, Map.class)` answers the rows of `findAllAsMap(em)`,
+  the aliases as given. A `COUNT` is a `Long`. `AVG` is a `Double` that keeps its fraction (the average of 1 and 2 is
+  1.5): on SQL Server, whose own `AVG` of an `INT` drops it, Hibernate casts the column first. A `SUM` of an `Integer`
+  (or `Short`, `Byte`) field is a `Long`, as JPQL's `SUM`: the column is summed as a `BIGINT`, so a total past
+  `Integer.MAX_VALUE` fits. A `BigDecimal` field's sum is a `BigDecimal`. `MIN` and `MAX` are of the field's type,
+  and a field with a converter keeps its type in `SUM`, `MIN` and `MAX` - a `money` field's sum is a `Money`, and a
+  `quantity` field's a `Quantity`, an `int`: past `Integer.MAX_VALUE` it fails. A type of one value (`Long`,
+  `String`) takes the first column.
+- A grouped spec's rows are its groups. `count(em)` and `findAll(em, type, pageable)` would count the rows before they
+  are grouped, so on a spec with `groupBy` or an aggregate they throw `IllegalStateException`, and so does a
+  repository's `findAll(spec)`. The number of groups is `list(em, type).size()`.
+- An average of the days between two dates is not offered: the Criteria API has no portable date difference. A DBMS
+  port's SQL is the way for that one.
+
 ### Subquery
 ```java
 .subquery(Q.RentCompany.getComId(), Op.IN,
@@ -410,6 +464,7 @@ List<RentCompany> results = repository.findAll(query);
 List<RentalDTO> dtos = query.findAll(em, RentalDTO.class);
 List<RentalDTO> paged = query.findAll(em, RentalDTO.class, pageable);
 List<Map<String, Object>> maps = query.findAllAsMap(em);
+List<RentalDTO> rows = query.list(em, RentalDTO.class);   // filled by alias, as a DBMS port's result
 long count = query.count(em);
 ```
 
