@@ -18,10 +18,11 @@
   `SpecFactory.fromProtoService` records on each rpc whether it declares a parameter and the DTO classes its client takes
   and returns (`ProtoServiceSpec.Rpc.parameter`, `inputDto`, `outputDto`).
 - What `Mapper` converts, as in 2.x (the runtime is not changed here): the fields of the same name - strings, numbers and
-  booleans, and a nested DTO read from the message. A field whose DTO and message types differ otherwise - an
-  enumeration, `bytes`, a nested DTO sent as a message, a date or a decimal read back from the message - is not
-  converted, one way or both: it is left unset, with only a warning on standard error. Mark such a DTO `@proto` to pass
-  the protobuf message instead. The port guide and the migration guide say so.
+  booleans, and a nested DTO read from the message. A field whose DTO and message types differ otherwise - `bytes`, a
+  date or a decimal read back from the message - is not converted, one way or both: it is left unset, with only a
+  warning on standard error. Mark such a DTO `@proto` to pass the protobuf message instead. The port guide and the
+  migration guide say so. An enumeration and a nested DTO sent as a message are converted since issue 528
+  (`grpc-mapper-enum-repeated.md`).
 - Not the default for a project already on 3.0's client - which is why this is on 3.1 only: its calls that pass the
   messages change. `elcoreMigrationCheck` lists each such method under "Changes 3.1 makes in this project", "gRPC client:
   the DTO classes again" - not a client the build leaves as the developer's own (`SKIP(user-owned)`, a 2.x client kept on
@@ -38,7 +39,7 @@
   `GrpcStubTest` pins the Java (2.x-compatible and 3.0) and Kotlin client for a plain DTO, a DTO marked proto and no
   parameter, and what is recorded for the migration check; `UpgradeSectionTest` the item, and that a client kept as the
   developer's is not listed; `MigrationCheckTest.aFileYouMarkedAsYourOwnIsLeftAsItIs` that an edited DTO marked as the
-  developer's is `SKIP(user-owned)` (it was `MERGED`). What `Mapper` leaves unset was run against the runtime jar with
+  developer's is `SKIP(user-owned)` (it was `MERGED`). What `Mapper` left unset then was run against the runtime jar with
   stand-ins shaped as a DTO and a protoc message (no public constructor): enumerations and `bytes` both ways, a nested
   DTO into the message, a date and a decimal out of it. The Kotlin sample's client (`elasticore-template-kt`,
   `integration/port/grpc_port.yml`, plain DTOs, with an rpc without `params:` and one of DTOs marked `@proto` added for

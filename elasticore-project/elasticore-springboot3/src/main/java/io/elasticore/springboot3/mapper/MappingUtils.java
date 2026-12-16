@@ -252,6 +252,16 @@ class MappingUtils {
     }
 
     /**
+     * A value convertObject does not make a protobuf message from. Checked, so that setValue passes
+     * it on and copy leaves the field unset with its warning, for a list too.
+     */
+    private static final class NotMadeIntoAMessage extends Exception {
+        NotMadeIntoAMessage(String message) {
+            super(message);
+        }
+    }
+
+    /**
      * Checks if the object has gRPC-style list pattern (Count/Get methods).
      * This method detects gRPC generated objects without protobuf dependencies
      * by looking for getXxxCount() and getXxx(int) method patterns.
@@ -564,6 +574,10 @@ class MappingUtils {
                                 Iterable.class.isAssignableFrom(fieldType)) {
                             fieldType = List.class;
                         }
+                        // addXxx(Item) alone takes a list item by item, not as one nested object
+                        if (grpcSetter.getType() == GrpcListSetterType.ADD_SINGLE && value instanceof List) {
+                            fieldType = List.class;
+                        }
                     }
 
                     if (value == null) {
@@ -596,6 +610,14 @@ class MappingUtils {
                         if (genericType != null) {
                             // Handle generic type processing
                             Type actualTypeArgument = genericType.getActualTypeArguments()[0];
+                            // A setter that takes List<? extends Item>, as Kotlin writes one for a list of an open
+                            // class, takes Items; a protobuf builder's addAllXxx converts its items in setValue. A
+                            // generic bound (List<? extends Map<String, ?>>) takes the items as they are, as before
+                            if (actualTypeArgument instanceof WildcardType
+                                    && !(setter instanceof GrpcListSetter)
+                                    && ((WildcardType) actualTypeArgument).getUpperBounds()[0] instanceof Class) {
+                                actualTypeArgument = ((WildcardType) actualTypeArgument).getUpperBounds()[0];
+                            }
 
                             List<?> sourceList = (List<?>) value;
                             List<Object> targetList = new ArrayList<>();
@@ -614,9 +636,8 @@ class MappingUtils {
                                         targetList.add(item);
                                     } else {
                                         // Convert regular objects or gRPC-style objects to DTOs
-                                        Object targetItem = itemType.getDeclaredConstructor().newInstance();
-                                        copy(item, targetItem, null, null, isIncludeUndefined, guardMap, skipNull);
-                                        targetList.add(targetItem);
+                                        targetList.add(
+                                                convertObject(item, itemType, isIncludeUndefined, guardMap, skipNull));
                                     }
 
                                 } else if (actualTypeArgument instanceof ParameterizedType) {
@@ -720,8 +741,12 @@ class MappingUtils {
                                     setValue(to, array, targetField2, setter);
                                 }
                             } else {
-                                Object nestedObj = fieldType.newInstance();
-                                copy(value, nestedObj, null, null, isIncludeUndefined, guardMap, skipNull);
+                                Object nestedObj =
+                                        convertObject(value, fieldType, isIncludeUndefined, guardMap, skipNull);
+                                // An enum constant with no counterpart is null, which skipNull leaves out
+                                if (nestedObj == null && skipNull) {
+                                    continue;
+                                }
                                 setValue(to, nestedObj, targetField2, setter);
                             }
                         } else {
@@ -771,7 +796,8 @@ class MappingUtils {
      * @param field field to set (if available)
      * @param methodOrSetter setter method or GrpcListSetter to use
      */
-    private static void setValue(Object target, Object value, Field field, Object methodOrSetter) {
+    private static void setValue(Object target, Object value, Field field, Object methodOrSetter)
+            throws NotMadeIntoAMessage {
         try {
             if (methodOrSetter instanceof Method) {
                 Method method = (Method) methodOrSetter;
@@ -793,19 +819,27 @@ class MappingUtils {
                         if (genericParamType instanceof ParameterizedType) {
                             ParameterizedType parameterizedType = (ParameterizedType) genericParamType;
                             Type actualTypeArgument = parameterizedType.getActualTypeArguments()[0];
+                            // A protobuf builder's addAllXxx(Iterable<? extends Item>): the items are Items
+                            if (actualTypeArgument instanceof WildcardType) {
+                                actualTypeArgument = ((WildcardType) actualTypeArgument).getUpperBounds()[0];
+                            }
 
                             if (actualTypeArgument instanceof Class) {
                                 Class<?> itemType = (Class<?>) actualTypeArgument;
 
                                 for (Object item : listValue) {
-                                    if (item == null) {
-                                        convertedList.add(null);
-                                    } else if (isPrimitiveOrWrapperOrString(itemType) || itemType.isAssignableFrom(item.getClass())) {
-                                        convertedList.add(item);
+                                    Object convertedItem;
+                                    if (item == null
+                                            || isPrimitiveOrWrapperOrString(itemType)
+                                            || itemType.isAssignableFrom(item.getClass())) {
+                                        convertedItem = item;
                                     } else {
                                         // Convert DTO to gRPC object
-                                        Object convertedItem = itemType.getDeclaredConstructor().newInstance();
-                                        copy(item, convertedItem, null, null, true, null, false);
+                                        convertedItem = convertObject(item, itemType, true, null, false);
+                                    }
+                                    // A null item, or a constant with no counterpart, is left out, here and for
+                                    // addXxx: a protobuf builder refuses the list, or stops adding at the null
+                                    if (convertedItem != null) {
                                         convertedList.add(convertedItem);
                                     }
                                 }
@@ -829,10 +863,11 @@ class MappingUtils {
                                 if (isPrimitiveOrWrapperOrString(paramType) || paramType.isAssignableFrom(item.getClass())) {
                                     method.invoke(target, item);
                                 } else {
-                                    // Convert DTO to gRPC object
-                                    Object convertedItem = paramType.getDeclaredConstructor().newInstance();
-                                    copy(item, convertedItem, null, null, true, null, false);
-                                    method.invoke(target, convertedItem);
+                                    // Convert DTO to gRPC object; a constant with no counterpart is left out
+                                    Object convertedItem = convertObject(item, paramType, true, null, false);
+                                    if (convertedItem != null) {
+                                        method.invoke(target, convertedItem);
+                                    }
                                 }
                             }
                         }
@@ -917,6 +952,94 @@ class MappingUtils {
             return enumValue;
         } catch (IllegalArgumentException e) {
             return null;
+        }
+    }
+
+    /**
+     * Makes a value of the target type from a source value of another type, for a field or for an
+     * item of a list. An enumeration's constant goes to the target enumeration's constant of the
+     * same name - not of its code - and to null where there is none (protobuf's UNRECOGNIZED): a
+     * protobuf enum is generated from the same enumeration, with the same names. A protobuf message
+     * has no constructor to call: it is filled through its newBuilder() and built, and a setter
+     * that takes its Builder gets the builder; the message itself goes into such a setter as its
+     * own toBuilder(), and a builder of the message goes in built, or as it is for a Builder. It is
+     * made only from an object of fields it has: from an enum, an array, a class of the JDK (java.,
+     * javax.: a number, a text, a date) or an object with no property of the message's names it
+     * would hold only defaults, and a protobuf message or builder of another class would be copied
+     * by name, so these are refused and the field left unset, with copy's warning. Anything else is
+     * made with its no-argument constructor and filled.
+     */
+    private static Object convertObject(
+            Object source,
+            Class<?> targetType,
+            boolean isIncludeUndefined,
+            Map<String, MappingGuard> guardMap,
+            boolean skipNull)
+            throws IllegalAccessException, InvocationTargetException, InstantiationException, NoSuchMethodException,
+                    NotMadeIntoAMessage {
+        if (source instanceof Enum<?> && targetType.isEnum()) {
+            return enumConstantNamed(targetType, ((Enum<?>) source).name());
+        }
+        Method newBuilder = protobufNewBuilder(targetType);
+        Object target;
+        if (newBuilder == null) {
+            target = targetType.getDeclaredConstructor().newInstance();
+            copy(source, target, null, null, isIncludeUndefined, guardMap, skipNull);
+        } else if (newBuilder.getDeclaringClass().isInstance(source)) {
+            // Copied by name, every member of a oneof would be set and every field marked present
+            target = source.getClass().getMethod("toBuilder").invoke(source);
+        } else if (newBuilder.getReturnType().isInstance(source)) {
+            // A builder of the message: itself, built below for a setter that takes the message
+            target = source;
+        } else {
+            target = newBuilder.invoke(null);
+            Class<?> sourceType = source.getClass();
+            // A protobuf message or builder of another class is refused too: copied by name, it would have
+            // the same trouble with oneofs and presence
+            if (source instanceof Enum<?>
+                    || sourceType.isArray()
+                    || sourceType.getName().startsWith("java.")
+                    || sourceType.getName().startsWith("javax.")
+                    || protobufNewBuilder(sourceType) != null
+                    || Collections.disjoint(
+                            extractFieldNameMap(source, "get").keySet(),
+                            extractFieldNameMap(target, "set").keySet())) {
+                throw new NotMadeIntoAMessage(sourceType.getName() + " is not made into " + targetType.getName());
+            }
+            copy(source, target, null, null, isIncludeUndefined, guardMap, skipNull);
+        }
+        if (targetType.isInstance(target)) {
+            return target;
+        }
+        return target.getClass().getMethod("build").invoke(target);
+    }
+
+    /** The constant of the enumeration with the given name, or null where it has none. */
+    private static Object enumConstantNamed(Class<?> enumType, String name) {
+        for (Object constant : enumType.getEnumConstants()) {
+            if (((Enum<?>) constant).name().equals(name)) {
+                return constant;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The static newBuilder() of a protobuf message class, also for the message's nested Builder
+     * class; null for any other class. A protobuf class is told by the name of the class it
+     * extends, as in isProtobufObject, so the library needs no protobuf.
+     */
+    private static Method protobufNewBuilder(Class<?> type) {
+        if (type == null
+                || type.getSuperclass() == null
+                || !type.getSuperclass().getName().startsWith("com.google.protobuf.GeneratedMessage")) {
+            return null;
+        }
+        try {
+            return type.getMethod("newBuilder");
+        } catch (NoSuchMethodException e) {
+            // A Builder: the message it builds makes one
+            return protobufNewBuilder(type.getDeclaringClass());
         }
     }
 

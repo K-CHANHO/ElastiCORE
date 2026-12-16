@@ -993,10 +993,11 @@ port:
   - a DTO marked `@proto` (`meta: dto @proto`, or `@grpc`): the protobuf message itself, e.g.
     `public UserListResponse listUsers(UserListRequest request)` when both are marked;
   - an rpc without `params:`: no parameter - the client builds the empty message itself.
-- `Mapper` copies the fields of the same name: strings, numbers and booleans, and a nested DTO read from the message. A
-  field whose DTO and message types differ otherwise is not converted, one way or both - an enumeration, `bytes`, a
-  nested DTO sent as a message, a date or a decimal read back from the message: it is left unset, with only a warning on
-  standard error. Mark such a DTO `@proto` to pass the protobuf message instead.
+- `Mapper` copies the fields of the same name, both ways: strings, numbers and booleans, an enumeration by its constant's
+  name (null in the DTO and unset in the message where the other has no constant of that name, as for `UNRECOGNIZED`),
+  and a nested DTO or a list of them. A field whose DTO and message types differ otherwise is not converted, one way or
+  both - `bytes`, a date or a decimal read back from the message: it is left unset, with only a warning on standard
+  error. Mark such a DTO `@proto` to pass the protobuf message instead.
 - The server stub (`...Provider`) takes and returns the messages. The 3.0 client took and returned the messages for every
   type (elasticore-migration-guide.md, "3.0 → 3.1").
 
