@@ -53,8 +53,8 @@ that has no `params:` (#485). **What you see:** the generated `<Service>Client` 
 (3.0: `_Empty request`). A DTO marked `@proto` (or `@grpc`) is the message, as in 3.0. The Java client is 2.x's again,
 line for line, with the deadline of "Smaller changes" added; the server stub (`...Provider`) and the `.proto` do not change.
 **What to do:** code of yours that calls the client with the messages does not compile: pass the DTO and read the DTO it
-returns, and drop the argument of an rpc without `params:`. `Mapper` leaves unset, with only a warning on standard error,
-a field whose DTO and message types differ - an enumeration, `bytes`, a nested DTO sent as a message, a date or a decimal
+returns, and drop the argument of an rpc without `params:`. `Mapper` converts an enumeration by its constant's name and a
+nested DTO or a list of them; it leaves unset, with only a warning on standard error, `bytes` and a date or a decimal
 read back: mark such a DTO `@proto` to pass the protobuf message instead (the port guide, "4. gRPC Port"). A 2.x client
 you kept as your own on 3.0 (the generate-once marker) stays as it is; remove the marker and the build manages it again,
 in the same form. **The 3.0 behaviour:** for a type whose message your code should keep using, mark its DTO `@proto`
