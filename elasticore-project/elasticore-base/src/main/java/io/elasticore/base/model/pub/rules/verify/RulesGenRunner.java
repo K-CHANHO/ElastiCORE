@@ -592,6 +592,10 @@ public final class RulesGenRunner {
         io.elasticore.base.model.pub.rules.ModelCheck.reset();
         io.elasticore.base.model.pub.rules.UpgradeNotes.reset();
         io.elasticore.base.model.pub.rules.SourceCode.resetWarnings();
+        // A notice a rule stored outside a run (SourceCode.dslNoticeOnce) is not this run's either. clearKey adds
+        // what it clears to the key's accumulated count, which nothing reads for the notices: -Pstrict and the
+        // summary count DSL_WARN only.
+        io.elasticore.base.util.ConsoleLog.clearKey(DeprecatedDsl.NOTICE);
         SpecFactory.applicationSignIns(-1, null);
         io.elasticore.base.model.pub.rules.mybatis.MyBatisTables.forgetOutboxes();
         io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.aggregateBoundaries(null);
@@ -1283,6 +1287,7 @@ public final class RulesGenRunner {
         io.elasticore.base.util.ConsoleLog.printRemainingAsOrphans("DSL_WARN",
                 "[elcore3] DSL validation warnings:", "  ", true);
         RemovedDsl.print();
+        DeprecatedDsl.print();
 
         // The schema every domain contributes to, written beside the model it
         // describes. Every domain is loaded regardless of the filter, so the
@@ -1875,8 +1880,9 @@ public final class RulesGenRunner {
             }
             warnWithoutControl(model);
 
-            generateDtos(domainDirName, model);
+            generateDtos(domainDirName, model, specs);
             if (!typescript) warnUnenforced(model);
+            if (!typescript) warnFlagsWithoutSearch(model, specs);
             // env.yml config: maxPageSize bounds the 3.0 code's search DTOs, a domain of no entity's too: a value that
             // is no number is said once - here, as a domain of no entity never gets past generateSupportTypes' early
             // return (a Java run does not call it).
@@ -1991,7 +1997,7 @@ public final class RulesGenRunner {
     /** How many DTOs of each entity the domain has produced sections for. */
     private final Map<String, Integer> mapperOrdinals = new java.util.HashMap<String, Integer>();
 
-    private void generateDtos(String domainDirName, ECoreModel model) {
+    private void generateDtos(String domainDirName, ECoreModel model, List<EntitySpec> entitySpecs) {
         if (model.getDataTransferModels() == null) return;
 
         ModelComponentItems<io.elasticore.base.model.dto.DataTransfer> dtos =
@@ -2008,6 +2014,7 @@ public final class RulesGenRunner {
             // section for it cannot stand where a rule declined to write it.
             boolean searchDtoWritten = false;
             if (searchable) {
+                relateSearched(spec, entitySpecs);
                 searchDtoWritten = emit(spec, "srchdto", out, "jpa-searchdto",
                         typescript ? "jpa-dto-file-ts"
                                 : kotlin ? "jpa-searchdto-file-kt"
@@ -2168,6 +2175,22 @@ public final class RulesGenRunner {
                 || r instanceof io.elasticore.base.model.pub.rules.lang.java.MapperFileRules
                 || r instanceof io.elasticore.base.model.pub.rules.lang.kotlin.KotlinMapperAssembleRules
                 || r instanceof io.elasticore.base.model.pub.rules.lang.kotlin.KotlinMapperSpecShellRules;
+    }
+
+    /**
+     * Under MyBatis and MongoDB, a search DTO with a @searchFlag is handed the entity it searches, related as the
+     * mapper XML or the repository reads it (relateMyBatis, which those run again): a flag their query cannot ask is
+     * then left out of the search DTO too, not only of the query (SearchFlags). Other search DTOs are not touched.
+     */
+    private void relateSearched(EntitySpec dto, List<EntitySpec> entitySpecs) {
+        if (persistence() != RulesConfig.Persistence.MYBATIS && persistence() != RulesConfig.Persistence.MONGO) return;
+        if (entitySpecs == null || !io.elasticore.base.model.pub.rules.base.SearchFlags.declared(dto)) return;
+        for (EntitySpec entity : entitySpecs) {
+            if (!entity.getName().equals(dto.getName())) continue;
+            relateMyBatis(entity, entitySpecs);
+            dto.searchedEntity(entity);
+            return;
+        }
     }
 
     private void collectMapperSection(EntitySpec spec,
@@ -4005,6 +4028,17 @@ public final class RulesGenRunner {
         return pkg;
     }
 
+    /** A @searchFlag of an entity no search DTO searches - no @expose, no @searchable DTO of it - is said. */
+    private static void warnFlagsWithoutSearch(ECoreModel model, List<EntitySpec> specs) {
+        ModelComponentItems<Entity> entities = model.getEntityModels().getItems();
+        for (EntitySpec spec : specs) {
+            Entity entity = entities.findByName(spec.getName());
+            if (entity != null && SpecFactory.searchDtoOf(entity, model) == null) {
+                io.elasticore.base.model.pub.rules.base.SearchFlags.sayNoSearchDto(spec);
+            }
+        }
+    }
+
     /** One warning per domain for the @expose entities that got no controller (controlPackage). */
     private void warnWithoutControl(ECoreModel model) {
         if (withoutControl.isEmpty()) return;
@@ -5661,12 +5695,23 @@ public final class RulesGenRunner {
                 io.elasticore.base.model.pub.rules.FieldCode fc = code.field(p.field());
                 if (fc != null && !fc.isRemoved()) properties.add(p);
             }
+            // Its @searchFlag properties, the ones the rule declared (SearchFlags.of says and leaves out the rest).
+            List<io.elasticore.base.model.pub.rules.SchemaSearch.Flag> flags =
+                    new ArrayList<io.elasticore.base.model.pub.rules.SchemaSearch.Flag>();
+            for (io.elasticore.base.model.pub.rules.base.SearchFlags.Flag flag :
+                    io.elasticore.base.model.pub.rules.base.SearchFlags.of(spec)) {
+                flags.add(new io.elasticore.base.model.pub.rules.SchemaSearch.Flag(
+                        flag.property,
+                        io.elasticore.base.model.pub.rules.base.SearchFlags.dottedPath(spec, flag.field),
+                        flag.condition));
+            }
             schemaSearchDtos.put(
                     out.fileName(),
                     new io.elasticore.base.model.pub.rules.SchemaSearch.Dto(
                             properties,
                             spec.searchPageSize(),
-                            io.elasticore.base.model.pub.rules.base.SearchSortList.listed(spec)));
+                            io.elasticore.base.model.pub.rules.base.SearchSortList.listed(spec),
+                            flags));
         } else if (io.elasticore.base.model.pub.rules.mybatis.MyBatisMapperRules.REPOSITORY.equals(target)
                 && !"false"
                         .equals(spec.config(
@@ -6448,6 +6493,7 @@ public final class RulesGenRunner {
         io.elasticore.base.util.ConsoleLog.printRemainingAsOrphans(
                 "DSL_WARN", "[elcore3] DSL validation warnings:", "  ", true);
         RemovedDsl.print();
+        DeprecatedDsl.print();
         // A project 2.x generated gets its first 3.0 build; one 3.x generated is told what 3.1 changes (issue 406).
         if (runner.upgradeBases != null) {
             preview.firstThreeZeroBuild();
@@ -6626,6 +6672,8 @@ public final class RulesGenRunner {
         // Listed in the report, and never a reason to fail: -Pstrict counts the warnings above only.
         List<String> deprecated = io.elasticore.base.util.ConsoleLog.storedLogs(RemovedDsl.NOTICE);
         RemovedDsl.print();
+        List<String> stillGenerated = io.elasticore.base.util.ConsoleLog.storedLogs(DeprecatedDsl.NOTICE);
+        DeprecatedDsl.print();
         System.setOut(shown);
         MigrationPreview done = preview;
         preview = null;
@@ -6724,6 +6772,12 @@ public final class RulesGenRunner {
                 b.append("- ").append(d.replace("\n", " ")).append('\n');
             b.append('\n');
         }
+        if (!stillGenerated.isEmpty()) {
+            b.append("## Deprecated DSL - still generated (not a failure; -Pstrict does not count it)\n\n");
+            for (String d : stillGenerated)
+                b.append("- ").append(d.replace("\n", " ")).append('\n');
+            b.append('\n');
+        }
         b.append("Up to date: ")
                 .append(Math.max(upToDate, 0))
                 .append(" file(s). DSL warnings: ")
@@ -6754,6 +6808,7 @@ public final class RulesGenRunner {
                 .files("edited", "edited", edited, false)
                 .files("notChecked", "notChecked", unchecked, false)
                 .messages("removedDsl", "removedDsl", deprecated, false, false)
+                .messages("deprecatedDsl", "deprecatedDsl", stillGenerated, false, false)
                 .messages("note", "notes", runner.notes, false, false)
                 .count("upToDate", Math.max(upToDate, 0))
                 .count("notCounted", inTree ? 0 : missing.size())
