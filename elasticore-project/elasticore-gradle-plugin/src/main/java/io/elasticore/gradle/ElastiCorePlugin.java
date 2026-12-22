@@ -96,28 +96,16 @@ public class ElastiCorePlugin implements Plugin<Project> {
 
         // The DDL alone, read off the code another task wrote: a project that
         // keeps 2.x's code gets it after elcore (elcore3 writes it itself).
-        TaskProvider<JavaExec> elcoreDdl = project.getTasks().register("elcoreDdl", JavaExec.class, task -> {
+        // What else comes from the same tables is an option of it, not a task:
+        // --erd, the diagrams; --squash, one migration in place of the
+        // uncommitted ones.
+        TaskProvider<ElcoreDdlTask> elcoreDdl = project.getTasks().register("elcoreDdl", ElcoreDdlTask.class, task -> {
             task.setGroup(GROUP);
-            task.setDescription("Writes the DDL of the project's tables (elasticore { ddl })");
+            task.setDescription("Writes the DDL of the project's tables (elasticore { ddl }); --erd: as ChartDB"
+                    + " diagrams instead; --squash: the uncommitted migrations as one");
             task.setClasspath(tools);
             task.getMainClass().set(RULE_ENGINE);
             task.systemProperty("elasticore.ddl.only", "true");
-        });
-
-        // The tables as ChartDB diagrams, on demand: elcoreDdl's path, writing a diagram for each
-        // database of the DDL into the build directory instead of the DDL. Run after the code is.
-        TaskProvider<JavaExec> elcoreErd = project.getTasks().register("elcoreErd", JavaExec.class, task -> {
-            task.setGroup(GROUP);
-            task.setDescription("Writes the project's tables as ChartDB diagrams, one for each database of its DDL"
-                    + " (build/elasticore/erd/{group}/{db}.json)");
-            task.setClasspath(tools);
-            task.getMainClass().set(RULE_ENGINE);
-            task.systemProperty("elasticore.erd", "true");
-            task.systemProperty("elasticore.erd.name", project.getName());
-            task.systemProperty(
-                    "elasticore.erd.dir",
-                    new File(project.getLayout().getBuildDirectory().getAsFile().get(), "elasticore/erd")
-                            .getAbsolutePath());
             task.mustRunAfter(elcore, elcore3);
         });
 
@@ -154,8 +142,9 @@ public class ElastiCorePlugin implements Plugin<Project> {
         // classes they take and answer - so after compiling, before the
         // resources are copied. Wired only where a domain's env.yml (or
         // blueprint/env.yml) names graphql, or a schema it wrote is still there to be removed.
+        // A step of the build, not a command: no group, so `gradle tasks`
+        // does not list it among the ones a developer runs.
         TaskProvider<JavaExec> elcoreGraphQl = project.getTasks().register("elcoreGraphQl", JavaExec.class, task -> {
-            task.setGroup(GROUP);
             task.setDescription("Writes and checks the GraphQL schema (src/main/resources/graphql) of the generated"
                     + " GraphQL controllers, from the compiled classes");
             task.getMainClass().set(GRAPHQL_WRITER);
@@ -202,7 +191,6 @@ public class ElastiCorePlugin implements Plugin<Project> {
             });
             reloadTrigger(evaluated);
             elcoreDdl.configure(task -> ruleEngineArguments(task, evaluated, extension));
-            elcoreErd.configure(task -> ruleEngineArguments(task, evaluated, extension));
             elcoreMigrationCheck.configure(task -> {
                 ruleEngineArguments(task, evaluated, extension);
                 failWithTheReason(
@@ -229,7 +217,6 @@ public class ElastiCorePlugin implements Plugin<Project> {
                     .isEmpty();
             if (ddl && keepsTwoX(extension)) {
                 elcore.configure(task -> task.finalizedBy(elcoreDdl));
-                elcoreDdl.configure(task -> task.mustRunAfter(elcore));
                 // The schema is a resource: it is there before the resources are copied - in a
                 // build that generates before it compiles. One that turned that off generates
                 // only when elcore is run, and the DDL with it: elcoreDdl loads the model, and a
@@ -763,7 +750,7 @@ public class ElastiCorePlugin implements Plugin<Project> {
             return out;
         };
         TaskProvider<org.gradle.api.Task> touch = project.getTasks().register("elcoreReloadTrigger", task -> {
-            task.setGroup(GROUP);
+            // A step of the build, not a command: no group (as elcoreGraphQl).
             task.setDescription("Touches build/elasticore/reload/" + RELOAD_TRIGGER
                     + " when the classes or resources changed (Spring Boot DevTools trigger-file)");
             task.getInputs()
