@@ -1011,6 +1011,66 @@ port:
 - The server stub (`...Provider`) takes and returns the messages. The 3.0 client took and returned the messages for every
   type (elasticore-migration-guide.md, "3.0 → 3.1").
 
+### Server streaming
+
+A `return:` written as a `.proto` writes it - `stream` before the type - sends that message many times. One unary message
+carries up to gRPC's default 4 MB, so a file goes back in chunks.
+
+```yaml
+port:
+  FileServeGrpcService:
+    meta: proto @server @client
+    methods:
+      fetch:
+        meta: method -- sends the file in chunks
+        params:
+          input: FileFetchReq
+        return: stream FileChunk
+```
+
+```proto
+rpc fetch (FileFetchReq) returns (stream FileChunk);
+```
+
+```java
+// client - FileChunk a plain dto: class
+public Iterator<com.example.dto.FileChunk> fetch(com.example.dto.FileFetchReq input) {
+    ...
+    Iterator<FileChunk> response = stub().fetch(request);
+    return new Iterator<com.example.dto.FileChunk>() {
+        public boolean hasNext() {
+            return response.hasNext();
+        }
+        public com.example.dto.FileChunk next() {
+            com.example.dto.FileChunk output = new com.example.dto.FileChunk();
+            Mapper.of(response.next(), output).execute();
+            return output;
+        }
+    };
+}
+
+// client - FileChunk marked @proto
+public Iterator<FileChunk> fetch(FileFetchReq request) {
+    Iterator<FileChunk> response = stub().fetch(request);
+    return response;
+}
+
+// server stub
+@Override
+public void fetch(FileFetchReq request, StreamObserver<FileChunk> responseObserver) {
+    // TODO: implement for gRPC service - onNext for each message, then onCompleted
+}
+```
+
+- The `stream` is on the rpc, not on the type: the message collected is `FileChunk` itself.
+- The client returns an `Iterator`, read one message at a time. For a plain `dto:` type each `next()` converts the
+  message it reads with `Mapper.of`, as a unary call does; a type marked `@proto` returns the stub's own `Iterator` of
+  the message, with no copy per message.
+- The server stub keeps its signature - the observer already takes many messages - and calls `onNext` for each one
+  before `onCompleted`.
+- Client streaming and bidirectional streaming are not read: `stream` is taken on the return type only.
+- `stream` on a port that is not a `proto` port is a warning, and the method returns the type without it.
+
 ### Build setup for gRPC
 
 The generated server and client name the classes `protoc` generates from the `.proto` (`UserGrpcServiceGrpc`, the messages),

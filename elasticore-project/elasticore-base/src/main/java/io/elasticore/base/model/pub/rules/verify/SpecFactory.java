@@ -1445,8 +1445,20 @@ public final class SpecFactory {
         int count = methods.size();
         for (int i = 0; i < count; i++) {
             io.elasticore.base.model.repo.Method m = methods.get(i);
+            // stream is a gRPC word: a port of another protocol has no way to send a
+            // type many times. Said, not refused - the method still generates, returning
+            // the type without the word, which is all such a port can return.
+            if (isServerStreaming(m.getReturnType())) {
+                io.elasticore.base.model.pub.rules.ModelCheck.warn(String.format(
+                        "[elcore3] %s.%s returns %s, and %s is no proto port:"
+                                + " stream is only read on a proto port.",
+                        port.getIdentity().getName(),
+                        m.getIdentity().getName(),
+                        m.getReturnType().trim(),
+                        port.getIdentity().getName()));
+            }
             io.elasticore.base.model.pub.rules.PortSpec.Operation op =
-                    spec.operation(m.getIdentity().getName(), m.getReturnType());
+                    spec.operation(m.getIdentity().getName(), withoutStream(m.getReturnType()));
             op.description(m.getDescription());
 
             io.elasticore.base.model.core.Items<Field> params = m.getParams();
@@ -1524,9 +1536,14 @@ public final class SpecFactory {
             io.elasticore.base.model.repo.Method m = methods.get(i);
             String declared = protoParamType(m.getParams());
             String inputType = declared == null ? "_Empty" : declared;
-            String outputType = m.getReturnType();
+            // A return type is taken as a .proto writes it: "stream X" is X, sent many
+            // times. What follows must see X - the messages collected below, and the
+            // DTO the client would take in place of the message.
+            boolean serverStreaming = isServerStreaming(m.getReturnType());
+            String outputType = withoutStream(m.getReturnType());
             // The client takes and returns what 2.x's did (issue 485): the dto: class
-            // of a plain DTO, the message of one marked proto.
+            // of a plain DTO, the message of one marked proto. A stream of a plain DTO
+            // converts each message as it is read (issue 462).
             spec.rpc(
                     m.getIdentity().getName(),
                     inputType,
@@ -1534,7 +1551,8 @@ public final class SpecFactory {
                     m.getDescription(),
                     declared != null,
                     grpcClientDto(ctx, declared),
-                    grpcClientDto(ctx, outputType));
+                    grpcClientDto(ctx, outputType),
+                    serverStreaming);
             referencedTypes.add(inputType);
             referencedTypes.add(outputType);
         }
@@ -1546,6 +1564,20 @@ public final class SpecFactory {
         }
 
         return spec;
+    }
+
+    /** The word a .proto puts before a type that is sent many times. */
+    private static final String STREAM = "stream ";
+
+    /** Whether a declared return type is written as a .proto writes a server-streaming one. */
+    private static boolean isServerStreaming(String returnType) {
+        return returnType != null && returnType.trim().startsWith(STREAM);
+    }
+
+    /** The type itself: "stream FileChunk" is FileChunk, anything else is left as it is. */
+    private static String withoutStream(String returnType) {
+        if (!isServerStreaming(returnType)) return returnType;
+        return returnType.trim().substring(STREAM.length()).trim();
     }
 
     /** A method's own single parameter type, or null for none (the rpc's input is 2.x's "_Empty"). */
