@@ -13,8 +13,10 @@
   off a child that is not to be served.
 - MyBatis and MongoDB read and write a row by a key of the entity's own, and still serve no such child. A DSL warning
   now names it: `[Memo] @expose gives it no repository, service or controller over mode: mongo: its key memoId is
-  Keyed's - declare the key in Memo itself, or keep this domain on JPA.` MyBatis goes on refusing a child whose
-  parent has a table of its own. A subclass of an `@abstract(entity)` is served through its root, as before.
+  Keyed's - declare the key in Memo itself, or keep this domain on JPA.` With `@repository` alone the same line names
+  it over MongoDB, and over MyBatis the warning that `@repository` is not written there yet does. MyBatis goes on
+  refusing a child whose parent has a table of its own. A subclass of an `@abstract(entity)` is served through its
+  root, as before.
 - What stays: an entity with a key of its own generates what it did, in every mode.
 - Not covered: under `ddd` and `hexagonal` a child of a root that has a class of its own (`CompanyBase`) did not
   compile before and does not now - the mapper calls the root's protected setters. A child of an `@abstract` parent

@@ -207,7 +207,7 @@ User:
 **자기 키가 없는 자식**은 부모의 키를 씁니다. `@expose`, `@service`, `@repository` 를 붙이면 2.x 처럼 그 키로 서비스합니다
 (JPA, 3.1.0 부터): `@extend(Company) @expose` 를 붙인 `Supplier` 에는 `JpaRepository<Supplier, String>`, 서비스와
 `/supplier/{companyId}` 컨트롤러가 생깁니다. 복합 키이면 키 클래스는 부모의 것(`CompanyIdentity`)입니다. `@rollup` 자식도 같습니다. MyBatis 와
-MongoDB 는 엔티티 자신의 키로 행을 읽고 쓰므로 이런 자식에는 아무것도 만들지 않고, DSL 경고로 그 이름을 알립니다.
+MongoDB 는 엔티티 자신의 키로 행을 읽고 쓰므로 이런 자식에는 아무것도 만들지 않고, DSL 경고로 그 이름을 알립니다 (`@repository` 만 붙인 자식을 MyBatis 에서는 `@repository` 를 아직 쓰지 않는다는 경고입니다).
 `@abstract(entity)` 의 하위 클래스는 루트를 통해 서비스합니다 (`@abstract` 참고).
 
 ### @embeddable

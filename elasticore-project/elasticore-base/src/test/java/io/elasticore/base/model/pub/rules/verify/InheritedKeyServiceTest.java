@@ -97,6 +97,22 @@ public class InheritedKeyServiceTest {
             "    fields:",
             "      otherId: string(10) @id");
 
+    /** As PLAIN, with the child @repository alone: no service, no API. */
+    private static final String REPOSITORY_ONLY = lines(
+            "entity:",
+            "  Keyed:",
+            "    meta: entity @abstract",
+            "    fields:",
+            "      memoId: string(10) @id",
+            "  Memo:",
+            "    meta: entity @repository @extend(Keyed)",
+            "    fields:",
+            "      text: string(50)",
+            "  Other:",
+            "    meta: entity @repository",
+            "    fields:",
+            "      otherId: string(10) @id");
+
     private static final String TWINS = lines(
             "enumeration:",
             "  CaseStatus:",
@@ -256,6 +272,22 @@ public class InheritedKeyServiceTest {
         assertFalse(refused.log.contains("[Supplier] @expose gives it"), refused.log);
         // Over JPA it is served, and nothing is said.
         assertFalse(run(PLAIN, "java", "layered", "jpa", "").log.contains("gives it no repository"), "JPA");
+        // A child with @repository alone: MongoDB names it too (MyBatis has its own warning for @repository); JPA
+        // writes it.
+        Run repositoryOnly = run(REPOSITORY_ONLY, "java", "layered", "mongo", "");
+        assertContains(
+                repositoryOnly.log,
+                "[Memo] @repository gives it no repository, service or controller over mode: mongo: its key memoId is"
+                        + " Keyed's - declare the key in Memo itself, or keep this domain on JPA.");
+        assertFalse(repositoryOnly.log.contains("[Other] @repository gives it"), repositoryOnly.log);
+        assertFalse(repositoryOnly.file("CrmRepositoryHelper.java").contains("MemoRepository"), "mongo");
+        assertTrue(repositoryOnly.file("CrmRepositoryHelper.java").contains("OtherRepository"), "mongo");
+        Run mybatis = run(REPOSITORY_ONLY, "java", "layered", "mybatis", "");
+        assertContains(mybatis.log, "[Memo] @repository is not written under mode: mybatis yet");
+        assertFalse(mybatis.log.contains("[Memo] @repository gives it"), mybatis.log);
+        assertTrue(run(REPOSITORY_ONLY, "java", "layered", "jpa", "")
+                .file("CrmRepositoryHelper.java")
+                .contains("MemoRepository"));
     }
 
     /**

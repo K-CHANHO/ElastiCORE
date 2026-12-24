@@ -4339,8 +4339,10 @@ public final class RulesGenRunner {
                 && (persistence() == RulesConfig.Persistence.MYBATIS
                         || persistence() == RulesConfig.Persistence.MONGO)) {
             relateMyBatisEarly(spec);
-            if (serviced && !hasPk && spec.abstractEntityAbove() == null) {
-                sayInheritedKeyNotServed(spec, exposed ? "expose" : "service");
+            // MyBatis says its own "@repository is not written under mode: mybatis yet" for a repository-only child.
+            boolean repositoryNamed = repositoryOnly && persistence() == RulesConfig.Persistence.MONGO;
+            if ((serviced || repositoryNamed) && !hasPk && spec.abstractEntityAbove() == null) {
+                sayInheritedKeyNotServed(spec, exposed ? "expose" : serviced ? "service" : "repository");
             }
         }
 

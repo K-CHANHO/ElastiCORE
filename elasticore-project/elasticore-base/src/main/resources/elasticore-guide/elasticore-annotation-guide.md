@@ -207,7 +207,7 @@ a class you wrote by hand can be the parent on purpose. Name it by its full clas
 **A child without a key of its own** has its parent's. With `@expose`, `@service` or `@repository` it is served by that key, as in 2.x
 (JPA, since 3.1.0): `Supplier` with `@extend(Company) @expose` gets `JpaRepository<Supplier, String>`, a service and a controller at
 `/supplier/{companyId}`. For a composite key the key class is the parent's (`CompanyIdentity`). The same holds for a `@rollup` child. MyBatis
-and MongoDB read and write a row by a key of the entity's own: such a child gets none of these there, and a DSL warning names it. A subclass
+and MongoDB read and write a row by a key of the entity's own: such a child gets none of these there, and a DSL warning names it (with `@repository` alone, over MyBatis, the warning that `@repository` is not written there yet). A subclass
 of an `@abstract(entity)` is served through its root (see `@abstract`).
 
 ### @embeddable
