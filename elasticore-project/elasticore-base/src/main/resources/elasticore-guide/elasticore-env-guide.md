@@ -1058,7 +1058,7 @@ unit test; `"true"` keeps its meaning, and a model without `"contract"` generate
   the application's key - give the tests test-only keys of their own, made for the run as the samples' `TestCryptoKeys` makes them).
   Not tested, counted and listed in the support class's comment: a composite key, the key, a field a request does not write, one no value
   the generator builds fits with a change the mask shows (`string(2)` masked `EMAIL`) or with a second value (a `@pattern` of one), no read
-  (`@expose methods`; the search where it takes neither the key nor the field, or answers with a `@searchResult` DTO), no update of the
+  (`@expose methods`, `@restExclude`; the search where it takes neither the key nor the field, or answers with a `@searchResult` DTO), no update of the
   field (a root its commands change; `@editable` opens it to `PUT`), a `@pattern` field sent back (it may refuse the masked text), an inherited
   field, a `@rollup` entity or a name not written plainly (the column is not read), an `@encrypt @search(eq)` field the search does not take.
   A value the mask writes as it is aborts the test. A kept support class without these members gets none of them.

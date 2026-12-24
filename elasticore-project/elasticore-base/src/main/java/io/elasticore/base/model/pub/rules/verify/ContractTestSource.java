@@ -2480,8 +2480,8 @@ final class ContractTestSource {
                 accessSkip(name + " @access: a composite key - only create is tested");
             }
             boolean rows = e.pkFields().size() == 1;
-            if (rows && !ControllerBaseRules.exposeOmitted(e).contains("read")) accessOf("read");
-            if (rows && !ControllerBaseRules.exposeOmitted(e).contains("search")) accessOf("search");
+            if (rows && served("read")) accessOf("read");
+            if (rows && served("search")) accessOf("search");
             accessOf("create");
             if (rows && updates()) accessOf("update");
             if (rows && deletes()) accessOf("delete");
@@ -2894,6 +2894,11 @@ final class ContractTestSource {
                     && !ControllerBaseRules.restExcluded(e, true).contains(endpoint);
         }
 
+        /** What leaves the read or the search out, as a skip says it: @expose(methods) where it does, else @restExclude. */
+        private String leftOutBy(String endpoint) {
+            return ControllerBaseRules.exposeOmitted(e).contains(endpoint) ? "@expose methods" : "@restExclude";
+        }
+
         /**
          * The request that reads the row of key id back, as the application itself: the API's read, else the
          * search narrowed to the key where it takes it; null, and said, where the API serves neither.
@@ -3143,12 +3148,15 @@ final class ContractTestSource {
         /** The read and the search show the field as its mask writes the value sent. */
         private void shownMasked(FieldSpec f, MaskedFields.Masked maskType, Sample value) {
             String where = e.getName() + "." + f.name() + " @Mask";
-            if (ControllerBaseRules.exposeOmitted(e).contains("read")) {
-                privacySkip(where + ": its API takes no read (@expose methods), so no answer of a row is read");
+            if (!served("read")) {
+                privacySkip(
+                        where + ": its API takes no read (" + leftOutBy("read") + "), so no answer of a row is read");
+                // The export of a field masked in lists only needs the create and the export, not the read.
+                if (maskType.inListOnly()) exportedMasked(f, maskType, value);
                 return;
             }
             String narrowed = null;
-            boolean searched = !ControllerBaseRules.exposeOmitted(e).contains("search") && searchDto(e) != null;
+            boolean searched = served("search") && searchDto(e) != null;
             String result = e.searchResultDtoName();
             if (searched
                     && result != null
@@ -3316,8 +3324,7 @@ final class ContractTestSource {
             String stored = storedCall(f, declared);
             String by =
                     encrypted && EncryptRules.indexOf(e, f.name()) != null && searchAnswersKey() ? searchedBy(f) : null;
-            if (stored == null
-                    && (by == null || ControllerBaseRules.exposeOmitted(e).contains("search"))) {
+            if (stored == null && (by == null || !served("search"))) {
                 privacySkip(where + ": " + storageProblem + ", and no search finds the row by its value");
                 return;
             }
@@ -3377,7 +3384,7 @@ final class ContractTestSource {
             rowWith(t, f, value);
             t.lines.add(lang.stmt("assertEncrypted(" + stored + ", sent)"));
             t.lines.add(lang.stmt("assertStored(" + decrypted(declared, stored) + ", sent)"));
-            if (maskType == null && !ControllerBaseRules.exposeOmitted(e).contains("read")) {
+            if (maskType == null && served("read")) {
                 t.lines.add(
                         lang.stmt("assertValue(read(" + constant(e) + ", id), " + lang.string(json(f)) + ", sent)"));
             }
@@ -3389,7 +3396,7 @@ final class ContractTestSource {
         private void foundByValue(FieldSpec f, Sample value) {
             if (EncryptRules.indexOf(e, f.name()) == null) return;
             String where = e.getName() + "." + f.name() + " @encrypt @search(eq)";
-            String by = ControllerBaseRules.exposeOmitted(e).contains("search") ? null : searchedBy(f);
+            String by = served("search") ? searchedBy(f) : null;
             if (by == null) {
                 privacySkip(where + ": its API's search does not take " + f.name());
                 return;
@@ -3514,11 +3521,12 @@ final class ContractTestSource {
             String key = lang.string(json(pk));
             String[] narrowed = narrowing();
             String sort = pk.name() + "-";
-            EntitySpec srch = ControllerBaseRules.exposeOmitted(e).contains("search") ? null : searchDto(e);
+            EntitySpec srch = served("search") ? searchDto(e) : null;
             boolean searched = srch != null;
             List<String> sortable = searched ? srch.sortableProperties() : null;
             if (!searched) {
-                exportSkip(name + ": its API takes no search (@expose methods), so the file is not compared with one");
+                exportSkip(name + ": its API takes no search (" + leftOutBy("search")
+                        + "), so the file is not compared with one");
             } else if (sortable != null && !sortable.contains(pk.name())) {
                 exportSkip(name + ": its search may not sort by " + pk.name() + ", so the order is not compared");
                 searched = false;
