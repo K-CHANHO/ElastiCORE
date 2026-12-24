@@ -22,7 +22,7 @@ DSL form does. They are in the order of how likely they break the build or a cli
    as removed. The items come from the model, so a project already built with 3.1
    sees them again; once done, they need nothing more. The check reads a Java project; for a Kotlin project,
    `./gradlew elcoreValidate` lists the files the build would change.
-3. **Build.** `./gradlew build`. Fix what does not compile (the first subsection), resolve each `CONFLICT`, and take over what
+3. **Build.** `./gradlew build`. Fix what does not compile (the first two subsections), resolve each `CONFLICT`, and take over what
    a `KEPT` line names. The notices under "DSL no longer read since 3.1" do not fail the build.
 4. **Test.** Run your tests and call the API from your clients. Commit the sources with `.elasticore/generated-base.zip`.
 
@@ -42,6 +42,21 @@ cleaned again. The entity keeps `cleanHtml()` for code of yours that calls it.
 A value stored before the field became `html` is not cleaned again until it changes. Override the pair to keep markup your
 way (the annotation guide, "html / @safe / @plain"). **The 3.0 behaviour:** no setting; the pair does what 3.0 did, and
 that an unchanged field is not cleaned again has no setting either.
+
+### CoreService: searchCondition and shown
+
+**Who:** every entity with a service (#394, #178). **What you see:** its CoreService gains `searchCondition`, `shown` and
+`shownInList`, for your `XxxService` to override (`elasticore-dev-guide.md`, "A condition of your own on every search" and "What
+each row shows"). They do nothing until they are overridden: the same rows are found and the same answers sent. Over MyBatis the
+mapper and its XML change with it, and under ddd and hexagonal over MyBatis or MongoDB the query port and its adapter.
+**What to do:** your `XxxService` may already have a method of one of these names:
+- the same parameters: the CoreService calls it from now on. Keep it if it does what the dev guide says of that name, otherwise
+  rename it. In Java it does not compile when it is `private`, `static` or returns another type; in Kotlin it needs `override`;
+- other parameters: an overload, which compiles.
+Code of yours that calls the mapper's `findBySearch` / `countBySearch`, or the query port's `findAll` / `count` with a search DTO,
+compiles as it did, but for Java code that calls a Kotlin mapper: it passes the condition as well (`null` for none). A class of
+yours that implements such a port has the new methods to write, and a Mockito stub of the old ones is no longer what the service
+calls. **The 3.0 behaviour:** override none of them.
 
 ### gRPC client: the DTO classes again
 
@@ -240,6 +255,10 @@ list you keep by hand on a screen can read it instead (`elasticore-dsl-guide.md`
   `elcore` task written by hand stops at a project's 3.0 code and says so: use the plugin's.
 - DSL warnings and model check failures start with the blueprint file and line (#527), and `validate.md` lists the warnings.
   A script that looks for a line starting with `[domain]` looks behind `file.yml:12: ` - or reads `validate.json`.
+- `updateBySpecification(dto, searchDTO)` over JPA, with a search that asks for nothing, updated every row. It is refused now, as
+  MyBatis and MongoDB refused it: `IllegalArgumentException: Update condition is missing. Full table update is not allowed.` Only
+  code of yours calls it. Where every row is what you mean, say so: `updateBySpecification(dto, (r, q, cb) -> cb.conjunction())`,
+  in Kotlin `updateBySpecification(dto, Specification { _, _, cb -> cb.conjunction() })`.
 - A search's page refusals (#469): a page number below 0, and a page size below 1 or above the search's maximum, answer
   `code: page.number-min`, `page.size-min` or `page.size-max` instead of `bad-request`; the status (400), the title and the
   English `detail` are unchanged. A client that keyed on `bad-request` there needs the new codes.
@@ -482,7 +501,7 @@ show up at compile or test time. They are what actually came up when moving a pr
 | CoreService `save(dto)` | If the key already exists, overwrites that row | Bean Validation first (`ConstraintViolationException`); if the key already exists, `DuplicateKeyException` | Change calls for existing rows to `update(dto)` |
 | CoreService `update(dto)` | No validation | Bean Validation first (by default only the values sent) - a validation error comes before a missing-key error | |
 | CoreService `delete(searchDTO)` | Deletes by condition in one statement (bulk DELETE) | Deletes the found rows one by one - entity listeners and cascade work | |
-| CoreService `updateBySpecification` | One bulk UPDATE | Reads each row, changes it with the mapper and saves - version, audit fields and `beforeSave` apply | |
+| CoreService `updateBySpecification` | One bulk UPDATE | Reads each row, changes it with the mapper and saves - version, audit fields and `beforeSave` apply; a search DTO that asks for nothing is refused (3.1.0) | |
 | An `@RestControllerAdvice` / `@ControllerAdvice` of yours with no `@Order` (an error envelope, a catch-all) | It answers for every controller - 2.x writes no advice | Each domain that exposes an entity gets `<Domain>ApiErrors` beside its controllers (`control`, or `service` when there is none) at `@Order(Ordered.LOWEST_PRECEDENCE - 1)`: for the controllers in that package and below, yours too, it answers first - 404 / 409 / 400 as a problem body instead of your status and body | To keep your answers, give your advice `@Order(Ordered.LOWEST_PRECEDENCE - 2)`, or switch the file off with `suppress: [spring-api-errors]` (`elasticore-ddd-customize-guide.md`). A catch-all `@ExceptionHandler(Exception.class)` that answers first then also takes `BadRequestException` (a page or sort out of bounds), which is 400 only where no handler takes it: give it a handler that answers 400. `elcoreMigrationCheck` names each such advice |
 
 A value your code put on an `@readonly` / `@noinput` field of a DTO before `save(dto)` goes on the entity, in the

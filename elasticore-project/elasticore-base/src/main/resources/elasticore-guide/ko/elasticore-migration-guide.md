@@ -22,7 +22,7 @@
    절에 나옵니다. 항목은 모델에서 나오므로, 이미 3.1 로 빌드한 프로젝트에도 다시
    나옵니다. 한 번 처리했으면 더 할 것은 없습니다. 점검은 Java 프로젝트를 읽습니다. Kotlin 프로젝트는
    `./gradlew elcoreValidate` 가 빌드가 바꿀 파일을 나열합니다.
-3. **빌드.** `./gradlew build`. 컴파일되지 않는 것(첫 항목)을 고치고, `CONFLICT` 를 하나씩 풀고, `KEPT` 줄이 가리키는 것을
+3. **빌드.** `./gradlew build`. 컴파일되지 않는 것(처음 두 항목)을 고치고, `CONFLICT` 를 하나씩 풀고, `KEPT` 줄이 가리키는 것을
    손으로 옮깁니다. "DSL no longer read since 3.1" 아래의 알림은 빌드를 실패시키지 않습니다.
 4. **테스트.** 테스트를 돌리고 클라이언트에서 API 를 불러 봅니다. 소스를 `.elasticore/generated-base.zip` 과 함께 커밋합니다.
 
@@ -42,6 +42,21 @@
 필드가 `html` 이 되기 전에 저장된 값은 바뀌기 전까지 다시 정리하지 않습니다. 마크업을 원하는 대로 다루려면 이 쌍을
 오버라이드합니다(애너테이션 가이드 "html / @safe / @plain"). **3.0 의 동작:** 설정은 없습니다. 이 쌍이 3.0 이 하던 일을 하고,
 바뀌지 않은 필드를 다시 정리하지 않는 것에도 설정은 없습니다.
+
+### CoreService: searchCondition·shown (CoreService: searchCondition and shown)
+
+**누구:** 서비스가 있는 모든 엔티티(#394, #178). **보이는 것:** CoreService 에 `searchCondition`, `shown`, `shownInList` 가
+생깁니다. `XxxService` 가 override 할 자리입니다(`elasticore-dev-guide.md` 의 "모든 검색에 조건을 더하기", "행마다 무엇을
+보일지"). override 하기 전에는 아무 일도 하지 않습니다: 같은 행이 나오고 같은 응답이 갑니다. MyBatis 에서는 매퍼와 그 XML 이,
+MyBatis 나 MongoDB 를 쓰는 ddd·hexagonal 에서는 쿼리 포트와 어댑터가 함께 바뀝니다.
+**할 일:** `XxxService` 에 이 이름의 메서드가 이미 있을 수 있습니다:
+- 매개변수가 같으면: 이제부터 CoreService 가 그것을 부릅니다. dev 가이드가 그 이름에 대해 말하는 일을 한다면 두고, 아니면
+  이름을 바꾸세요. Java 에서 `private` 이거나 `static` 이거나 반환 타입이 다르면 컴파일되지 않고, Kotlin 에서는 `override` 가 필요합니다;
+- 매개변수가 다르면: 오버로드라 컴파일됩니다.
+매퍼의 `findBySearch`·`countBySearch` 나, 검색 DTO 로 쿼리 포트의 `findAll`·`count` 를 부르는 코드는 전처럼 컴파일됩니다. 다만
+Java 코드가 Kotlin 매퍼를 부르면 조건도 넘겨야 합니다(없으면 `null`). 그런 포트를 직접 구현한 클래스는 새 메서드를 써야 하고,
+옛 메서드에 건 Mockito 스텁은 더 이상 서비스가 부르는 것이 아닙니다.
+**3.0 의 동작:** 하나도 override 하지 않으면 됩니다.
 
 ### gRPC 클라이언트: 다시 DTO 클래스 (gRPC client: the DTO classes again)
 
@@ -240,6 +255,10 @@ characters`)는 속성 이름 대신 응답 언어의 필드 라벨을 말합니
   `elcore` 태스크는 3.0 코드가 있는 프로젝트에서 멈추고 그렇게 알립니다: 플러그인의 태스크를 씁니다.
 - DSL 경고와 모델 점검 실패는 블루프린트 파일과 줄로 시작하고(#527), `validate.md` 에 경고 목록이 나옵니다.
   `[domain]` 으로 시작하는 줄을 찾던 스크립트는 `file.yml:12: ` 뒤에서 찾거나 `validate.json` 을 읽습니다.
+- JPA 의 `updateBySpecification(dto, searchDTO)` 는 검색 DTO 에 조건이 하나도 없으면 모든 행을 수정했습니다. 이제 MyBatis,
+  MongoDB 처럼 거절합니다: `IllegalArgumentException: Update condition is missing. Full table update is not allowed.` 이 메서드는
+  직접 쓴 코드만 부릅니다. 정말 모든 행을 수정하려면 그렇게 적습니다: `updateBySpecification(dto, (r, q, cb) -> cb.conjunction())`,
+  Kotlin 은 `updateBySpecification(dto, Specification { _, _, cb -> cb.conjunction() })`.
 - 검색의 페이지 거절(#469): 0 보다 작은 페이지 번호, 1 보다 작거나 검색의 상한보다 큰 페이지 크기는 `bad-request` 대신
   `code: page.number-min`, `page.size-min`, `page.size-max` 로 답합니다. 상태(400), 제목, 영어 `detail` 은
   그대로입니다. 거기서 `bad-request` 로 분기하던 클라이언트는 새 코드를 봐야 합니다.
@@ -482,7 +501,7 @@ elasticore:
 | CoreService `save(dto)` | 키가 이미 있으면 그 행을 덮어씀 | 먼저 Bean Validation (`ConstraintViolationException`), 키가 이미 있으면 `DuplicateKeyException` | 있는 행은 `update(dto)` 로 바꿉니다 |
 | CoreService `update(dto)` | 검증 없음 | 먼저 Bean Validation (기본은 보낸 값만) - 없는 키보다 검증 오류가 먼저 납니다 | |
 | CoreService `delete(searchDTO)` | 조건으로 한 번에 지움 (bulk DELETE) | 찾은 행을 하나씩 지움 - 엔티티 리스너와 cascade 가 동작합니다 | |
-| CoreService `updateBySpecification` | 한 번의 bulk UPDATE | 행마다 읽어 매퍼로 바꾸고 저장 - 버전·감사 필드·`beforeSave` 가 적용됩니다 | |
+| CoreService `updateBySpecification` | 한 번의 bulk UPDATE | 행마다 읽어 매퍼로 바꾸고 저장 - 버전·감사 필드·`beforeSave` 가 적용됩니다; 조건이 하나도 없는 검색 DTO 는 거절합니다(3.1.0) | |
 | `@Order` 없이 직접 쓴 `@RestControllerAdvice`·`@ControllerAdvice` (오류 봉투, 모든 예외 처리) | 모든 컨트롤러에 답함 - 2.x 는 advice 를 쓰지 않음 | 엔티티를 노출하는 도메인마다 컨트롤러 옆(`control`, 없으면 `service`)에 `<Domain>ApiErrors` 가 `@Order(Ordered.LOWEST_PRECEDENCE - 1)` 로 생김: 그 패키지와 그 아래의 컨트롤러에는, 직접 쓴 것까지, 이것이 먼저 답함 - 직접 정한 상태·본문 대신 404·409·400 problem 본문 | 지금 답을 지키려면 그 advice 에 `@Order(Ordered.LOWEST_PRECEDENCE - 2)` 를 붙이거나, `suppress: [spring-api-errors]` 로 그 파일을 끕니다(`elasticore-ddd-customize-guide.md`). 그러면 먼저 답하는 `@ExceptionHandler(Exception.class)` 가 `BadRequestException`(범위를 벗어난 페이지·정렬)도 받는데, 이것은 받는 처리기가 없을 때만 400 입니다: 400 으로 답하는 처리기를 둡니다. 그런 advice 는 `elcoreMigrationCheck` 가 하나씩 알려 줍니다 |
 
 `save(dto)` 전에 직접 쓴 코드가 DTO 의 `@readonly`·`@noinput` 필드에 넣던 값은 확장 서비스(여기서는 `DeptService`)에서
