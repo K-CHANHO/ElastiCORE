@@ -39,22 +39,39 @@ public class GrpcStubRules implements CodeRules {
         for (ProtoServiceSpec.Rpc rpc : p.rpcs()) {
             describe(c, rpc);
             // The provider's methods override the generated ImplBase.
-            c.varLine("gRpcMethodList", "%s {", syntax.methodSignature(
-                    syntax.overriding(), null, rpc.name(),
-                    String.format("%s, %s",
-                            syntax.parameter(rpc.inputType(), "request"),
-                            syntax.parameter(String.format("StreamObserver<%s>", rpc.outputType()),
-                                    "responseObserver"))))
-             .varLine("gRpcMethodList", "    // TODO: implement for gRPC service")
-             .varLine("gRpcMethodList", "    %s", syntax.localVar(
-                     String.format("%s.Builder", rpc.outputType()), "builder",
-                     String.format("%s.newBuilder()", rpc.outputType())))
-             .varLine("gRpcMethodList", "    %s", syntax.localVar(
-                     rpc.outputType(), "response", "builder.build()"))
-             .varLine("gRpcMethodList", "    %s", syntax.statement("responseObserver.onNext(response)"))
-             .varLine("gRpcMethodList", "    %s", syntax.statement("responseObserver.onCompleted()"))
-             .varLine("gRpcMethodList", "}")
-             .varLine("gRpcMethodList", "");
+            c.varLine(
+                            "gRpcMethodList",
+                            "%s {",
+                            syntax.methodSignature(
+                                    syntax.overriding(),
+                                    null,
+                                    rpc.name(),
+                                    String.format(
+                                            "%s, %s",
+                                            syntax.parameter(rpc.inputType(), "request"),
+                                            syntax.parameter(
+                                                    String.format("StreamObserver<%s>", rpc.outputType()),
+                                                    "responseObserver"))))
+                    .varLine(
+                            "gRpcMethodList",
+                            rpc.serverStreaming()
+                                    ? "    // TODO: implement for gRPC service - onNext for each message, then onCompleted"
+                                    : "    // TODO: implement for gRPC service")
+                    .varLine(
+                            "gRpcMethodList",
+                            "    %s",
+                            syntax.localVar(
+                                    String.format("%s.Builder", rpc.outputType()),
+                                    "builder",
+                                    String.format("%s.newBuilder()", rpc.outputType())))
+                    .varLine(
+                            "gRpcMethodList",
+                            "    %s",
+                            syntax.localVar(rpc.outputType(), "response", "builder.build()"))
+                    .varLine("gRpcMethodList", "    %s", syntax.statement("responseObserver.onNext(response)"))
+                    .varLine("gRpcMethodList", "    %s", syntax.statement("responseObserver.onCompleted()"))
+                    .varLine("gRpcMethodList", "}")
+                    .varLine("gRpcMethodList", "");
         }
     }
 
@@ -85,8 +102,10 @@ public class GrpcStubRules implements CodeRules {
                 .var("gRpcServiceIp", placeholder(syntax, String.format("%s.ip:localhost", prefix)))
                 .var("gRpcServicePort", placeholder(syntax, String.format("%s.port:9090", prefix)));
         // The client's own package, which the messages are in: 2.x left the Java
-        // template's import line empty, as an unset slot renders it.
+        // template's import line empty, as an unset slot renders it. A Java client
+        // that reads a stream needs Iterator; Kotlin's is in kotlin.collections.
         if (syntax != Syntax.JAVA) c.var("importList", String.format("%s.*", p.javaPackage()));
+        else if (streams(p)) c.var("importList", "java.util.Iterator");
         // The 2.x-compatible output leaves the deadline's slot unset, so it is the
         // blank line 2.x writes there, and calls the stored stub as 2.x does.
         String stub = "blockingStub";
@@ -110,10 +129,15 @@ public class GrpcStubRules implements CodeRules {
             String params = !rpc.parameter()
                     ? ""
                     : input != null ? syntax.parameter(input, "input") : syntax.parameter(rpc.inputType(), "request");
-            c.varLine(
-                    "gRpcMethodList",
-                    "%s {",
-                    syntax.methodSignature("public", output != null ? output : rpc.outputType(), rpc.name(), params));
+            // A server-streaming rpc hands back the messages as they arrive, read one at a
+            // time: the stub's own Iterator, or one that converts each message to the dto:
+            // class as it is read (issue 462).
+            String stubReturns =
+                    rpc.serverStreaming() ? String.format("Iterator<%s>", rpc.outputType()) : rpc.outputType();
+            String returned = output == null
+                    ? stubReturns
+                    : rpc.serverStreaming() ? String.format("Iterator<%s>", output) : output;
+            c.varLine("gRpcMethodList", "%s {", syntax.methodSignature("public", returned, rpc.name(), params));
             // The request is built unless the caller passed the message itself.
             if (!rpc.parameter() || input != null) {
                 c.varLine(
@@ -134,9 +158,11 @@ public class GrpcStubRules implements CodeRules {
             c.varLine(
                     "gRpcMethodList",
                     "    %s",
-                    syntax.localVar(rpc.outputType(), "response", String.format("%s.%s(request)", stub, rpc.name())));
+                    syntax.localVar(stubReturns, "response", String.format("%s.%s(request)", stub, rpc.name())));
             if (output == null) {
                 c.varLine("gRpcMethodList", "    %s", syntax.statement("return response"));
+            } else if (rpc.serverStreaming()) {
+                converting(c, syntax, output);
             } else {
                 c.varLine("gRpcMethodList", "    %s", syntax.localVar(output, "output", syntax.newInstance(output, "")))
                         .varLine(
@@ -184,6 +210,51 @@ public class GrpcStubRules implements CodeRules {
                 .varLine("gRpcDeadline", "        %s", syntax.statement("return blockingStub"))
                 .varLine("gRpcDeadline", "    }")
                 .varLine("gRpcDeadline", "");
+    }
+
+    /** Whether any rpc of the service sends its output message many times. */
+    private static boolean streams(ProtoServiceSpec p) {
+        for (ProtoServiceSpec.Rpc rpc : p.rpcs()) {
+            if (rpc.serverStreaming()) return true;
+        }
+        return false;
+    }
+
+    /**
+     * The Iterator a streaming rpc returns for a dto: class: each next() reads
+     * one message off the stub's Iterator and converts it as a unary call does.
+     */
+    private static void converting(SourceCode c, Syntax syntax, String output) {
+        boolean kotlin = syntax == Syntax.KOTLIN;
+        String iterator = String.format("Iterator<%s>", output);
+        c.varLine(
+                        "gRpcMethodList",
+                        "    %s {",
+                        kotlin
+                                ? String.format("return object : %s", iterator)
+                                : String.format("return new %s()", iterator))
+                .varLine(
+                        "gRpcMethodList",
+                        "        %s {",
+                        syntax.methodSignature(syntax.overriding(), "boolean", "hasNext", ""))
+                .varLine("gRpcMethodList", "            %s", syntax.statement("return response.hasNext()"))
+                .varLine("gRpcMethodList", "        }")
+                .varLine(
+                        "gRpcMethodList",
+                        "        %s {",
+                        syntax.methodSignature(syntax.overriding(), output, "next", ""))
+                .varLine(
+                        "gRpcMethodList",
+                        "            %s",
+                        syntax.localVar(output, "output", syntax.newInstance(output, "")))
+                .varLine(
+                        "gRpcMethodList",
+                        "            %s",
+                        syntax.statement(
+                                syntax.genericCall("Mapper.of(response.next(), output)", "execute", "Object", "")))
+                .varLine("gRpcMethodList", "            %s", syntax.statement("return output"))
+                .varLine("gRpcMethodList", "        }")
+                .varLine("gRpcMethodList", kotlin ? "    }" : "    };");
     }
 
     /**
