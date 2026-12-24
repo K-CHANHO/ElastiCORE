@@ -133,14 +133,6 @@ public class MyBatisMapperRules implements CodeRules {
              .varLine("inboundFinders", "/** Deletes the rows of one %s: its collection, replaced or deleted with it. */",
                      root.getName())
              .varLine("inboundFinders", "int deleteAllBy%s(@Param(\"key\") %s key);", by, rootKey);
-            if (SoftDelete.applies(e)) {
-                c.varLine("inboundFinders", "")
-                        .varLine(
-                                "inboundFinders",
-                                "/** Removes the live rows of one %s outright: its collection, replaced by an update. */",
-                                root.getName())
-                        .varLine("inboundFinders", "int purgeAllBy%s(@Param(\"key\") %s key);", by, rootKey);
-            }
         }
         if (deletesVersioned(e)) {
             FieldSpec version = MyBatisSql.version(e);
@@ -250,14 +242,6 @@ public class MyBatisMapperRules implements CodeRules {
                             "/** Deletes the rows of one %s: its collection, replaced or deleted with it. */",
                             root.getName())
                     .varLine("inboundFinders", "fun deleteAllBy%s(@Param(\"key\") key: %s?): Int", by, rootKey);
-            if (SoftDelete.applies(e)) {
-                c.varLine("inboundFinders", "")
-                        .varLine(
-                                "inboundFinders",
-                                "/** Removes the live rows of one %s outright: its collection, replaced by an update. */",
-                                root.getName())
-                        .varLine("inboundFinders", "fun purgeAllBy%s(@Param(\"key\") key: %s?): Int", by, rootKey);
-            }
         }
         if (deletesVersioned(e)) {
             FieldSpec version = MyBatisSql.version(e);
@@ -575,12 +559,6 @@ public class MyBatisMapperRules implements CodeRules {
             String byKey = fk + " = #{key,jdbcType=" + keyJdbc + "}";
             if (kept) {
                 statement(x, "update", "deleteAllBy" + by, "", SoftDelete.update(e, byKey));
-                statement(
-                        x,
-                        "delete",
-                        "purgeAllBy" + by,
-                        "",
-                        "DELETE FROM " + table + " WHERE " + byKey + " AND " + SoftDelete.live(e, null));
             } else {
                 statement(x, "delete", "deleteAllBy" + by, "", "DELETE FROM " + table + " WHERE " + byKey);
             }
@@ -714,8 +692,27 @@ public class MyBatisMapperRules implements CodeRules {
             x.append(I).append(I).append(I).append("<if test=\"owner != null\">AND ").append(MyBatisSql.ROOT).append('.')
              .append(MyBatisSql.column(ownerField)).append(" = #{owner}</if>\n");
         }
+        // The application's own condition: in parentheses, so an OR it writes stays inside them.
+        x.append(I + I + I)
+                .append("<if test=\"c != null\">\n")
+                .append(I + I + I + I)
+                .append("<trim prefix=\"AND (\" prefixOverrides=\"AND |OR \" suffix=\")\">")
+                .append("<include refid=\"searchCondition\"/></trim>\n")
+                .append(I + I + I)
+                .append("</if>\n");
         x.append(I).append(I).append("</where>\n");
         x.append(I).append("</sql>\n\n");
+        x.append(I)
+                .append(
+                        "<!-- The application's own condition on every search, empty until you write it: conditions on t\n")
+                .append(I)
+                .append("     that read what ")
+                .append(entity)
+                .append("Service.searchCondition returned, as #{c.name}. Yours to edit. -->\n")
+                .append(I)
+                .append("<sql id=\"searchCondition\">\n")
+                .append(I)
+                .append("</sql>\n\n");
     }
 
     /** The result mapping of an embedded value: an association of its own columns, null when every one is. */

@@ -137,7 +137,7 @@ Kotlin 판은 시그니처의 널 허용까지 서비스와 맞춥니다 (`save(
 | `jpa-service-state` | O | O | **O** | layered CoreService 의 `states:` 와 `@stamp` (3.1 부터): 이동마다 명령 (`POST /{id}/ship`, 훅 `onShip`), 상태가 허락하지 않는 이동·삭제의 409, 요청에서 읽기 전용인 상태와 stamp. TS 에서는 `canShip(dto)`, `ship(id)`. DDD 번들에서도, `ddd-*`/`hex-*` 세트를 더한 곳에서도 아무것도 쓰지 않음 (layered 번들) |
 | `spring-signin-refresh` | O | O | - | `@signin(refresh=request)`·`@signin(refresh=password)` -> 로그인한 행을 요청마다 다시 읽는 필터 `XxxSessionRefresh`, `password` 이면 비밀번호가 바뀌기 전에 열린 세션도 끝남 (v3 번들 전부) |
 | `jpa-html` | O | O | - | `html` 필드: CoreService 의 `clean<Field>` / `plain<Field>` 쌍 (jsoup 허용 목록, `@plain` 복사본; 오버라이드 가능) 을 필드를 바꾼 쓰기나 command 뒤에 엔티티에 넘김; 2.x 호환 출력은 빌드 중단 (번들 전부) |
-| `jpa-encrypt` | O | O | - | `@encrypt` 필드: JPA 필드에 `@Convert(EncryptConverter)` (MyBatis 는 `EncryptTypeHandler` 로 바인딩), 암호문만큼 긴 컬럼, `@search(eq)` 필드의 블라인드 인덱스를 쓰는 엔티티의 `indexEncrypted()` 를 행을 쓰기 바로 전에 부름 (JPA: 런타임의 `BlindIndexListener`; MyBatis: 루트의 `Lifecycle`, 또는 layered 서비스가 `beforeSave` 뒤); MongoDB 와 2.x 호환 출력은 빌드 중단 (번들 전부) |
+| `jpa-encrypt` | O | O | - | `@encrypt` 필드: JPA 필드에 `@Convert(EncryptConverter)` (MyBatis 는 `EncryptTypeHandler` 로 바인딩; `policy=name` 이면 도메인에 생성된 하위 클래스 `NamePolicy...` 를 씀), 암호문만큼 긴 컬럼, `@search(eq)` 필드의 블라인드 인덱스를 쓰는 엔티티의 `indexEncrypted()` 를 행을 쓰기 바로 전에 부름 (JPA: 런타임의 `BlindIndexListener`; MyBatis: 루트의 `Lifecycle`, 또는 layered 서비스가 `beforeSave` 뒤); MongoDB 와 2.x 호환 출력은 빌드 중단 (번들 전부) |
 | `jpa-value-object-boundary` | O | O | - | `@embeddable` 필드에 DTO 의 검증·JSON 규칙, DTO 쪽 `@Valid` (v3 번들 전부) |
 | `ddd-repository-port` / `-adapter` | O | O | - | 브라우저에는 리포지터리가 없음 |
 | `hex-usecase` | O | O | - | 두 언어의 스켈레톤이 모두 있음 |
@@ -391,7 +391,7 @@ Item:                             # 기준정보 - 필드 단위로 고치는 �
   (Kotlin: `order.creation().orderNo = "SO-1"`). 도메인 쪽이라면 구체 클래스에 팩토리를 두는 편이
   더 좋습니다: `Invoice.issueFor(orderId, orderNo, amount)`.
 - **새 루트의 null**: 요청이 값을 보내지 않으면(null) 엔티티의 기본값(`@default`)을 덮어쓰지 않습니다.
-  잠긴 필드와 `@behavior` 필드의 DTO 는 기본값을 들고 다니지 않습니다 - 들고 다니면 일부만 보내는
+  DTO 는 기본값을 들고 다니지 않습니다(애노테이션 가이드의 "@default") - 들고 다니면 일부만 보내는
   PUT 이 기본값(예: 합계 0)을 함께 보내 잠긴 값을 바꾸려는 요청이 되기 때문입니다.
   같은 이유로 **`creation().setX(null)` 은 새 루트에서 아무 일도 하지 않습니다** (`if (!settled && value == null) return;`).
   서비스의 `beforeSave` 에서 클라이언트가 보낸 값을 지우는 길이 아닙니다. 요청으로 받지 않을 필드는
@@ -939,7 +939,7 @@ and does not override abstract method batchUpdate` 로 컴파일되지 않았음
 - **버전 비교**는 DTO 의 `version` 속성을 이름으로 읽습니다(`VersionCheck`). DTO 에 버전이
   없거나 요청이 보내지 않으면 검사하지 않습니다.
 - **부분 수정 검증**(`BeanValidation.validatePresent`)은 값이 있는 속성의 제약만 봅니다.
-  skip-null 병합은 빠진 필드를 건드리지 않으므로 `@NotNull` 을 요구하지 않습니다.
+  skip-null 병합은 빠진 필드를 건드리지 않으므로 `@NotNull` 을 요구하지 않습니다 - 멤버를 바꾸는 줄도 같습니다.
   `@dynamicupdate(false)` 엔티티는 전체 검증입니다.
 - **코어 서비스는 더 이상 `@Service` 빈이 아닙니다.** 확장 서비스만 빈이라 타입당 한
   인스턴스입니다.
@@ -1251,11 +1251,33 @@ Spring 을 쓰는 Kotlin 앱은 `org.jetbrains.kotlin:kotlin-reflect` 가 필요
   남은 상태로 검사합니다. 마지막 주문 상품을 지우는 것이 이제 거절됩니다. 교체
   (`replaceItems`)는 flush 시점에 이미 채워져 있으므로 허용됩니다. 이를 위해
   `removeX()` 는 멤버의 루트 참조를 비우지 않습니다(행은 같은 flush 에 삭제).
-- **1:1 멤버**(`@OneToOne` + 같은 애그리거트)는 루트 DTO 로 오가며, 수정 시 기존 멤버를
+- **1:1 멤버**(`@OneToOne` + 같은 애그리거트, 또는 어느 목록에도 없는 `address: OrderAddress`)는 루트 DTO 로 오가며, 수정 시 기존 멤버를
   **제자리에서 갱신**합니다(새 행으로 바꾸지 않음). 멤버는 자기 엔드포인트가 없으므로
-  루트 DTO 에서 `--` 로 빼면 도달할 길이 없습니다.
+  루트 DTO 에서 `--` 로 빼면 도달할 길이 없습니다. 멤버의 키는 요청 값을 쓰지 않습니다.
 - **도메인 이벤트**의 `occurredOn` 은 `raiseX()` 를 부른 시각입니다. 이벤트 객체는
   식별자가 생긴 뒤(발행 시)에 만들어지지만 시각은 raise 때 고정됩니다.
+
+#### 요청에 실린 멤버 - 보낸 줄이 어느 멤버를 바꾸나
+
+루트는 멤버를 함께 싣고 옵니다(`"lines": [{"lineId": 7, "quantity": 2}, ...]`). 보낸 줄은 자기 키로 **이 루트가 가진** 멤버 중에서
+짝을 찾습니다 - `PUT`, `POST`, 조건 수정 모두, ddd·헥사고날은 저장소와 상관없이, layered 는 MyBatis 와 MongoDB 에서. 멤버가 가진
+목록(줄의 하위 목록)도 같습니다:
+
+| 보낸 줄 | 하는 일 |
+|---|---|
+| 루트가 가진 멤버의 키 | 그 멤버를 그 자리에서 바꿉니다. 규칙은 루트 자신의 필드와 같아서 보내지 않은 값은 그대로입니다. 요청이 실을 수 없는 값도 그대로입니다: `@readonly`, 만든 시각, 버전, 멤버의 `@password`·`@access(admin)`, 보인 대로 되돌려 보낸 가린 글자, 그리고 ddd·헥사고날에서는 `@snapshot`(layered 는 강제하지 않아 요청이 그 필드를 씁니다) |
+| 다른 키이거나 키가 없고, 키를 DB·앱이 만들 때(`@sequence`, `@genid`) | 자기 키를 새로 받는 새 멤버가 됩니다. 보낸 키는 쓰지 않으므로 그 키를 가진 행(다른 루트의 행)은 건드리지 않습니다 |
+| 다른 키이고, 키를 요청이 줄 때(`code: string(20) @id`) | 그 키로 새 멤버가 됩니다. 이미 그 키를 가진 행이 있거나 두 줄이 같은 키를 보내면 409 로 거절하고 아무것도 쓰지 않습니다 |
+
+- 아무 줄도 가리키지 않은 멤버는 지웁니다. `"lines": []` 는 루트의 불변식이 허락하는 한 모두 지웁니다(`@invariant(lines.size > 0)` 이면 422).
+  `lines` 가 없거나 `null` 이면 그대로 둡니다.
+- 멤버의 DTO 에 키를 남겨 두세요. 키를 빼면(`lineId: --`) 어느 멤버인지 알 수 없어 수정할 때마다 모두 새 멤버로 씁니다 - 빌드가 경고합니다.
+  `@readonly` 를 붙인 키도 그대로 보냅니다: 어느 멤버인지 말할 뿐이고, 요청이 키를 정하지는 않습니다.
+- 멤버를 바꾸는 줄은 바꿀 값만 보내면 됩니다. 새 멤버가 되는 줄은 필수 값이 있어야 합니다(400).
+- 목록의 멤버를 한 번 더 가리키는 관계(`mainLine: QuoteLine @ManyToOne`)는 키(`mainLineLineId`)로 정하고, 루트가 가진 멤버여야 합니다: 다른 키는
+  404 이고, `mainLine` 에 실은 값은 쓰지 않습니다. 멤버가 애그리거트 안의 다른 멤버를 가리키는 관계(줄의 `bundle: QuoteLine @ManyToOne`, `@joinBy` 면 그 필드)도 같습니다. `@readonly` 관계는 서버가 정하며, 요청이 보낸 키는 받지 않습니다.
+- 요청으로 바꾸는 목록은 `@editable` 이 있어야 합니다. 없으면 루트를 만들 때만 받고, 수정 요청에 실어 보내면 거절합니다(422).
+- 행위 클래스가 있는 멤버(`@behavior`)는 루트처럼 만들 때 값을 받습니다: `@editable` 이 아닌 값을 바꾸는 줄은 거절합니다(422).
 
 ### 잘못 조합하면 실패합니다
 
@@ -1720,7 +1742,7 @@ pluginManagement {
 
 ```gradle
 plugins {
-    id 'io.elasticore' version '3.1.0-rc4'
+    id 'io.elasticore' version '3.1.0-rc5'
 }
 
 elasticore {
@@ -1729,7 +1751,10 @@ elasticore {
 }
 ```
 
-`elcore` 와 `elcore3` 태스크가 생기고, `compileJava` 는 생성을 기다립니다.
+`./gradlew elcore` 는 이 블록이 정한 코드를 생성합니다 - 3.0 코드는 `compileJava` 가 기다리는 태스크인 `elcore3` 로 만듭니다. 도메인이 없는 프로젝트에서는 도메인을 물어보고 `env.yml` 을 씁니다.
+
+**Maven 에서는** 플러그인이 `elasticore-maven-plugin` 이고, 설정이 같고 태스크마다 goal 이 있습니다. `pom.xml` 과 둘을
+나란히 놓은 표는 `elasticore-env-guide.md` 1-2절에 있습니다 (3.1). 아래는 Gradle 기준으로 적었습니다.
 
 **`elasticore { }` 블록을 쓰지 않으면 아무것도 달라지지 않습니다.** 규칙
 프로퍼티가 하나도 전달되지 않고, 생성기는 원래 가던 길을 그대로 갑니다.
@@ -1775,7 +1800,7 @@ elasticore {
 | `output = 'v2'` / `-Pv2` | 2.x 코드. 레이어드 Java 만 됩니다 - 헥사고날·DDD·Kotlin·프로젝트 규칙과 함께 쓰거나, 도메인 `env.yml` 이 v3 에만 있는 규칙(`jpa-springboot-v3`, `ddd-...` 등)을 적고 있으면 거절합니다. `rules = ['ossie-export']` 는 함께 쓸 수 있습니다 - 코드를 쓰지 않고, 2.x 생성기도 시맨틱 모델을 내보냅니다 |
 | 도메인 `env.yml` 의 `publisher.rules: [jpa-springboot]` | 2.x 코드 (3.0.261028-rc3 전의 초기화 마법사가 레이어드 Java 에 적던 값) |
 
-`-Pv2`·`-Pv3` 는 그 한 번의 실행만 정합니다. 매번 적는 것을 잊으면 다른 코드가 생성되므로, 프로젝트의 선택은
+`-Pv2`·`-Pv3` 는 그 한 번의 실행만 정합니다(`./gradlew elcore -Pv2` 는 2.x 생성기를 돌리고, 3.0 코드 위에도 씁니다). 매번 적는 것을 잊으면 다른 코드가 생성되므로, 프로젝트의 선택은
 `output` 으로 적습니다. 3.0 코드로 옮길 때 달라지는 동작은 `elasticore-migration-guide.md` 에 있습니다.
 
 #### TypeScript 클라이언트 (`elcore3ts`, `typescriptClient`)
@@ -2051,8 +2076,8 @@ relationships:
 | `@extend(Parent)` 의 필드 | 자식 dataset 의 `fields` | 상속된 컬럼도 그 테이블에 있으므로 |
 | `@Embedded` 값 객체 | 그 컬럼들 (`deliveryAddress.city`) | `@embedded(prefix)` 면 `prefix_city` |
 | enum 필드 | `datatype: String` + `ai_context: "Codes: PLC = Placed, ..."`, 그리고 확장에 데이터로: `{"enumeration": "OrderStatus", "codes": {"PLC": "Placed", ...}}`. 언어별 라벨 컬럼(`label_en`, DSL 가이드 "enumeration 의 다른 언어 라벨")이 있으면 `ai_context` 에 `PLC = Placed (ja: 注文済み, ko: 주문됨)`, `codes` 옆에 `"code_labels": {"PLC": {"ja": "注文済み", "ko": "주문됨"}, ...}` | 테이블에는 코드만 있으므로 뜻을 함께 - 사람에게는 문장, 프로그램에게는 객체 |
-| 다른 엔티티 참조 | `relationships[]` + 조인 컬럼 필드 | 실제 조인 컬럼 (`referenceColumn: short` 면 `customer_id`) |
-| `@password`, `@writeonly` | **내보내지 않음** | 애플리케이션도 읽어 주지 않는 값. `omitted_columns` 에 기록 |
+| 다른 엔티티 참조 | `relationships[]` + 조인 컬럼 필드 | 실제 조인 컬럼 (`referenceColumn: short` 면 `customer_id`). `@OneToOne` 참조에는 `cardinality: OneToOne` 이 붙고 조인 컬럼이 `unique_keys` 에 들어감. 나머지는 모두 Ossie 의 기본값인 `ManyToOne` 이라 쓰지 않음 (3.1.0-rc6 부터) |
+| `@password`, `@writeonly` (`@nooutput`), `@encrypt` | **내보내지 않음** | 애플리케이션도 읽어 주지 않는 값, 그리고 암호문과 그 인덱스. `omitted_columns` 에 기록. 키와 relationship 은 이런 컬럼을 쓰지 않음: 이런 컬럼으로 조인하는 참조(`customerId: long @writeonly` 옆의 `customer: Customer`)는 relationship 으로 내보내지 않고 경고. 참조에 붙이면 조인 컬럼과 그 relationship |
 | `@sensitive` | **내보내지 않음** | 애플리케이션은 읽지만, 모델을 보고 쿼리를 쓰는 BI·AI 도구에는 내놓지 않을 값 (이메일, 로그인 제공자의 계정 id, API 키). `omitted_columns` 에 기록하고, 모델의 `ai_context` 가 그런 컬럼을 뺐다고 알림. `@Embedded` 값 객체에 붙이면 그 컬럼 전부. 참조에 붙이면 조인 컬럼과 그 relationship (따로 있는 `customerId` 필드는 그 필드의 표시대로). `@sensitive` 필드로 조인하는 참조도 relationship 으로 내보내지 않고 경고. 그 필드를 읽는 지표는 dataset 에 없는 컬럼을 읽는 지표처럼 거절. `@id` (키와 그 키로 오는 relationship 에 컬럼이 필요)와 컬렉션(자기 컬럼이 없음)에서는 경고하고 무시. 그 밖에는 바뀌는 것이 없음: DTO, 응답, 접근 규칙, DDL, Kotlin/TypeScript 출력은 붙이지 않았을 때와 같음 |
 | `states:`, `@access`, `@owner`, `@event` | `nonportable_extensions` (`ELASTICORE`) | Ossie 에 해당 어휘가 없음 |
 | 엔티티의 행 필터: `@jpa:Where(clause = "...")`, `@jpa:SQLRestriction("...")` | dataset `nonportable_extensions` 의 `row_filter`(적은 절 그대로) + `description` 끝의 `(rows only where: ...)` | Ossie 에는 dataset 의 행 필터가 없어 `source` 는 테이블 그대로. 엔티티 자신의 것만, `Where` 보다 `SQLRestriction`. `@abstract` 부모의 것은 경고하고 내보내지 않음: Hibernate 는 부모가 `@MappedSuperclass` 가 아니라 엔티티로 쓰였을 때만 자식에 적용한다. 그 dataset 의 지표는 `nonportable_extensions` 에 `dataset_row_filter: true` |
@@ -2065,6 +2090,7 @@ relationships:
 (`core-spec/expression_language.md` - 컬럼 참조, 산술·비교·논리 연산, `CASE WHEN`, 집계, `COALESCE`·`NULLIF`·`CAST`
 같은 함수). 둘 다 있으면 `sql` 이 우선합니다. `nonportable_dialects` 의 dialect 이름은 자유 문자열이라 `ANSI_SQL` 같은 항목은 소비자가
 **무시해도 됩니다**. 그래서 컬럼 이름인 필드 식과 `metrics:` 에서 만든 지표 식은 모두 최상위 `sql` 로 내보냅니다.
+지표의 `where` 는 집계 안의 `CASE WHEN` 으로 씁니다. 이 언어에는 `FILTER (WHERE …)` 도 있지만 SQL Server 가 `FILTER` 를 받지 않아 쓰지 않습니다.
 `@formula` 는 식에 따라 갈립니다:
 
 ```yaml
@@ -2089,7 +2115,7 @@ expression:
 지표끼리 계산한 `averageOrder: revenue / orderCount` 도 - 그 엔티티의 dataset 에 속합니다. dataset 의 `metrics` 에 쓰이고,
 dataset 의 필드를 dataset 이름 없이 부르며(`PurchaseOrder.total` 이 아니라 `total`), 읽는 쪽은 `PurchaseOrder.revenue` 로 부릅니다.
 관계형 인터페이스(Layer 2)는 이것을 그 dataset 의 measure 로 보여 줍니다. 두 엔티티 이상의 지표를 계산하는 지표만 dataset 을 넘나듭니다.
-이것은 모델의 `metrics` 에 남아 필드를 dataset 이름과 함께 부르고, 두 도메인이 같이 쓰는 이름에는 전처럼 도메인이 앞에 붙습니다:
+이것은 모델의 `metrics` 에 남고, 계산에 쓰는 지표를 이름으로 읽습니다(`AGG(PurchaseOrder.orderCount)`). 두 도메인이 같이 쓰는 이름에는 전처럼 도메인이 앞에 붙습니다:
 
 ```yaml
 datasets:
@@ -2101,10 +2127,15 @@ datasets:
           sql: "SUM(CASE WHEN status <> 'CAN' THEN total END)"
         datatype: Decimal
 metrics:
-  - name: ordersPerCustomer          # orderCount / customerCount: 두 엔티티 (Pet Store 에는 없음)
+  - name: ordersPerCustomer          # orderCount / customerCount: 두 엔티티
     expression:
-      sql: "CAST((COUNT(CASE WHEN PurchaseOrder.status <> 'CAN' THEN 1 END)) AS DECIMAL(38, 10)) / NULLIF((COUNT(CASE WHEN Customer.role = 'U' THEN 1 END)), 0)"
+      sql: "CAST(AGG(PurchaseOrder.orderCount) AS DECIMAL(38, 10)) / NULLIF(AGG(Customer.customerCount), 0)"
 ```
+
+dataset 이 테이블이면 Ossie 는 `AGG` 를 이 자리에서만, 그것도 dataset 의 지표에만 허용합니다(apache/ossie #703). 그래서 자기 dataset 의 지표로 만든 지표(`averageOrder`),
+모델의 다른 지표로 만든 지표, dataset 이 받지 않은 지표(아래)로 만든 지표는 식을 모두 풀어 씁니다. 컬럼이나 엔티티 이름이 `merge`, `update` 처럼 쿼리에 쓰는 단어면
+이식 가능한 식에 넣을 수 없습니다. 그런 지표는 `ANSI_SQL` 항목으로 나가고, `AGG` 가 있는 데이터베이스는 없으므로 역시 식을 풀어 씁니다.
+3.1.0-rc5 까지는 두 엔티티의 지표를 모두 풀어 썼습니다. 그 SQL 문장을 직접 읽는 도구는 업그레이드 뒤 `AGG` 를 처리해야 하고, 지표를 이름으로 부르는 도구는 달라지는 것이 없습니다.
 
 dataset 의 필드와 지표는 대소문자 구분 없이 이름 하나를 같이 씁니다. dataset 의 필드와 같은 이름(`total`, `Status`)이거나 다른 도메인이 이미
 넣은 지표와 같은 이름인 지표는 이름을 바꾸지 않고 경고 후 빠집니다:
@@ -2119,7 +2150,7 @@ ElastiCORE 3.0.261106-rc11 까지는 모든 지표를 모델의 `metrics` 에 �
 **검증**: `elasticore-sample-petstore` 와 `elasticore-template-ddd` 의 `SemanticModelTest` 가 내보낸 모든
 테이블·컬럼·기본 키·조인 컬럼이 실제 DB 에 있는지 빌드마다 확인합니다. 두 파일을 Ossie 의 `ossie-schema.json` 으로
 검증한 결과는 오류 0 이었고 (2026-10-03), 최상위 `sql` 로 바꾼 뒤 Ossie 의 `validation/validate.py` 로 두 파일과
-서브쿼리 `@formula` 형태를 검증한 결과도 통과였습니다 (2026-10-28) - 둘 다 직접 실행, 빌드 테스트에는 없음. 이전 출력(`semantic_model:` 배열, `expression` 없음, `money` → String, enum·임베디드 컬럼
+서브쿼리 `@formula` 형태를 검증한 결과(2026-10-28), 샘플 네 개의 파일을 `AGG`·`cardinality` 와 함께 검증한 결과(2026-12-25)도 통과였습니다 - 모두 직접 실행, 빌드 테스트에는 없음. 이전 출력(`semantic_model:` 배열, `expression` 없음, `money` → String, enum·임베디드 컬럼
 누락, 2.x 식 조인 컬럼, 비밀번호 컬럼 포함)은 스펙에 맞지 않았습니다 - 3.0.260925 에서 고쳤습니다.
 
 내보내기 실패는 빌드가 아니라 내보내기만 저하시킵니다. schema.yml 과 같은 성격의 사이드카로, 항상
@@ -2182,7 +2213,7 @@ task elcore3(type: JavaExec) {
 
 개발 중에는 저장한 DSL 파일이 JVM 을 멈추지 않고 실행 중인 애플리케이션에 반영됩니다. 연속 Gradle 빌드가
 재생성과 컴파일을 하고, Spring Boot DevTools 가 새 클래스로 애플리케이션 컨텍스트를 다시 띄웁니다.
-DSL 은 바뀌지 않습니다. 터미널 두 개와 설정 두 개입니다.
+DSL 은 바뀌지 않습니다. 터미널 두 개와 설정 두 개입니다. Gradle 에서만 됩니다: Maven 에는 연속 빌드가 없습니다.
 
 ```groovy
 // build.gradle - DevTools 는 bootRun 의 클래스패스에만 있고 jar 에는 들어가지 않습니다
@@ -2216,8 +2247,14 @@ spring:
 - DSL 에 실수가 있으면 빌드가 DSL 경고를 보여 주고 실패합니다. 애플리케이션은 마지막으로 성공한 버전을
   계속 제공하고, 빌드가 되는 다음 저장에서 다시 뜹니다.
 - IDE 에서 저장한 직접 작성 코드도 같은 연속 빌드가 컴파일하고, 같은 방식으로 애플리케이션을 다시 띄웁니다.
-- 테이블 변경은 애플리케이션의 스키마 설정을 따릅니다. `ddl-auto: create-drop` 이면 재시작할 때마다 개발 DB 를
-  다시 만듭니다.
+- 테이블 변경은 애플리케이션의 스키마 설정을 따릅니다.
+
+| 설정 | 바꿀 때마다 |
+|---|---|
+| `ddl-auto: create-drop` | 개발 DB 를 다시 만듭니다. 모든 변경이 반영되지만 데이터는 사라집니다. 계정도 다시 만들어지면 로그인이 풀립니다(`@signin(refresh=password)` - 로그인할 때의 비밀번호와 달라짐) |
+| Flyway 마이그레이션 (`ddl { migration = 'flyway' }`, env 가이드 9-1) | 빌드가 마이그레이션을 쓰고 재시작할 때 실행합니다. 데이터와 로그인이 유지됩니다. 커밋하기 전에 `./gradlew elcoreDdl --squash` 로 그동안의 마이그레이션을 하나로 만드세요 |
+| `ddl-auto: update` | **유지하는 DB 에는 쓰지 마세요.** Hibernate 는 컬럼은 더하지만 이미 있는 테이블을 바꾸지 않습니다. enum 에 더한 상수는 옛 `CHECK` 에 걸리고(400), 필수 필드(`!`)는 행이 있는 테이블에 추가되지 않아 그 테이블을 읽을 때마다 실패합니다(500) |
+
 - 이 저장소의 pet store(엔티티 16개, 생성 파일 약 175개)에서 잰 값: 저장부터 새 필드가 응답에 나오기까지
   약 12초, 그중 컨텍스트 재시작이 3~4초입니다(처음 기동은 18~23초).
   작은 프로젝트는 더 짧습니다.
@@ -2226,11 +2263,12 @@ spring:
 
 `./gradlew elcoreValidate` 는 설정된 빌드를 그대로 돌리되 보고서 - 사람이 읽는 `build/elasticore/validate.md` 와
 도구가 읽는 `build/elasticore/validate.json`(아래) - 말고는 **아무것도 쓰지 않습니다**
-(2.x 의 `elcore -Pmode=valid` 에 해당하는 3.0 규칙 엔진의 점검). CI 에서 `build` 앞에 둡니다:
+(`./gradlew elcore -Pmode=valid` 도 같은 점검을 실행합니다). CI 에서 `build` 앞에 둡니다:
 
 ```bash
 ./gradlew elcoreValidate          # 아래 경우에 실패 (exit 1)
 ./gradlew elcoreValidate -Pstrict # DSL 경고도 실패
+mvn elasticore:validate -Delasticore.strict   # Maven 프로젝트 (보고서는 target/elasticore/)
 ```
 
 | 발견 | 결과 |
@@ -2240,7 +2278,7 @@ spring:
 | DSL 이 더는 만들지 않는 생성 파일 | 실패 - `elcore3` 를 돌리고 커밋 |
 | 충돌 표시가 남은 파일 (`<<<<<<< yours`) | 실패 |
 | 직접 고쳤고 빌드가 그대로 두는 파일 | 통과, 목록에 표시 |
-| DSL 경고 | 통과, 개수 표시 (`-Pstrict` 면 실패) |
+| DSL 경고 | 통과, 목록에 표시 (`-Pstrict` 면 실패) |
 | 헤더도 없고 `.elasticore/generated-base.zip` 에 기준도 없는 파일 | 통과, 점검하지 못한 파일로 표시 |
 
 - 빌드가 쓸 파일이 없을 때는 생성 소스를 git 에 두는 프로젝트(그중 하나라도 있는 프로젝트)에서만 실패합니다.
@@ -2267,6 +2305,7 @@ spring:
                "notes" : 0, "upToDate" : 175, "notCounted" : 0 },
   "findings" : [
     { "kind" : "dslWarning", "message" : "[Petstore] UserRole.USER cannot be named in @access: ...",
+      "file" : "src/main/resources/blueprint/petstore/model/member.yml", "line" : 41,
       "fails" : true, "strictFails" : true }
   ]
 }
@@ -2275,19 +2314,23 @@ spring:
 - `result` 는 `PASSED` 또는 `FAILED` 로 태스크의 종료 코드와 같고, `reasons` 는 `validate.md` 가 드는 실패 이유입니다.
 - 발견 사항에는 `kind`, 그다음 `file`(프로젝트 기준 상대 경로) 또는 `message`(빌드가 출력하는 문장), 그리고
   `fails`(이번 실행을 실패시킴)와 `strictFails`(`-Pstrict` 실행을 실패시킴)가 있습니다.
+- DSL 한 줄에 대한 `message` 에는 그 줄의 `file` 과 `line` 도 있습니다. 콘솔과 `validate.md` 는 문장 앞에
+  `src/main/resources/blueprint/petstore/model/member.yml:41: [Petstore] ...` 처럼 붙입니다. 터미널과 IDE 가 링크로 여는
+  `경로:줄` 형식이고, 멀티 모듈 빌드에서는 모듈 폴더가 맨 앞에 옵니다. 여러 줄에 걸친 문장이나, 같은 이름이 두 번
+  선언되어 줄이 확실하지 않은 문장에는 둘 다 없습니다.
 
 | `kind` | 내용 | 실패 |
 |---|---|---|
-| `modelCheckFailure` | `message` | 항상 |
+| `modelCheckFailure` | `message`, `file` 과 `line` | 항상 |
 | `stale` - DSL 이 내용을 바꿀 생성 파일, 또는 없는 파일 | `file` | 항상 |
 | `noLongerProduced` | `file` | 항상 |
 | `migration` - 아직 쓰지 않은 Flyway 마이그레이션 | `file` | 항상 |
 | `conflict` - 충돌 또는 오류 | `file` | 항상 |
-| `dslWarning` | `message` | `-Pstrict` 일 때 |
+| `dslWarning` | `message`, `file` 과 `line` | `-Pstrict` 일 때 |
 | `edited` - 직접 고쳤고 그대로 두는 파일 | `file` | 실패 아님 |
 | `notChecked` - 헤더도 기준도 없는 파일 | `file` | 실패 아님 |
-| `removedDsl` - 3.1 부터 읽지 않는 DSL | `message` | 실패 아님 |
-| `deprecatedDsl` - 그대로 만들어지지만 더 나은 쓰는 법이 있는 DSL (`@search(isnull)`) | `message` | 실패 아님 |
+| `removedDsl` - 3.1 부터 읽지 않는 DSL | `message`, `file` 과 `line` | 실패 아님 |
+| `deprecatedDsl` - 그대로 만들어지지만 더 나은 쓰는 법이 있는 DSL (`@search(isnull)`) | `message`, `file` 과 `line` | 실패 아님 |
 | `note` - 실행 메모 | `message` | 실패 아님 |
 
 - `counts` 에는 예시의 이름으로 종류마다 개수가 있고, 이어서 `upToDate` 와 `notCounted`(생성 소스를 트리에 두지 않는

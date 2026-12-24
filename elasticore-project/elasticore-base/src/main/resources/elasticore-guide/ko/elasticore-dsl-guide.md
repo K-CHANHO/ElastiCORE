@@ -95,6 +95,11 @@ entity:
 **`--` 주석 파서 동작**
 - 단순형 (`-- text`) → `@label(text)` 어노테이션 생성
 - 확장형 (`-- label | desc`) → `@label(label)` + `@desc(desc)` 두 어노테이션 생성
+- **`meta:` 줄에서는** 엔티티를 설명한다: `meta: entity @expose -- 수리 주문 | 접수한 수리 한 건이 한 행`. 라벨은
+  화면의 제목이다(TypeScript 클라이언트의 `XxxMeta`). 긴 설명은 ` | ` 뒤에 쓰거나 `meta:` 옆에 줄을 따로 두어
+  `desc: 접수한 수리 한 건이 한 행` 으로 쓴다. 둘 다 있으면 `desc:` 를 쓴다. 3.1.0 부터 컨트롤러의 OpenAPI 태그 설명과
+  시맨틱 모델(`ossie-export`) 데이터셋의 설명(라벨 다음)에 들어간다. `desc:` 는 라벨로 쓰이지 않는다. 설명만 있는 엔티티에는
+  제목이 없고, 빌드가 그 엔티티 이름을 알려 준다.
 - 텍스트는 쓴 그대로이다. `=`, `,`, 괄호도 텍스트의 일부이고 파라미터로 읽지 않는다.
   `-- 기간(월) (1 = 다음 달 같은 날, 없으면 그 달 말일)` 은 그 전체가 라벨이다.
 - **DSL 보다 YAML 이 먼저 줄을 읽는다.** 라벨에 다음 두 가지가 있으면 값 전체를 따옴표로 감싸야 한다:
@@ -174,7 +179,7 @@ entity:
    ```
    파일이 그 이름을 이미 import 하거나 선언하면(`ItemMeta` 라는 타입의 필드) 쓰지 않는다.
 3. **Apache Ossie 시맨틱 모델** - 번역은 필드(와 데이터셋)의 `ai_context.synonyms` 에 `@terms` 단어 다음으로 들어간다.
-   그 언어로 물어도 같은 필드를 찾는다. `description` 은 `--` 라벨 그대로다.
+   그 언어로 물어도 같은 필드를 찾는다. `description` 은 `--` 라벨 그대로다(데이터셋은 설명이 함께 들어간다).
 
 번역되지 않고 도메인 언어로 남는 것: Javadoc, `@Schema(description)`, `@Comment`, DB 컬럼 주석, 검사의 기본 문장
 (`"<label> is not in the expected form"`) - 응답 문장은 메시지 번들로 번역한다(`elasticore-rule-guide.md`, "오류 코드와 다국어").
@@ -710,8 +715,10 @@ public void cancel() {
 | `has no states:; it is stamped only by an entity that extends` | layered: `states:` 가 없는 엔티티의 `@stamp` | 그것을 `@extend` 하고 그 상태로 옮기는 엔티티만 기록 |
 
 경고는 `elcore3` 출력 끝의 `[elcore3] DSL validation warnings:` 아래에 모여 나옵니다. 빌드는 멈추지 않으므로
-생성 후 이 목록을 꼭 확인하세요. 생명주기가 빠지면 명령이 추상 메서드로 돌아가고, 행위 클래스에는 예외를 던지는
-틀이 다시 들어갑니다(고친 클래스에는 병합): 프로젝트는 빌드되고, 생명주기를 고치거나 규칙을 쓸 때까지 그 명령은 500 입니다.
+생성 후 이 목록을 꼭 확인하세요. 경고마다 위치가 앞에 붙습니다(3.1): `src/main/resources/blueprint/shop/order.yml:42: [shop] ...`,
+프로젝트 기준 경로와 줄 번호입니다. 여러 줄에 걸친 경고나 줄이 확실하지 않은 경고에는 붙지 않습니다.
+생명주기가 빠지면 명령이 추상 메서드로 돌아가고, 행위 클래스에는 예외를 던지는 틀이 다시 들어갑니다(고친 클래스에는 병합):
+프로젝트는 빌드되고, 생명주기를 고치거나 규칙을 쓸 때까지 그 명령은 500 입니다.
 병합이 닿지 않는 행위 클래스(`KEPT(yours ...)`, `SKIP(user-owned)`, `merge = false`)는 틀을 받지 않고, 빠진 메서드를 컴파일러가 알려 줍니다.
 
 #### 9. layered 에서: CoreService 의 생명주기
@@ -803,6 +810,7 @@ metrics:
   averageOrder:    revenue / orderCount @terms(AOV, 객단가) -- 주문 1건 평균 금액
   shippedOrders:   count(PurchaseOrder) where status = SHIPPED -- 배송된 주문 수
   customerCount:   count(Customer) where role = USER -- 고객 수 (관리자 제외)
+  ordersPerCustomer: orderCount / customerCount -- 고객 1명당 주문 수 (두 엔티티)
   liveOrders:      count(PurchaseOrder) where status in (PLACED, SHIPPED) -- 적은 상태의 주문 수: 나중에 추가된 상태는 적기 전까지 세지 않음
   otherOrders:     count(PurchaseOrder) where status not in (CANCELLED) -- 그 밖의 상태인 주문 수
   finishedOrders:  count(PurchaseOrder) where status = SHIPPED or status = CANCELLED -- 끝난 주문 수
@@ -815,13 +823,13 @@ metrics:
 | 쓰는 법 | 뜻 | Ossie SQL |
 |---|---|---|
 | `sum(엔티티.필드)` / `avg` / `min` / `max` | 한 엔티티의 필드 집계 | `SUM(total)` |
-| `count(엔티티)` / `count(엔티티.필드)` | 행 수 / 값 있는 행 수 | `COUNT(order_id)` (키 컬럼, null 이 없음 - 두 엔티티의 지표 안에서도 어느 dataset 을 세는지 보임) / `COUNT(total)` |
+| `count(엔티티)` / `count(엔티티.필드)` | 행 수 / 값 있는 행 수 | `COUNT(order_id)` (키 컬럼, null 이 없음) / `COUNT(total)` |
 | `count(distinct 엔티티.필드)` | 서로 다른 값의 수 (null 제외). `distinct` 는 `count` 에만, 필드와 함께 씁니다. `sum(distinct …)` 은 거부 | `COUNT(DISTINCT customer_id)`, `where` 가 있으면 `COUNT(DISTINCT CASE WHEN … THEN customer_id END)` |
 | `… where 필드 != 값 and 필드 >= 값` | 조건 (`=`, `!=`, `<`, `<=`, `>`, `>=`). `and` 로 이음 | `SUM(CASE WHEN … THEN … END)` |
 | `… where 필드 in (A, B)` / `not in (A, B)` | 값 목록. 값 하나하나를 단일 값과 똑같이 읽음 | `status IN ('PLC', 'SHP')` |
 | `… where a = 1 or b = 2`, `(a = 1 or b = 2) and c = 3`, `not (a = 1)` | `or`. SQL 처럼 `and` 가 먼저 묶임. 괄호로 묶고, `not` 은 괄호 앞에 씀 | `(… OR …) AND …`, `NOT (…)` |
 | 값 | 숫자, `'글자'`(안의 `'` 는 `''`), `true`/`false`, **enum 상수 이름** (저장된 값으로 바뀜: `@db` 코드 `'CAN'`, `@jpa:Enumerated(STRING)` 면 이름, 둘 다 없으면 순번 `2`) | |
-| `지표A / 지표B` (`+ - * /`) | 앞에서 선언한 지표끼리 계산. 나누기는 0 으로 나누지 않고, 개수 / 개수는 소수로 | `(…) / NULLIF((…), 0)` |
+| `지표A / 지표B` (`+ - * /`) | 앞에서 선언한 지표끼리 계산. 나누기는 0 으로 나누지 않고, 개수 / 개수는 소수로 | 엔티티 하나면 `(…) / NULLIF((…), 0)`, 둘이면 `AGG(PurchaseOrder.revenue) / NULLIF(AGG(Customer.customerCount), 0)` |
 | `@terms(sales, 매출액)` | 업무 용어·동의어 | `ai_context.synonyms` |
 | `-- 매출` | 설명 | `description` |
 
@@ -832,7 +840,8 @@ metrics:
   `ratio: "shippedOrders / orderCount -- 배송 비율: 배송 / 전체"`.
 - 엔티티 하나의 지표는 - 그 엔티티의 지표끼리 계산한 것도 - 그 엔티티의 dataset 에 들어가고, 표처럼 컬럼을 이름만으로 부릅니다:
   BI·AI 도구는 `PurchaseOrder.revenue` 로 부릅니다. 두 엔티티의 지표를 계산하는 지표(`orderCount / customerCount`)는 모델의
-  `metrics` 에 들어가 컬럼을 dataset 이름과 함께 부릅니다(`PurchaseOrder.order_id`). 룰 가이드 "지표가 들어가는 곳" 참고.
+  `metrics` 에 들어가고, 각 지표를 그 이름으로 읽습니다(`AGG(PurchaseOrder.orderCount)`). 주문 수의 정의는 한 곳에만 남습니다. 룰 가이드 "지표가 들어가는 곳" 참고.
+- `AGG(…)` 는 3.1.0-rc6 부터입니다. 그 전에는 두 지표의 식을 통째로 되풀이했습니다. 숫자는 같습니다.
 - 못 읽는 줄(없는 엔티티·필드, enum 에 없는 상수, 뒤에 선언된 지표, enum 이 아닌 필드에 따옴표 없는 값, 짝이 맞지 않는 괄호, 빈 `in ()`, 한쪽이 빈 `or`·`and`, `sum(distinct …)`)은 생성할 때
   `[ossie] [도메인] metric 이름: … ; it is left out.` 경고 후 빠집니다 - 추측해서 내보내지 않습니다. 엔티티 하나의 지표가 그 엔티티의
   컬럼과 대소문자 구분 없이 같은 이름(`total`, `Status`)이어도 마찬가지입니다: 지표 이름을 바꾸세요.
@@ -868,7 +877,7 @@ Item:
 | 필드 | `@password` | 해시로만 저장, 응답·검색에 없음 |
 | 필드 | `@safe(basic)` / `@safe(relaxed)` | `html` 필드에: 쓸 때마다 거르는 jsoup 허용 목록 (없으면 basic) |
 | 필드 | `@plain(contentText)` | `html` 필드에: 태그를 뺀 텍스트를 담는 긴 문자열 필드, 요청은 쓰지 못함 |
-| 필드 | `@encrypt` / `@encrypt(digits)` | 컬럼에 암호화해 저장하는 문자열 (AES-256-GCM, `v1:...`), API 에는 원래 값; `@search(eq)` 와 함께면 앞뒤 공백을 뺀 값의 - `(digits)` 면 숫자만의 - 블라인드 인덱스(`phone_bidx`)로 찾음. 같음만 - like, 범위, in 은 빌드 중단. 키: `elasticore.crypto.*` (어노테이션 가이드, env 가이드). JPA, Kotlin, MyBatis; MongoDB 는 아님 |
+| 필드 | `@encrypt` / `@encrypt(digits)` | 컬럼에 암호화해 저장하는 문자열 (AES-256-GCM, `v1:...`), API 에는 원래 값; `@search(eq)` 와 함께면 앞뒤 공백을 뺀 값의 - `(digits)` 면 숫자만의 - 블라인드 인덱스(`phone_bidx`)로 찾음. 같음만 - like, 범위, in 은 빌드 중단. 값 객체(`@embeddable`)의 필드도 암호화해 저장하고 검색하지 않음 (검색하면 빌드 중단). 키: `elasticore.crypto.*` (어노테이션 가이드, env 가이드). 회사 암호화(3.1.0): `policy=name` 은 그 이름의 Spring `TextEncryptor` 빈, 키를 두지 않으면 하나뿐인 빈; `length=400` 은 컬럼 길이. JPA, Kotlin, MyBatis; MongoDB 는 아님 |
 | 필드 | `@login` | `@password` 와 함께 `authenticate(login, password)` 생성. 유일해야 함 (`@signin` 이면 자동, 아니면 `@unique` - 없으면 DSL 경고) |
 | 필드 | `@role` | `@signin` 의 로그인이 세션에 넣는 역할 (없으면 `role` 필드). `@access(admin)` 인 enum·문자열만 - 아니면 역할 없이 로그인하고 DSL 경고 |
 | 필드 | `@snapshot(item.unitCost)` | 참조한 행의 값을 한 번 복사 |
@@ -924,7 +933,7 @@ Ossie 의 DataType 은 10개뿐입니다: `String`, `Integer`, `Decimal`, `Float
   검증됩니다 (`TypeRoundTripTest`; 쓸 때 걸러지는 `html` 과 `text`(그 `contentText`)는 `board` 의 `BoardHtmlTest`:
   이 모듈은 TEXT 가 없는 Oracle 을 DDL 대상에 두므로 `reading.yml` 에 `text` 필드가 없습니다). 이전 버전에서는 `timestamp`, `clob`, `json`, `blob`, `decimal`(크기 없이)이
   엔티티에 DSL 단어 그대로 쓰여(`private timestamp at;`) 컴파일되지 않았습니다 - 3.0.260925 에서 고쳤습니다.
-- 표는 3.0 규칙 엔진(`elcore3`) 기준입니다. 2.x 생성기(`elcore`)의 출력은 바뀌지 않았습니다
+- 표는 3.0 규칙 엔진(`elcore3`) 기준입니다. 2.x 생성기의 출력은 바뀌지 않았습니다
   (`timestamp` 는 2.x 에서도 `Instant`). `clob`·`blob` 은 PostgreSQL 에서 text·bytea, Oracle 에서 clob·blob 으로 행 안에 저장됩니다 - `@Lob` 이 아닙니다 (3.0.261116-rc16 전에는 `@Lob` 이라 PostgreSQL 에 번호만 남았음).
 
 ### 값 타입 (Value) - 3.0
@@ -957,7 +966,7 @@ stock.setOnHand(stock.getOnHand().minus(qty));   // 모자라면 422
   서비스 로더로 등록합니다 (추가 설정 없음). DDD 루트에서는 저장 시점 검사도 같습니다.
 - `@default(0)` 은 `Money.of("0")` / `Quantity.of(0)` 이 됩니다.
 - 부호가 있는 변화량(입고 +, 출고 -)은 수량이 아니므로 `int` 로 둡니다.
-- 3.0 규칙 엔진(elcore3) 전용입니다. 2.x 생성기(elcore)에는 변환기가 붙지 않습니다.
+- 3.0 규칙 엔진(elcore3) 전용입니다. 2.x 생성기에는 변환기가 붙지 않습니다.
 
 ### 컬렉션/배열 타입
 > **동작:** JPA, MyBatis (mode: mybatis) · **안 됨:** MyBatis (mode: mybatis) 에서 값 컬렉션(`List<String>`, `int[]`, `string[]`), `Map`, `HashMap` - `mappedBy` 가 있는 엔티티 컬렉션만 (빌드 중단)
@@ -1019,7 +1028,7 @@ dto:
 | 어노테이션 | 설명 |
 |-----------|------|
 | `@ref(field.path)` | 중첩 엔티티 필드 참조 |
-| `@view(cru)` | JsonView 필드 가시성 지정 (c=create, u=update, r=read) |
+| `@view(cru)`, `@view(create,read)` | 필드를 쓰는 작업 지정 (c=create, u=update, r=read). read가 없으면 어떤 응답에도 나오지 않음. `@jsonview`와 함께 쓸 것 |
 | `--` (value) | 템플릿에서 해당 필드 제외 |
 
 ### DTO 예시
@@ -1094,7 +1103,7 @@ enumeration:
       SUSPENDED: S,Suspended
 ```
 
-> **값은 필드에 맞아야 합니다.** `code: string(2)` 에 `CANCELLED: CXL,Cancelled` 를 적으면 빌드가 멈춥니다. `elcore`(2.x 코드)는
+> **값은 필드에 맞아야 합니다.** `code: string(2)` 에 `CANCELLED: CXL,Cancelled` 를 적으면 빌드가 멈춥니다. 2.x 생성기는
 > `[shop] enum OrderStatus.CANCELLED: field 'code' value 'CXL' (length 3) exceeds max length 2` 라고 하고, `elcore3`(3.0 코드; 3.0.261119 까지는 경고만)는
 > 같은 문장 뒤에 `Make field 'code' at least 3 characters long or shorten the value.` 를 붙여 알립니다. 줄에 값을 빠뜨리면 상수 이름이 대신 들어가며, 그렇다고 알립니다: `field 'code' has no value on the line, so the constant's name 'CANCELLED' (length 9) stands in ...`.
 

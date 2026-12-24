@@ -137,7 +137,7 @@ In that language nullability is part of the signature, so if they do not match i
 | `jpa-service-state` | O | O | **O** | `states:` and `@stamp` in a layered CoreService (since 3.1): a command per move (`POST /{id}/ship`, `onShip` hook), the 409 of a move or a delete its state does not allow, the state and the stamps read-only in requests. In TS `canShip(dto)`, `ship(id)`. Writes nothing under the DDD bundles, nor where a `ddd-*`/`hex-*` set is added (layered bundles) |
 | `spring-signin-refresh` | O | O | - | `@signin(refresh=request)` and `@signin(refresh=password)` -> `XxxSessionRefresh`, a filter that reads the signed-in row again on each request; with `password` a session opened before a password change ends too (all v3 bundles) |
 | `jpa-html` | O | O | - | `html` fields: the CoreService's `clean<Field>` / `plain<Field>` pair (jsoup safelist, the `@plain` copy; overridable), handed to the entity after a write or a command that changed the field; the 2.x-compatible output stops the build (all bundles) |
-| `jpa-encrypt` | O | O | - | `@encrypt` fields: `@Convert(EncryptConverter)` on the JPA field (MyBatis binds `EncryptTypeHandler`), the column as long as the ciphertext, and the entity's `indexEncrypted()` for the blind index of an `@search(eq)` one, called just before the row is written (JPA: the runtime's `BlindIndexListener`; MyBatis: the root's `Lifecycle`, or the layered service after `beforeSave`); MongoDB and the 2.x-compatible output stop the build (all bundles) |
+| `jpa-encrypt` | O | O | - | `@encrypt` fields: `@Convert(EncryptConverter)` on the JPA field (MyBatis binds `EncryptTypeHandler`; with `policy=name` each names the domain's own `NamePolicy...` subclass), the column as long as the ciphertext, and the entity's `indexEncrypted()` for the blind index of an `@search(eq)` one, called just before the row is written (JPA: the runtime's `BlindIndexListener`; MyBatis: the root's `Lifecycle`, or the layered service after `beforeSave`); MongoDB and the 2.x-compatible output stop the build (all bundles) |
 | `jpa-value-object-boundary` | O | O | - | The DTO's validation and JSON rules on `@embeddable` fields, `@Valid` on the DTO side (all v3 bundles) |
 | `ddd-repository-port` / `-adapter` | O | O | - | The browser has no repository |
 | `hex-usecase` | O | O | - | Skeletons exist for both languages |
@@ -391,8 +391,8 @@ Item:                             # master data - a root where editing field by 
   (Kotlin: `order.creation().orderNo = "SO-1"`). On the domain side, a factory on the concrete class is
   better: `Invoice.issueFor(orderId, orderNo, amount)`.
 - **Null on a new root**: if the request does not send a value (null), the entity's default (`@default`) is not overwritten.
-  The DTO of a locked field and of a `@behavior` field does not carry a default - if it did, a partial
-  PUT would send the default along (for example total 0) and become a request to change a locked value.
+  The DTO does not carry a default (annotation guide, "@default") - if it did, a partial PUT would send
+  the default along (for example total 0) and become a request to change a locked value.
   For the same reason **`creation().setX(null)` does nothing on a new root** (`if (!settled && value == null) return;`).
   It is not a way to erase a client-sent value in the service's `beforeSave`. A field you do not want to accept from the request
   is declared `@readonly` (the server decides it) or `@behavior` (only the root's methods change it), and the mapper does not write it from the start;
@@ -939,7 +939,7 @@ left `build/elasticore/server.mode` saying 2.x-compatible.
 - **The version comparison** reads the `version` property of the DTO by name (`VersionCheck`). If the DTO has no version
   or the request does not send it, nothing is checked.
 - **Partial-update validation** (`BeanValidation.validatePresent`) looks only at the constraints of properties that have a value.
-  The skip-null merge does not touch missing fields, so it does not require `@NotNull`.
+  The skip-null merge does not touch missing fields, so it does not require `@NotNull` - nor of an entry that changes a member.
   An `@dynamicupdate(false)` entity gets full validation.
 - **The core service is no longer a `@Service` bean.** Only the extension service is a bean, so there is one
   instance per type.
@@ -1251,11 +1251,33 @@ A Kotlin app that uses Spring needs `org.jetbrains.kotlin:kotlin-reflect`.
   against the remaining state. Deleting the last order item is now refused. A replacement
   (`replaceItems`) is allowed because it is already filled at flush time. For this,
   `removeX()` does not clear the member's reference to the root (the row is deleted in the same flush).
-- A **1:1 member** (`@OneToOne` + the same aggregate) travels in the root DTO, and on update it
+- A **1:1 member** (`@OneToOne` + the same aggregate, or `address: OrderAddress` that no list holds) travels in the root DTO, and on update it
   **updates the existing member in place** (it does not replace it with a new row). A member has no endpoint of its own, so
-  if you remove it from the root DTO with `--`, there is no way to reach it.
+  if you remove it from the root DTO with `--`, there is no way to reach it. Its key is never the request's.
 - `occurredOn` of a **domain event** is the time `raiseX()` was called. The event object is
   created after the identifier exists (at publish), but the time is fixed at raise.
+
+#### The members in a request - which one an entry changes
+
+A root is sent with its members (`"lines": [{"lineId": 7, "quantity": 2}, ...]`). Each entry finds its member by the key it sends, among
+the members **this root** has - on `PUT`, `POST` and an update by condition, in ddd and hexagonal on every store and in layered MyBatis
+and MongoDB, for a member's own list too:
+
+| An entry with | What it does |
+|---|---|
+| the key of a member the root has | changes that member where it stands, by the same rule as the root's own fields: what the entry leaves out stays. So does what no request carries: `@readonly`, the creation time, the version, `@password` and `@access(admin)` of a member, a masked text sent back as shown, and in ddd and hexagonal `@snapshot` (layered does not enforce it: the request writes the field) |
+| another key or none, where the key is generated (`@sequence`, `@genid`) | adds a new member with a key of its own. The key it sent is not used: a row that has it - another root's - is not touched |
+| another key, where the request gives it (`code: string(20) @id`) | adds a new member with that key. If a row has it already, or two entries send it, the request is refused with 409 and nothing is written |
+
+- A member no entry names is deleted. `"lines": []` deletes every one, as far as the root's promises allow it (`@invariant(lines.size > 0)`: 422);
+  without `lines`, or with `null`, they stay.
+- Keep the member's key in its DTO. Without it (`lineId: --`) no entry names a member, so an update writes each as a new one - the build warns.
+  A key marked `@readonly` is sent like any other: it says which member the entry is, and no request sets it.
+- An entry that changes a member needs only what it changes; one that adds a member needs its required values (400).
+- A second reference to a member of the list (`mainLine: QuoteLine @ManyToOne`) is given by its key (`mainLineLineId`) and is one of the root's own: any other
+  key is 404, and `mainLine` itself writes nothing. So is what a member refers to inside the aggregate (`bundle: QuoteLine @ManyToOne` on a line, or the field of its `@joinBy`), unless it is `@readonly`: that one the server sets, and a request's key for it is not taken.
+- A list is changed by a request only with `@editable`. Otherwise it is given when the root is made, and an update that sends one is refused (422).
+- A member with a behaviour class (`@behavior`) takes its values when it is made, as a root does: an entry that changes one that is not `@editable` is refused (422).
 
 ### A wrong combination fails
 
@@ -1720,7 +1742,7 @@ pluginManagement {
 
 ```gradle
 plugins {
-    id 'io.elasticore' version '3.1.0-rc4'
+    id 'io.elasticore' version '3.1.0-rc5'
 }
 
 elasticore {
@@ -1729,7 +1751,10 @@ elasticore {
 }
 ```
 
-The `elcore` and `elcore3` tasks appear, and `compileJava` waits for generation.
+`./gradlew elcore` generates the code this block names - the 3.0 code through `elcore3`, the task `compileJava` waits for. In a project without a domain it asks for one and writes its `env.yml`.
+
+**With Maven** the plugin is `elasticore-maven-plugin`, with the same settings and a goal for each task: its `pom.xml`, and the two
+side by side, are in `elasticore-env-guide.md` section 1-2 (3.1). What follows is written for Gradle.
 
 **If you do not use the `elasticore { }` block, nothing changes.** No rule
 property is passed at all, and the generator takes the path it always took.
@@ -1775,7 +1800,7 @@ elasticore {
 | `output = 'v2'` / `-Pv2` | 2.x code. Only layered Java works - it refuses when combined with hexagonal, DDD, Kotlin or project rules, or when the domain `env.yml` lists rules that exist only in v3 (`jpa-springboot-v3`, `ddd-...` and so on). `rules = ['ossie-export']` can be combined - it writes no code, and the 2.x generator also exports the semantic model |
 | `publisher.rules: [jpa-springboot]` in the domain `env.yml` | 2.x code (the value the setup wizard before 3.0.261028-rc3 wrote for layered Java) |
 
-`-Pv2` and `-Pv3` decide that one run only. If you forget to write them every time, different code is generated, so write the project's choice
+`-Pv2` and `-Pv3` decide that one run only (`./gradlew elcore -Pv2` runs the 2.x generator, over 3.0 code too). If you forget to write them every time, different code is generated, so write the project's choice
 as `output`. The behaviors that change when you move to 3.0 code are in `elasticore-migration-guide.md`.
 
 #### TypeScript client (`elcore3ts`, `typescriptClient`)
@@ -2051,8 +2076,8 @@ relationships:
 | Fields of `@extend(Parent)` | `fields` of the child dataset | Because the inherited columns are also in that table |
 | `@Embedded` value object | Its columns (`deliveryAddress.city`) | `prefix_city` if `@embedded(prefix)` |
 | enum field | `datatype: String` + `ai_context: "Codes: PLC = Placed, ..."`, and as data in the extension: `{"enumeration": "OrderStatus", "codes": {"PLC": "Placed", ...}}`. With label columns per language (`label_en`, DSL guide "An enumeration's labels in other languages"): `PLC = Placed (ja: 注文済み, ko: 주문됨)` in `ai_context`, and `"code_labels": {"PLC": {"ja": "注文済み", "ko": "주문됨"}, ...}` beside `codes` | The table holds only codes, so the meaning goes with them - a sentence for a reader, an object for a program |
-| Reference to another entity | `relationships[]` + join column field | The actual join column (`customer_id` if `referenceColumn: short`) |
-| `@password`, `@writeonly` | **Not exported** | Values the application does not read back either. Recorded in `omitted_columns` |
+| Reference to another entity | `relationships[]` + join column field | The actual join column (`customer_id` if `referenceColumn: short`). A `@OneToOne` reference has `cardinality: OneToOne` and its join column in `unique_keys`. Every other one is `ManyToOne`, Ossie's default, and is not written (from 3.1.0-rc6) |
+| `@password`, `@writeonly` (`@nooutput`), `@encrypt` | **Not exported** | Values the application does not read back either, and a ciphertext with its index. Recorded in `omitted_columns`. No key and no relationship names such a column: a reference that joins on one (`customerId: long @writeonly` beside `customer: Customer`) is not exported as a relationship, with a warning. On a reference: its join column and its relationship |
 | `@sensitive` | **Not exported** | A value the application reads, but a BI or AI tool writing queries from the model is not to be offered (an email, a provider's account id, an API key). Recorded in `omitted_columns`, and the model's `ai_context` says such columns are left out. On an `@Embedded` value: all its columns. On a reference: its join column and its relationship (a separate `customerId` field keeps its own marks); a reference that joins on a `@sensitive` field is not exported as a relationship either, with a warning. A metric over it is refused, as one over a column the dataset lacks. Ignored with a warning on an `@id` (the key and the relationships to it need the column) and on a collection (no column of its own). It changes nothing else: DTOs, responses, access, DDL and the Kotlin/TypeScript output are as without it |
 | `states:`, `@access`, `@owner`, `@event` | `nonportable_extensions` (`ELASTICORE`) | Ossie has no vocabulary for them |
 | A row filter on the entity: `@jpa:Where(clause = "...")`, `@jpa:SQLRestriction("...")` | `row_filter` in the dataset's `nonportable_extensions` (the clause as written) + `(rows only where: ...)` at the end of `description` | Ossie has no row filter on a dataset, so `source` stays the table. Only the entity's own, `SQLRestriction` over `Where`. One on an `@abstract` parent is a warning and is not exported: Hibernate applies it to the child only when the parent is written as an entity, not as a `@MappedSuperclass`. A metric over that dataset gets `dataset_row_filter: true` in its `nonportable_extensions` |
@@ -2065,6 +2090,7 @@ the portable form, written in `OSSIE_SQL_2026`, the only dialect whose meaning t
 (`core-spec/expression_language.md` - column references, arithmetic, comparison and logical operators, `CASE WHEN`, aggregates, functions such as `COALESCE`, `NULLIF` and `CAST`).
 If both are present, `sql` wins. The dialect name in `nonportable_dialects` is a free string, so a consumer **may ignore** an entry such as `ANSI_SQL`.
 That is why field expressions that are column names and metric expressions built from `metrics:` are all exported as the top-level `sql`.
+The `where` of a metric is `CASE WHEN` inside the aggregate and not the `FILTER (WHERE …)` that language also has, because SQL Server does not take `FILTER`.
 `@formula` splits by expression:
 
 ```yaml
@@ -2089,7 +2115,7 @@ Up to 3.0.261027-rc2, every expression was exported as a `dialects` list (a port
 that entity's metrics, such as `averageOrder: revenue / orderCount` - belongs to that entity's dataset. It is written in the dataset's `metrics`,
 names the dataset's fields without the dataset (`total`, not `PurchaseOrder.total`), and a consumer names it `PurchaseOrder.revenue`.
 The relational interface (Layer 2) exposes it as a measure of its dataset. Only arithmetic over the metrics of two or more entities spans datasets.
-It stays in the model's `metrics`, on fields named with their dataset, and a name two domains both use there still gets the domain before it:
+It stays in the model's `metrics` and reads each metric it is made of by name, `AGG(PurchaseOrder.orderCount)`. A name two domains both use there still gets the domain before it:
 
 ```yaml
 datasets:
@@ -2101,10 +2127,15 @@ datasets:
           sql: "SUM(CASE WHEN status <> 'CAN' THEN total END)"
         datatype: Decimal
 metrics:
-  - name: ordersPerCustomer          # orderCount / customerCount: two entities (not in the Pet Store)
+  - name: ordersPerCustomer          # orderCount / customerCount: two entities
     expression:
-      sql: "CAST((COUNT(CASE WHEN PurchaseOrder.status <> 'CAN' THEN 1 END)) AS DECIMAL(38, 10)) / NULLIF((COUNT(CASE WHEN Customer.role = 'U' THEN 1 END)), 0)"
+      sql: "CAST(AGG(PurchaseOrder.orderCount) AS DECIMAL(38, 10)) / NULLIF(AGG(Customer.customerCount), 0)"
 ```
+
+Where a dataset is a table, Ossie allows `AGG` only there and only for a dataset's metric (apache/ossie #703). So these are written out in full: a metric made of its own
+dataset's metrics (`averageOrder`), one made of another metric of the model, and one made of a metric its dataset refused (below). A column or an entity named by a word
+of a query, `merge` or `update`, cannot be in a portable expression: such a metric is an `ANSI_SQL` entry, written out too, for no database has `AGG`.
+3.1.0-rc5 and earlier wrote out every metric of two entities. A consumer that reads its SQL text has to take `AGG` after the upgrade. One that names metrics sees no change.
 
 A dataset's fields and its metrics share one set of names, in any case. A metric named like a field of its dataset (`total`, `Status`), or like a metric
 another domain already put there, is left out with a warning, not renamed:
@@ -2119,7 +2150,7 @@ and that answer is this model's answer.
 **Verification**: `SemanticModelTest` in `elasticore-sample-petstore` and `elasticore-template-ddd` checks on every build that every exported
 table, column, primary key and join column exists in the real DB. Validating the two files with Ossie's `ossie-schema.json`
 gave 0 errors (2026-10-03), and after the switch to the top-level `sql`, validating the two files and the
-subquery `@formula` form with Ossie's `validation/validate.py` also passed (2026-10-28) - both were run by hand and are not in the build tests. The earlier output (a `semantic_model:` array, no `expression`, `money` -> String, enum and embedded columns
+subquery `@formula` form with Ossie's `validation/validate.py` also passed (2026-10-28), as did the four samples' files with `AGG` and `cardinality` (2026-12-25) - all run by hand and not in the build tests. The earlier output (a `semantic_model:` array, no `expression`, `money` -> String, enum and embedded columns
 missing, 2.x-style join columns, password columns included) did not match the spec - this was fixed in 3.0.260925.
 
 A failed export degrades only the export, not the build. It is a sidecar of the same kind as schema.yml: it is always
@@ -2182,7 +2213,7 @@ when you choose an architecture other than layered.
 
 While you develop, a saved DSL file can reach the running application without stopping the JVM: a continuous
 Gradle build regenerates and compiles, and Spring Boot DevTools restarts the application context on the new classes.
-Nothing in the DSL changes; it is two terminals and two settings.
+Nothing in the DSL changes; it is two terminals and two settings. Gradle only: Maven has no continuous build.
 
 ```groovy
 // build.gradle - DevTools is on the classpath of bootRun only, never in the jar
@@ -2216,8 +2247,14 @@ spring:
 - A mistake in the DSL: the build shows the DSL warning and then fails; the application keeps serving the last good
   version. The next save that builds restarts it.
 - Hand-written code saved in the IDE is compiled by the same continuous build and restarts the application the same way.
-- A table change follows the application's own schema setting: with `ddl-auto: create-drop` the development database
-  is created again on each restart.
+- A table change follows the application's own schema setting:
+
+| Setting | On each change |
+|---|---|
+| `ddl-auto: create-drop` | The development database is created again: every change is served, and the rows are gone. A sign-in ends too where the account is made again (`@signin(refresh=password)`: its password is no longer the one signed in with) |
+| Flyway migrations (`ddl { migration = 'flyway' }`, env guide 9-1) | The build writes the migration and the restart runs it: the rows and the sign-in stay. Before you commit, `./gradlew elcoreDdl --squash` makes the session's migrations into one |
+| `ddl-auto: update` | **Not for a database you keep.** Hibernate adds a column, but does not change a table that is there: a constant added to an enum is refused by the old `CHECK` (400), and a required field (`!`) is not added to a table with rows, so every read of it fails (500) |
+
 - Measured on the pet store of this repository (16 entities, about 175 generated files): about 12 seconds from save to
   the new field served, of which 3 to 4 seconds is the context restart (a cold start took 18 to 23 seconds). A smaller
   project takes less.
@@ -2226,11 +2263,12 @@ spring:
 
 `./gradlew elcoreValidate` runs the build as configured with **nothing written** but its report,
 `build/elasticore/validate.md` for a person and `build/elasticore/validate.json` for a tool (see below)
-(the 3.0 rule engine's counterpart of 2.x's `elcore -Pmode=valid`). Put it in CI before `build`:
+(`./gradlew elcore -Pmode=valid` runs the same check). Put it in CI before `build`:
 
 ```bash
 ./gradlew elcoreValidate          # fails (exit 1) on the cases below
 ./gradlew elcoreValidate -Pstrict # a DSL warning fails it too
+mvn elasticore:validate -Delasticore.strict   # built with Maven (the reports in target/elasticore/)
 ```
 
 | Found | Result |
@@ -2240,7 +2278,7 @@ spring:
 | A generated file the DSL no longer produces | Fails - run `elcore3` and commit |
 | A conflict left in a file (`<<<<<<< yours`) | Fails |
 | A file you edited that the build leaves as it is | Passes, listed |
-| A DSL warning | Passes, counted (fails with `-Pstrict`) |
+| A DSL warning | Passes, listed (fails with `-Pstrict`) |
 | A file without a header and without a base in `.elasticore/generated-base.zip` | Passes, listed as not checked |
 
 - A file the build would write that is not there fails only in a project that keeps its generated sources in git (one
@@ -2267,6 +2305,7 @@ prose. A run that stops before it reports (both `-Pv2` and `-Pv3`, say) leaves n
                "notes" : 0, "upToDate" : 175, "notCounted" : 0 },
   "findings" : [
     { "kind" : "dslWarning", "message" : "[Petstore] UserRole.USER cannot be named in @access: ...",
+      "file" : "src/main/resources/blueprint/petstore/model/member.yml", "line" : 41,
       "fails" : true, "strictFails" : true }
   ]
 }
@@ -2275,19 +2314,23 @@ prose. A run that stops before it reports (both `-Pv2` and `-Pv3`, say) leaves n
 - `result` is `PASSED` or `FAILED`, as the task's exit code; `reasons` are the reasons `validate.md` gives.
 - A finding has `kind`, then `file` (a path relative to the project) or `message` (the text the build prints), then
   `fails` - it fails this run - and `strictFails` - it fails a run with `-Pstrict`.
+- A `message` about one line of the DSL has its `file` and `line` too. The console and `validate.md` put them in front of
+  the text, `src/main/resources/blueprint/petstore/model/member.yml:41: [Petstore] ...`, the `path:line` form terminals and
+  IDEs link; a module's folder comes first in a multi-module build. A message about more than one line, or one whose
+  line is not certain - two declarations of the name - has neither.
 
 | `kind` | Has | Fails |
 |---|---|---|
-| `modelCheckFailure` | `message` | Always |
+| `modelCheckFailure` | `message`, `file` and `line` | Always |
 | `stale` - a generated file the DSL would change, or one not there | `file` | Always |
 | `noLongerProduced` | `file` | Always |
 | `migration` - a Flyway migration not written yet | `file` | Always |
 | `conflict` - a conflict or an error | `file` | Always |
-| `dslWarning` | `message` | With `-Pstrict` |
+| `dslWarning` | `message`, `file` and `line` | With `-Pstrict` |
 | `edited` - yours, left as it is | `file` | Never |
 | `notChecked` - no header and no base | `file` | Never |
-| `removedDsl` - DSL no longer read since 3.1 | `message` | Never |
-| `deprecatedDsl` - DSL still generated, with a better way to write it (`@search(isnull)`) | `message` | Never |
+| `removedDsl` - DSL no longer read since 3.1 | `message`, `file` and `line` | Never |
+| `deprecatedDsl` - DSL still generated, with a better way to write it (`@search(isnull)`) | `message`, `file` and `line` | Never |
 | `note` - a note of the run | `message` | Never |
 
 - `counts` has one count per kind, named as in the example, then `upToDate` and `notCounted`: the files a project

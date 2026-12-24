@@ -56,7 +56,7 @@ plugins {
     id 'java'
     id 'org.springframework.boot' version '4.0.10'     // 3.x works too - the version is read and followed
     id 'io.spring.dependency-management' version '1.1.7'
-    id 'io.elasticore' version '3.1.0-rc4'
+    id 'io.elasticore' version '3.1.0-rc5'
 }
 
 repositories {
@@ -69,8 +69,8 @@ elasticore {
 }
 
 dependencies {
-    implementation 'io.elasticore:elasticore-base:3.1.0-rc4'
-    implementation 'io.elasticore.springboot4:elasticore-springboot4:3.1.0-rc4'
+    implementation 'io.elasticore:elasticore-base:3.1.0-rc5'
+    implementation 'io.elasticore.springboot4:elasticore-springboot4:3.1.0-rc5'
 
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
     implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
@@ -84,7 +84,8 @@ dependencies {
 
 The plugin is on Maven Central too, so `settings.gradle` names it for plugins:
 `pluginManagement { repositories { mavenCentral(); gradlePluginPortal() } }`. Java 17 or later; with Spring Boot 4,
-Gradle 8.14 or later. Starting from Spring Initializr, or on Spring Boot 3: [getting started](docs/getting-started.md).
+Gradle 8.14 or later. Starting from Spring Initializr, on Spring Boot 3, or with Maven (`elasticore-maven-plugin`):
+[getting started](docs/getting-started.md).
 
 **② `src/main/resources/blueprint/shop/`** — the domain's settings and its business
 

@@ -36,6 +36,11 @@ public class ControllerBaseRules implements CodeRules {
         if (entityDesc == null) entityDesc = e.metaValue("desc");
         if (entityDesc == null) entityDesc = entityLabel;
 
+        // The OpenAPI tag: what the model says about the entity, else a sentence of its label (issue 569).
+        String tagDescription = e.describedAs() != null
+                ? RuleText.inLiteral(e.describedAs(), c.syntax() == Syntax.KOTLIN)
+                : String.format("API for managing %s entities.", entityLabel);
+
         // Paging is offered only when the search DTO declares a page size.
         // 2.x pages when the search DTO names a page size - which every
         // @expose entity's does - and a search DTO declared with its own
@@ -75,6 +80,7 @@ public class ControllerBaseRules implements CodeRules {
          .var("searchDTOClassName", searchDtoName)
          .var("searchResultDTOClassName", searchResultDto)
          .var("searchReturnType", searchReturnType);
+        c.var("tagDescription", RuleText.quote(tagDescription));
 
         // The skeleton imports the DTOs it names one by one; a search-result
         // DTO is one more, and a model without one keeps its lines.
@@ -115,6 +121,36 @@ public class ControllerBaseRules implements CodeRules {
              .var("updateParamJsonView", "")
              .var("batchParamJsonView", "");
         }
+        requestViews(c, e, dtoName);
+    }
+
+    /**
+     * What a create or an update of a DTO with @jsonview does not read, where env.yml turned no views on (JsonViews):
+     * the request is handed on through the runtime's RequestView, which needs no Jackson setting. Its answers leave out
+     * by themselves what no read view shows. Nothing is written where the operation reads the whole DTO.
+     */
+    private void requestViews(SourceCode c, EntitySpec e, String dtoName) {
+        boolean asked = !c.compatible() && !e.jsonView();
+        String create = asked ? JsonViews.narrowedBy(dtoName, JsonViews.CREATE) : null;
+        String update = asked ? JsonViews.narrowedBy(dtoName, JsonViews.UPDATE) : null;
+        c.var("createViewOpen", create == null ? "" : "RequestView.of(")
+                .var("createViewClose", create == null ? "" : ", " + viewLiteral(c, e, create, JsonViews.CREATE) + ")")
+                .var("updateViewOpen", update == null ? "" : "RequestView.of(")
+                .var("updateViewClose", update == null ? "" : ", " + viewLiteral(c, e, update, JsonViews.UPDATE) + ")");
+        if (create == null && update == null) return;
+        java.util.List<String> imports = new java.util.ArrayList<String>();
+        imports.add("");
+        imports.add(c.syntax().importLine("io.elasticore.springboot3.view.RequestView"));
+        if (e.pkg("dto").equals(create) || e.pkg("dto").equals(update)) {
+            imports.add(c.syntax().importLine(String.format("%s.Views", e.pkg("dto"))));
+        }
+        c.varLines("jsonViewImport", imports);
+    }
+
+    /** Views.Create.class - by its full name where a DTO of another domain is what the view is told apart by. */
+    public static String viewLiteral(SourceCode c, EntitySpec e, String viewsPackage, String view) {
+        String literal = c.syntax().classLiteral(viewsPackage.equals(e.pkg("dto")) ? view : viewsPackage + "." + view);
+        return c.syntax() == Syntax.KOTLIN ? literal + ".java" : literal;
     }
 
     /**

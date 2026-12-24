@@ -5,6 +5,7 @@ import io.elasticore.base.model.pub.rules.FieldSpec;
 import io.elasticore.base.model.pub.rules.SourceCode;
 import io.elasticore.base.model.pub.rules.Syntax;
 import io.elasticore.base.model.pub.rules.base.RuleText;
+import io.elasticore.base.model.pub.rules.base.MembersByKey;
 import io.elasticore.base.model.pub.rules.base.ServiceAccessRules;
 import io.elasticore.base.model.pub.rules.mybatis.MyBatisServiceFileRules;
 import io.elasticore.base.model.pub.rules.mybatis.MyBatisSql;
@@ -67,23 +68,42 @@ final class DddMyBatisPorts {
         c.addImport("org.springframework.data.domain.Pageable");
         c.addImport("org.springframework.data.domain.Sort");
         c.addImport("java.util.List");
+        c.addImport("java.util.Map");
         String[][] methods = {
-                {"Every %1$s.", "List<%1$s> findAll();"},
-                {"Every %1$s, sorted.", "List<%1$s> findAll(Sort sort);"},
-                {"Those the search matches - the owner's only when owner is given - sorted.",
-                        "List<%1$s> findAll(%2$s search, Object owner, Sort sort);"},
-                {"One page of those the search matches - the owner's only when owner is given.",
-                        "Page<%1$s> findAll(%2$s search, Object owner, Pageable pageable);"},
-                {"How many the search matches - the owner's only when owner is given.",
-                        "long count(%2$s search, Object owner);"},
-                {"Whether the search names a condition at all: an update by condition needs one.",
-                        "boolean narrows(%2$s search);"},
+            {"Every %1$s.", "List<%1$s> findAll();"},
+            {"Every %1$s, sorted.", "List<%1$s> findAll(Sort sort);"},
+            {
+                "Those the search matches - the owner's only when owner is given - sorted.",
+                "default List<%1$s> findAll(%2$s search, Object owner, Sort sort) {\n"
+                        + "    return findAll(search, owner, sort, null);\n}"
+            },
+            {
+                "One page of those the search matches - the owner's only when owner is given.",
+                "default Page<%1$s> findAll(%2$s search, Object owner, Pageable pageable) {\n"
+                        + "    return findAll(search, owner, pageable, null);\n}"
+            },
+            {
+                "How many the search matches - the owner's only when owner is given.",
+                "default long count(%2$s search, Object owner) {\n" + "    return count(search, owner, null);\n}"
+            },
+            {
+                "The same list within the service's searchCondition, whose values the mapper's XML reads.",
+                "List<%1$s> findAll(%2$s search, Object owner, Sort sort, Map<String, Object> condition);"
+            },
+            {
+                "The same page within the service's searchCondition.",
+                "Page<%1$s> findAll(%2$s search, Object owner, Pageable pageable, Map<String, Object> condition);"
+            },
+            {
+                "The same number within the service's searchCondition.",
+                "long count(%2$s search, Object owner, Map<String, Object> condition);"
+            },
+            {
+                "Whether the search names a condition at all: an update by condition needs one.",
+                "boolean narrows(%2$s search);"
+            },
         };
-        for (int i = 0; i < methods.length; i++) {
-            if (i > 0) c.varLine("bodyList", "");
-            c.varLine("bodyList", "/** %s */", String.format(methods[i][0], root, srch))
-             .varLine("bodyList", methods[i][1], root, srch);
-        }
+        portMethods(c, methods, root, srch);
         String login = ServiceAccessRules.loginField(e);
         if (login != null) {
             c.varLine("bodyList", "")
@@ -103,6 +123,17 @@ final class DddMyBatisPorts {
          .var("importList", RuleText.stripTrailing(c.renderImports()));
     }
 
+    /** The methods of a query port, one or more lines each, under their comments. */
+    static void portMethods(SourceCode c, String[][] methods, String root, String srch) {
+        for (int i = 0; i < methods.length; i++) {
+            if (i > 0) c.varLine("bodyList", "");
+            c.varLine("bodyList", "/** %s */", String.format(methods[i][0], root, srch));
+            for (String line : DddMongoPorts.NEWLINE.split(String.format(methods[i][1], root, srch), -1)) {
+                c.varLine("bodyList", line);
+            }
+        }
+    }
+
     /** The query port in Kotlin (issue 411): the search DTO's searches, and the declared queries it holds. */
     private static void kotlinQueryPort(SourceCode c, EntitySpec e) {
         String root = e.getName();
@@ -117,26 +148,36 @@ final class DddMyBatisPorts {
             {"Every %1$s, sorted.", "fun findAll(sort: Sort?): List<%1$s>"},
             {
                 "Those the search matches - the owner's only when owner is given - sorted.",
-                "fun findAll(search: %2$s?, owner: Any?, sort: Sort?): List<%1$s>"
+                "fun findAll(search: %2$s?, owner: Any?, sort: Sort?): List<%1$s> =\n"
+                        + "        findAll(search, owner, sort, null)"
             },
             {
                 "One page of those the search matches - the owner's only when owner is given.",
-                "fun findAll(search: %2$s?, owner: Any?, pageable: Pageable?): Page<%1$s>"
+                "fun findAll(search: %2$s?, owner: Any?, pageable: Pageable?): Page<%1$s> =\n"
+                        + "        findAll(search, owner, pageable, null)"
             },
             {
                 "How many the search matches - the owner's only when owner is given.",
-                "fun count(search: %2$s?, owner: Any?): Long"
+                "fun count(search: %2$s?, owner: Any?): Long = count(search, owner, null)"
+            },
+            {
+                "The same list within the service's searchCondition, whose values the mapper's XML reads.",
+                "fun findAll(search: %2$s?, owner: Any?, sort: Sort?, condition: Map<String, Any?>?): List<%1$s>"
+            },
+            {
+                "The same page within the service's searchCondition.",
+                "fun findAll(search: %2$s?, owner: Any?, pageable: Pageable?, condition: Map<String, Any?>?): Page<%1$s>"
+            },
+            {
+                "The same number within the service's searchCondition.",
+                "fun count(search: %2$s?, owner: Any?, condition: Map<String, Any?>?): Long"
             },
             {
                 "Whether the search names a condition at all: an update by condition needs one.",
                 "fun narrows(search: %2$s?): Boolean"
             },
         };
-        for (int i = 0; i < methods.length; i++) {
-            if (i > 0) c.varLine("bodyList", "");
-            c.varLine("bodyList", "/** %s */", String.format(methods[i][0], root, srch))
-                    .varLine("bodyList", methods[i][1], root, srch);
-        }
+        portMethods(c, methods, root, srch);
         String login = ServiceAccessRules.loginField(e);
         if (login != null) {
             c.varLine("bodyList", "")
@@ -250,6 +291,7 @@ final class DddMyBatisPorts {
         c.addImport("java.util.List");
         c.addImport("java.util.ArrayList");
         c.addImport("java.util.Collections");
+        c.addImport("java.util.Map");
         c.addImport("org.springframework.stereotype.Repository");
         c.addImport("org.springframework.context.ApplicationEventPublisher");
         c.addImport("org.springframework.dao.OptimisticLockingFailureException");
@@ -325,7 +367,8 @@ final class DddMyBatisPorts {
         FieldSpec version = MyBatisSql.version(e);
         boolean objectVersion = version != null && !version.hasDslAny("primitive", "prim");
         b.add("        life.beforeInsert();");
-        if (!singles.isEmpty()) b.add("        writeMemberReferences(%s);", var);
+        if (!singles.isEmpty())
+            b.add("        writeMemberReferences(%s%s);", var, givesAKey(e, singles) ? ", membersBefore" : "");
         stamps(b, syntax, e, var, true);
         b.add("        %s.insert(%s);", mapper, var);
         if (objectVersion) {
@@ -336,7 +379,8 @@ final class DddMyBatisPorts {
          .add("        life.afterInsert();")
          .add("    } else {")
          .add("        life.beforeUpdate();");
-        if (!singles.isEmpty()) b.add("        writeMemberReferences(%s);", var);
+        if (!singles.isEmpty())
+            b.add("        writeMemberReferences(%s%s);", var, givesAKey(e, singles) ? ", membersBefore" : "");
         stamps(b, syntax, e, var, false);
         if (MyBatisSql.hasColumnsToUpdate(e)) {
             b.add("        if (%s.update(%s) == 0)", mapper, var)
@@ -405,44 +449,54 @@ final class DddMyBatisPorts {
 
         // ---- the application's searches
         b.add("")
-         .add("@Override")
-         .add("public List<%s> findAll() {", root)
-         .add("    return loaded(%s.findAll(null));", mapper)
-         .add("}")
-         .add("")
-         .add("@Override")
-         .add("public List<%s> findAll(Sort sort) {", root)
-         .add("    return loaded(%s.findAll(%s.orderBy(sort)));", mapper, mapperClass)
-         .add("}")
-         .add("")
-         .add("@Override")
-         .add("public List<%s> findAll(%s search, Object owner, Sort sort) {", root, srch)
-         .add("    return loaded(%s.findBySearch(search, owner, %s.orderBy(sort), null, null));", mapper, mapperClass)
-         .add("}")
-         .add("")
-         .add("/** A count and a page of rows: two statements, and none for a page past the last. */")
-         .add("@Override")
-         .add("public Page<%s> findAll(%s search, Object owner, Pageable pageable) {", root, srch)
-         .add("    if (pageable == null || pageable.isUnpaged()) {")
-         .add("        List<%s> all = findAll(search, owner, pageable == null ? Sort.unsorted() : pageable.getSort());", root)
-         .add("        return new PageImpl<>(all, pageable == null ? Pageable.unpaged() : pageable, all.size());")
-         .add("    }")
-         .add("    long total = %s.countBySearch(search, owner);", mapper)
-         .add("    List<%s> rows = total <= pageable.getOffset() ? Collections.<%s>emptyList()", root, root)
-         .add("            : loaded(%s.findBySearch(search, owner, %s.orderBy(pageable.getSort()),", mapper, mapperClass)
-         .add("                    pageable.getOffset(), pageable.getPageSize()));")
-         .add("    return new PageImpl<>(rows, pageable, total);")
-         .add("}")
-         .add("")
-         .add("@Override")
-         .add("public long count(%s search, Object owner) {", srch)
-         .add("    return %s.countBySearch(search, owner);", mapper)
-         .add("}")
-         .add("")
-         .add("@Override")
-         .add("public boolean narrows(%s search) {", srch)
-         .add("    return %s.hasCondition(search);", mapperClass)
-         .add("}");
+                .add("@Override")
+                .add("public List<%s> findAll() {", root)
+                .add("    return loaded(%s.findAll(null));", mapper)
+                .add("}")
+                .add("")
+                .add("@Override")
+                .add("public List<%s> findAll(Sort sort) {", root)
+                .add("    return loaded(%s.findAll(%s.orderBy(sort)));", mapper, mapperClass)
+                .add("}")
+                .add("")
+                .add("@Override")
+                .add(
+                        "public List<%s> findAll(%s search, Object owner, Sort sort, Map<String, Object> condition) {",
+                        root, srch)
+                .add(
+                        "    return loaded(%s.findBySearch(search, owner, %s.orderBy(sort), null, null, condition));",
+                        mapper, mapperClass)
+                .add("}")
+                .add("")
+                .add("/** A count and a page of rows: two statements, and none for a page past the last. */")
+                .add("@Override")
+                .add(
+                        "public Page<%s> findAll(%s search, Object owner, Pageable pageable, Map<String, Object> condition) {",
+                        root, srch)
+                .add("    if (pageable == null || pageable.isUnpaged()) {")
+                .add("        Sort sort = pageable == null ? Sort.unsorted() : pageable.getSort();")
+                .add("        List<%s> all = findAll(search, owner, sort, condition);", root)
+                .add(
+                        "        return new PageImpl<>(all, pageable == null ? Pageable.unpaged() : pageable, all.size());")
+                .add("    }")
+                .add("    long total = %s.countBySearch(search, owner, condition);", mapper)
+                .add("    List<%s> rows = total <= pageable.getOffset() ? Collections.<%s>emptyList()", root, root)
+                .add(
+                        "            : loaded(%s.findBySearch(search, owner, %s.orderBy(pageable.getSort()),",
+                        mapper, mapperClass)
+                .add("                    pageable.getOffset(), pageable.getPageSize(), condition));")
+                .add("    return new PageImpl<>(rows, pageable, total);")
+                .add("}")
+                .add("")
+                .add("@Override")
+                .add("public long count(%s search, Object owner, Map<String, Object> condition) {", srch)
+                .add("    return %s.countBySearch(search, owner, condition);", mapper)
+                .add("}")
+                .add("")
+                .add("@Override")
+                .add("public boolean narrows(%s search) {", srch)
+                .add("    return %s.hasCondition(search);", mapperClass)
+                .add("}");
         String login = ServiceAccessRules.loginField(e);
         if (login != null) {
             b.add("")
@@ -686,6 +740,7 @@ final class DddMyBatisPorts {
             }
             b.add("                %s.insert(m);", mm);
             insertedVersion(b, syntax, "m", mVersion, "                ");
+            if (e.isSplitForBehavior(item)) b.add("                Lifecycle.of(m).afterInsert();");
             b.add("            }")
              .add("        }")
              .add("    }");
@@ -693,37 +748,64 @@ final class DddMyBatisPorts {
         b.add("}");
     }
 
-    /** The to-one relations of the root to members of its aggregate, written with it. */
-    private static List<FieldSpec> memberReferences(EntitySpec e) {
+    /**
+     * The to-one relations of the root to members of its aggregate, written with it. Not one that names a member of a
+     * list once more: that member is written and deleted by the list, whichever one the relation names.
+     */
+    static List<FieldSpec> memberReferences(EntitySpec e) {
         List<FieldSpec> out = new ArrayList<FieldSpec>();
         for (FieldSpec f : MyBatisSql.fields(e)) {
+            if (DddMapperRules.memberPointedAt(e, f.name()) != null) continue;
             EntitySpec target = e.related(f.coreItemType());
             if (MyBatisSql.isMemberReference(e, f) && target != null && target.pkField() != null) out.add(f);
         }
         return out;
     }
 
+    /** Whether the request gives the key of one of these members: then only the row the root held is updated. */
+    static boolean givesAKey(EntitySpec e, List<FieldSpec> singles) {
+        for (FieldSpec f : singles) {
+            if (givesTheKey(e, f)) return true;
+        }
+        return false;
+    }
+
+    static boolean givesTheKey(EntitySpec e, FieldSpec single) {
+        return MembersByKey.given(MembersByKey.keyOf(e, single.coreItemType()));
+    }
+
     /**
      * A member the root holds by a to-one relation: written before the root,
      * which then holds its key - inserted when it is new, updated in place
-     * otherwise - and deleted once the root lets it go.
+     * otherwise - and deleted once the root lets it go. Where the request gives
+     * the key, a row that has it is the root's only if the root held it: any
+     * other is inserted, and refused by the database.
      */
     private static void memberReferences(Lines b, SourceCode c, EntitySpec e, String var, List<FieldSpec> singles) {
         Syntax syntax = c.syntax();
         String root = e.getName();
         b.add("")
-         .add("/** The members the root holds by a to-one relation, before the root is written: it holds their keys. */")
-         .add("private void writeMemberReferences(%s %s) {", root, var);
-        for (FieldSpec f : singles) {
+                .add(
+                        "/** The members the root holds by a to-one relation, before the root is written: it holds their keys. */")
+                .add(
+                        "private void writeMemberReferences(%s %s%s) {",
+                        root, var, givesAKey(e, singles) ? ", Object[] before" : "");
+        for (int i = 0; i < singles.size(); i++) {
+            FieldSpec f = singles.get(i);
             EntitySpec target = e.related(f.coreItemType());
             FieldSpec mpk = target.pkField();
             String item = target.getName();
             String mm = "helper.get" + item + "()";
             String getKey = syntax.getter("m", mpk.name());
             b.add("    {")
-             .add("        %s m = %s;", item, syntax.getter(var, f.name()))
-             .add("        if (m != null) {")
-             .add("            if (%s != null && %s.existsById(%s)) {", getKey, mm, getKey);
+                    .add("        %s m = %s;", item, syntax.getter(var, f.name()))
+                    .add("        if (m != null) {");
+            if (givesTheKey(e, f)) {
+                // The key this relation held, not any of the root's: a permit's number is no licence of the root.
+                b.add("            if (%s != null && before != null && %s.equals(before[%d])) {", getKey, getKey, i);
+            } else {
+                b.add("            if (%s != null && %s.existsById(%s)) {", getKey, mm, getKey);
+            }
             StringBuilder created = new StringBuilder();
             StringBuilder updated = new StringBuilder();
             MyBatisServiceFileRules.stamps(syntax, target, "m", "\n", created, updated);
@@ -824,6 +906,9 @@ final class DddMyBatisPorts {
                          : syntax.getter(syntax.getter("m", back.name()), pk.name()))
                  .add("                if (row == null) continue;");
                 if (backId == null) b.add("                Rows.set(m, \"%s\", row);", back.name());
+                if (root.equals(e.aggregateOf(item)) && e.isSplitForBehavior(item)) {
+                    b.add("                Lifecycle.of(m).afterLoad();");
+                }
                 b.add("                found.get(%s).add(m);", syntax.getter("row", pk.name()))
                  .add("            }")
                  .add("        }")

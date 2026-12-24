@@ -128,7 +128,17 @@ port:
 #### 파라미터
 - `@body` - 요청 본문으로 전송
 - 경로 변수: URL에 `{paramName}`이 있으면 자동 치환
+  - 경로에 쓰면 값 전체가 경로 한 칸이 됩니다. Spring 의 `@PathVariable` 과 똑같이 인코딩하므로 `a/b` 는 `a%2Fb`, `C#` 은 `C%23` 으로
+    나갑니다. 호출하는 코드에서 미리 인코딩하지 말고 값을 그대로 넘기세요. `%2F` 를 거부하는 서버도 있습니다(Tomcat 은 따로
+    설정하지 않으면 400 으로 응답). 경로가 여러 칸이면 칸마다 `{paramName}` 을 쓰세요: `/files/{year}/{month}`
+  - 경로 한 칸이 될 수 없는 값(null, 빈 문자열, `.`, `..`)이면 요청을 보내지 않고 `IllegalArgumentException` 을 던집니다. 메시지에
+    메서드와 파라미터 이름이 나옵니다. 클라이언트가 보낸 값이면 호출하기 전에 확인하세요. 확인하지 않으면 API 가 500 으로 응답합니다
+  - 쿼리에 쓰면(`@get("/search?type={type}")`) 그 파라미터의 값이 되고, 역시 인코딩합니다
 - 그 외: 쿼리 파라미터로 전송
+- null 인 인자: 단순 값이면 쿼리에서 빠지고, 함께 넘긴 객체는 그대로 보냅니다
+- GET 의 객체 파라미터는 필드마다 JSON 이름의 쿼리 파라미터로 보냅니다. 리스트는 원소마다 파라미터 하나로 보내고
+  (`tags=a&tags=b`), 날짜는 DTO 의 JSON 에 쓰이는 문자열로 보냅니다 (`2026-12-12`). null 인 필드는 빼고, `@writeonly`
+  필드도 주소가 로그에 남기 때문에 뺍니다. 객체 안의 객체는 쿼리로 나타낼 수 없으니 `@post` 로 보내세요
 - `contentType="application/x-www-form-urlencoded"` 이면 객체 파라미터를 form 으로 보냅니다. 이름과 값은 같은 객체의
   JSON 을 따릅니다:
   - 필드는 JSON 이름으로 나갑니다: `grantType: string @json("grant_type")` 은 `grant_type` 으로 보냅니다;
@@ -461,8 +471,8 @@ public interface CreditCheckPort {
 
 | 파라미터 | 보내는 곳 |
 |---|---|
-| 단순 값(문자열·숫자·boolean)이 URL의 `{이름}`에 있음 | 경로 |
-| 그 밖의 단순 값 | 쿼리 파라미터 |
+| 단순 값(문자열·숫자·boolean)이 URL의 `{이름}`에 있음 | 경로 한 칸, 인코딩해서 (null, 빈 문자열, `.`, `..` 은 거부) |
+| 그 밖의 단순 값 | 쿼리 파라미터 (null 이면 뺌) |
 | 객체, GET | 객체의 속성을 쿼리 파라미터로 (null 제외, 컬렉션은 반복) |
 | 객체, 그 외 메서드 | JSON 본문 (null이면 본문 없음) |
 | 객체, `multipart/form-data` + `@contentType` | 파트 |
@@ -1000,6 +1010,69 @@ port:
   그런 DTO 는 `@proto` 로 표시해 protobuf 메시지를 그대로 주고받게 합니다.
 - 서버 스텁(`...Provider`)은 메시지를 받고 돌려줍니다. 3.0 클라이언트는 모든 타입에서 메시지를 받고 돌려줬습니다
   (elasticore-migration-guide.md, "3.0 → 3.1").
+
+### 서버 스트리밍
+
+`return:` 을 `.proto` 가 쓰는 대로 - 타입 앞에 `stream` 을 - 적으면 그 메시지를 여러 번 보냅니다. 단항 메시지 하나는
+gRPC 기본값으로 4 MB 까지라서, 파일은 조각으로 돌려줍니다.
+
+```yaml
+port:
+  FileServeGrpcService:
+    meta: proto @server @client
+    methods:
+      fetch:
+        meta: method -- 파일을 조각으로 보낸다
+        params:
+          input: FileFetchReq
+        return: stream FileChunk
+```
+
+```proto
+rpc fetch (FileFetchReq) returns (stream FileChunk);
+```
+
+```java
+// 클라이언트 - FileChunk 가 보통의 dto: 클래스
+public Iterator<com.example.dto.FileChunk> fetch(com.example.dto.FileFetchReq input) {
+    ...
+    Iterator<FileChunk> response = stub().fetch(request);
+    return new Iterator<com.example.dto.FileChunk>() {
+        public boolean hasNext() {
+            return response.hasNext();
+        }
+        public com.example.dto.FileChunk next() {
+            com.example.dto.FileChunk output = new com.example.dto.FileChunk();
+            Mapper.of(response.next(), output).execute();
+            return output;
+        }
+    };
+}
+
+// 클라이언트 - FileChunk 를 @proto 로 표시
+public Iterator<FileChunk> fetch(FileFetchReq request) {
+    Iterator<FileChunk> response = stub().fetch(request);
+    return response;
+}
+
+// 서버 스텁
+@Override
+public void fetch(FileFetchReq request, StreamObserver<FileChunk> responseObserver) {
+    // TODO: implement for gRPC service - onNext for each message, then onCompleted
+}
+```
+
+- `stream` 은 타입이 아니라 rpc 에 붙습니다: 수집되는 메시지는 `FileChunk` 그대로입니다.
+- 클라이언트는 `Iterator` 를 돌려주고 메시지를 하나씩 읽습니다. 보통의 `dto:` 타입이면 `next()` 마다 읽은 메시지를
+  단항 호출처럼 `Mapper.of` 로 변환합니다. `@proto` 로 표시한 타입이면 스텁의 `Iterator` 를 그대로 돌려주고, 메시지마다
+  복사하지 않습니다.
+- 서버 스텁은 시그니처가 그대로입니다 - 옵저버가 이미 여러 메시지를 받습니다 - 메시지마다 `onNext` 를 부른 뒤
+  `onCompleted` 를 부릅니다.
+- `grpc.<service>.deadline-ms` 는 호출부터 마지막 메시지까지 스트림 전체에 적용됩니다. 메시지가 계속 와도 늘어나지 않습니다. 큰 파일이라면
+  `0` 으로 두거나 전송 전체에 걸릴 시간을 적습니다. 다른 호출에 짧은 값이 필요하면 스트림을 포트 하나로 따로 둡니다.
+- `Iterator` 는 끝까지 읽습니다. 읽다 만 스트림은 서버가 끝내거나 기한이 지날 때까지 열려 있습니다.
+- 클라이언트 스트리밍과 양방향 스트리밍은 읽지 않습니다: `stream` 은 반환 타입에서만 봅니다.
+- `proto` 포트가 아닌 포트의 `stream` 은 경고이고, 메서드는 `stream` 을 뺀 타입을 돌려줍니다.
 
 ### gRPC 빌드 설정
 

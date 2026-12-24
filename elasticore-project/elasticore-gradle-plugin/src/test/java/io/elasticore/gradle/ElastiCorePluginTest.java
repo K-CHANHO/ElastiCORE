@@ -54,6 +54,9 @@ public class ElastiCorePluginTest {
         assertTrue(output.contains("elcoreMigrationCheck - Reports what the next build would do"), output);
         // And the check for CI.
         assertTrue(output.contains("elcoreValidate - Checks the DSL"), output);
+        // A step the build runs by itself is not listed as a command.
+        assertTrue(!output.contains("elcoreGraphQl"), output);
+        assertTrue(!output.contains("elcoreReloadTrigger"), output);
     }
 
     @Test
@@ -273,6 +276,51 @@ public class ElastiCorePluginTest {
     }
 
     @Test
+    @DisplayName("the naming dictionary is passed to every task that runs the rule engine, and watched")
+    public void theNamingIsPassed() throws IOException {
+        String report = "tasks.register('reportNaming') {\n"
+                + "    doLast {\n"
+                + "        ['elcore', 'elcore3', 'elcore3ts', 'elcoreDdl', 'elcoreMigrationCheck', 'elcoreValidate'].each"
+                + " { n ->\n"
+                + "            def t = tasks.getByName(n)\n"
+                + "            def p = t.systemProperties.findAll { k, v -> k.startsWith('elasticore.naming.') }\n"
+                + "            println '<<<' + n + ':' + p.collect { k, v -> k.substring(18) + '='"
+                + " + v.toString().replace('\\\\', '/') }.sort().join(';') + '>>>'\n"
+                + "            println '<<<' + n + ':watched ' + t.inputs.files.files.any { it.name == 'words.yml' } + '>>>'\n"
+                + "        }\n"
+                + "    }\n"
+                + "}";
+        // The generator's classpath is an input too; a jar named here keeps it off any repository.
+        String jar = "dependencies { elasticore files('elasticore-base.jar') }";
+        String naming = "naming { dictionary = 'meta/words.yml'; table = '{area}_{words}'; unknownWord = 'warn';"
+                + " letterCase = 'upper' }";
+        writeSettings("single");
+        writeBuild("plugins { id 'io.elasticore' }", jar, "elasticore { " + naming + " }", report);
+        String reported = run("reportNaming").getOutput();
+        String words = projectDir.toRealPath().toString().replace('\\', '/') + "/meta/words.yml";
+        for (String task :
+                new String[] {"elcore3", "elcore3ts", "elcoreDdl", "elcoreMigrationCheck", "elcoreValidate"}) {
+            assertTrue(
+                    reported.contains("<<<" + task + ":dictionary=" + words + ";letterCase=upper;table={area}_{words};"
+                            + "unknownWord=warn>>>"),
+                    task + ": " + reported);
+            assertTrue(reported.contains("<<<" + task + ":watched true>>>"), task + ": " + reported);
+        }
+        assertTrue(reported.contains("<<<elcore:>>>"), reported);
+
+        // The code 2.x generates keeps its names: said once, and no task is told.
+        writeBuild("plugins { id 'io.elasticore' }", jar, "elasticore { output = 'v2'; " + naming + " }", report);
+        reported = run("reportNaming").getOutput();
+        assertTrue(reported.contains("naming is ignored"), reported);
+        assertTrue(reported.contains("<<<elcore3:>>>") && reported.contains("<<<elcoreDdl:>>>"), reported);
+
+        // Unset, nothing is passed.
+        writeBuild("plugins { id 'io.elasticore' }", jar, report);
+        reported = run("reportNaming").getOutput();
+        assertTrue(reported.contains("<<<elcore3:>>>") && !reported.contains("naming is ignored"), reported);
+    }
+
+    @Test
     @DisplayName("ddl comments are passed when they are on, and not otherwise")
     public void theDdlCommentsArePassedWhenOn() throws IOException {
         writeSettings("single");
@@ -292,6 +340,44 @@ public class ElastiCorePluginTest {
         writeBuild("plugins { id 'io.elasticore' }", "elasticore { ddl { databases = ['h2'] } }", REPORTER);
         reported = reportOf(run("reportElcore"));
         assertTrue(!reported.contains("elasticore.ddl.comments"), reported);
+    }
+
+    @Test
+    @DisplayName("elcoreDdl passes an option's properties when it is given, and nothing of it otherwise")
+    public void theTablesOtherOutputsAreOptionsOfElcoreDdl() throws IOException {
+        // Said by the task itself once the command line has been read: an option is set after the build script ran.
+        // Nothing is launched: no classpath to fetch, and the action replaced.
+        String report = "['elcoreDdl', 'elcore3'].each { name ->\n"
+                + "    tasks.named(name) {\n"
+                + "        classpath = files()\n"
+                + "        actions.clear()\n"
+                + "        doLast { println '<<<' + systemProperties.collect { k, v -> k + '=' + v }.join(';') + '>>>' }\n"
+                + "    }\n"
+                + "}";
+        writeSettings("single");
+        writeBuild(
+                "plugins { id 'io.elasticore' }",
+                "elasticore { ddl { databases = ['postgresql', 'oracle'] } }",
+                report);
+        for (String task : new String[] {"elcoreDdl", "elcore3"}) {
+            String reported = reportOf(run(task));
+            assertTrue(!reported.contains("elasticore.erd"), task + ": " + reported);
+            assertTrue(!reported.contains("elasticore.ddl.squash"), task + ": " + reported);
+        }
+
+        String erd = reportOf(run("elcoreDdl", "--erd")).replace('\\', '/');
+        assertTrue(erd.contains("elasticore.erd=true"), erd);
+        assertTrue(erd.contains("elasticore.erd.name=single"), erd);
+        assertTrue(erd.contains("/build/elasticore/erd"), erd);
+        assertTrue(erd.contains("elasticore.ddl.databases=postgresql,oracle"), erd);
+        assertTrue(!erd.contains("elasticore.ddl.squash"), erd);
+
+        String squash = reportOf(run("elcoreDdl", "--squash"));
+        assertTrue(squash.contains("elasticore.ddl.squash=true"), squash);
+        assertTrue(!squash.contains("elasticore.erd"), squash);
+
+        String help = run("help", "--task", "elcoreDdl").getOutput();
+        assertTrue(help.contains("--erd") && help.contains("--squash"), help);
     }
 
     @Test
@@ -534,6 +620,121 @@ public class ElastiCorePluginTest {
         assertTrue(!resources.contains(":elcoreDdl"), resources);
         elcore = run("elcore", "--dry-run").getOutput();
         assertTrue(elcore.contains(":elcoreDdl SKIPPED"), "elcore still writes the DDL: " + elcore);
+    }
+
+    /** What a run of elcore runs, in order, and what elcore itself would: the task's main class. */
+    private String elcoreRuns(String... arguments) {
+        String[] dryRun = new String[arguments.length + 2];
+        dryRun[0] = "elcore";
+        System.arraycopy(arguments, 0, dryRun, 1, arguments.length);
+        dryRun[arguments.length + 1] = "--dry-run";
+        StringBuilder tasks = new StringBuilder();
+        for (String line : run(dryRun).getOutput().split("\r?\n")) {
+            if (line.matches(":elcore\\S* SKIPPED"))
+                tasks.append(line.substring(1, line.indexOf(' '))).append(' ');
+        }
+        String[] report = new String[arguments.length + 1];
+        report[0] = "reportElcoreTask";
+        System.arraycopy(arguments, 0, report, 1, arguments.length);
+        return tasks + reportOf(run(report));
+    }
+
+    private static final String ELCORE_TASK = "tasks.register('reportElcoreTask') {\n"
+            + "    doLast { def t = tasks.getByName('elcore')\n"
+            + "        println '<<<' + (t.enabled ? t.mainClass.get().tokenize('.').last() : 'nothing') + '>>>' }\n"
+            + "}";
+
+    private static final String BY_ELCORE3 = "elcore3 elcore nothing";
+    private static final String BY_THE_EXTRACTOR = "elcore ModelExtractor";
+
+    /**
+     * elcore was the 2.x generator in every project, and wrote 2.x's code over a project's 3.0 code - the edits
+     * with it. It generates what the build does now.
+     */
+    @Test
+    @DisplayName("elcore generates what the project is set to")
+    public void elcoreFollowsTheProject() throws IOException {
+        writeSettings("single");
+        write("src/main/resources/blueprint/shop/env.yml", "elasticore:\n");
+        String plugins = "plugins { id 'java'; id 'io.elasticore' }";
+
+        for (String block : new String[] {
+            "",
+            "elasticore { output = 'v3' }",
+            "elasticore { architecture = 'hexagonal' }",
+            "elasticore { language = 'kotlin' }",
+            "elasticore { rules = ['com.acme.rules.AcmeRules'] }"
+        }) {
+            writeBuild(plugins, block, ELCORE_TASK);
+            assertEquals(BY_ELCORE3, elcoreRuns(), block);
+        }
+        writeBuild(plugins, "", ELCORE_TASK);
+        assertEquals(BY_ELCORE3, elcoreRuns("-Pdomain=shop", "-PddlBaseline"));
+        assertEquals("elcoreValidate elcore nothing", elcoreRuns("-Pmode=valid"));
+        // Deletes the files 2.x stamped, and writes none.
+        assertEquals(BY_THE_EXTRACTOR, elcoreRuns("-Pmode=clean"));
+        // 2.x's code for this run - and the pair the rule engine refuses goes to it.
+        assertEquals(BY_THE_EXTRACTOR, elcoreRuns("-Pv2"));
+        writeBuild(plugins, "elasticore { architecture = 'hexagonal' }", ELCORE_TASK);
+        assertEquals(BY_ELCORE3, elcoreRuns("-Pv2"));
+
+        writeBuild(plugins, "elasticore { output = 'v2' }", ELCORE_TASK);
+        assertEquals(BY_THE_EXTRACTOR, elcoreRuns());
+        assertEquals(BY_THE_EXTRACTOR, elcoreRuns("-Pmode=valid"));
+
+        // The client the build writes with its server comes with elcore too.
+        writeBuild(plugins, "elasticore { typescriptClient = true }", ELCORE_TASK);
+        assertEquals("elcore3 elcore3ts elcore nothing", elcoreRuns());
+    }
+
+    @Test
+    @DisplayName("elcore in a project without a domain asks for one, whatever the project is set to")
+    public void elcoreStartsAnEmptyProject() throws IOException {
+        writeSettings("multi", "core-domain", "app");
+        String[] blocks = {"", "elasticore { architecture = 'hexagonal' }", "elasticore { output = 'v2' }"};
+        for (String block : blocks) {
+            writeBuild("plugins { id 'java'; id 'io.elasticore' }", block, ELCORE_TASK);
+            assertEquals(BY_THE_EXTRACTOR, elcoreRuns(), block);
+        }
+        // A folder without an env.yml is no domain.
+        write("src/main/resources/blueprint/notes/readme.txt", "x");
+        // The configuration cache keeps the generator's classpath, so there is one to resolve.
+        writeBuild(
+                "plugins { id 'java'; id 'io.elasticore' }",
+                "dependencies { elasticore files('elasticore-base.jar') }");
+        String empty = run("elcore", "--dry-run", "--configuration-cache").getOutput();
+        assertTrue(empty.contains(":elcore SKIPPED") && !empty.contains(":elcore3"), empty);
+        // The domain the questions wrote, seen by the next run of a build whose configuration was kept.
+        write("src/main/resources/blueprint/shop/env.yml", "elasticore:\n");
+        String started = run("elcore", "--dry-run", "--configuration-cache").getOutput();
+        assertTrue(started.contains(":elcore3 SKIPPED"), started);
+    }
+
+    @Test
+    @DisplayName("in a multi-module build the modules' domains count")
+    public void elcoreFollowsTheModules() throws IOException {
+        writeSettings("multi", "core-domain", "app");
+        write("core-domain/src/main/resources/blueprint/shop/env.yml", "elasticore:\n");
+        blueprintIn("app");
+        moduleBuild("core-domain");
+        moduleBuild("app");
+        writeBuild("plugins { id 'java'; id 'io.elasticore' }", ELCORE_TASK);
+        assertEquals(BY_ELCORE3, elcoreRuns());
+        // The 2.x generator reads no clean across modules: it generated, and does so with the project's own generator.
+        assertEquals(BY_ELCORE3, elcoreRuns("-Pmode=clean"));
+    }
+
+    @Test
+    @DisplayName("-Pmode=<property>:<value> reaches the rule engine as the property")
+    public void aModeThatIsAPropertyIsPassed() throws IOException {
+        writeSettings("single");
+        writeBuild(
+                "plugins { id 'io.elasticore' }",
+                "tasks.register('reportElcore3') {\n"
+                        + "    doLast { println '<<<' + tasks.getByName('elcore3')"
+                        + ".systemProperties['elasticore.domain'] + '>>>' }\n"
+                        + "}");
+        assertEquals("hr", reportOf(run("reportElcore3", "-Pmode=elasticore.domain:hr")));
     }
 
     @Test

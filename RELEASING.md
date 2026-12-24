@@ -21,6 +21,7 @@ each number as a number, so every 3.1 version sorts after every 3.0 one: `3.0.26
 | Generator | `io.elasticore:elasticore-base` |
 | Runtime library, Spring Boot 3 | `io.elasticore.springboot3:elasticore-springboot3` |
 | Runtime library, Spring Boot 4 | `io.elasticore.springboot4:elasticore-springboot4` |
+| Maven plugin | `io.elasticore:elasticore-maven-plugin` |
 | Gradle plugin | `io.elasticore:elasticore-gradle-plugin`, and the marker `io.elasticore:io.elasticore.gradle.plugin` that `id 'io.elasticore'` resolves |
 
 ## Cutting a release
@@ -55,7 +56,7 @@ each number as a number, so every 3.1 version sorts after every 3.0 one: `3.0.26
    git push origin v3.0.261020
    ```
 4. The workflow waits for approval when the `release` environment asks for one. It stops unless the tag and both
-   versions in `gradle.properties` agree, the history has the section, no fragment is left in `changes/`, `docs/releases/{version}.md` exists, and the commit is on `main` or a `release/*`
+   versions in `gradle.properties` agree (unless the release is on GitHub only, below), the history has the section, no fragment is left in `changes/`, `docs/releases/{version}.md` exists, and the commit is on `main` or a `release/*`
    branch.
 5. Central validates the upload. By default the deployment then waits at
    [central.sonatype.com/publishing/deployments](https://central.sonatype.com/publishing/deployments): check it, then
@@ -73,6 +74,27 @@ publishes nothing: fix the cause and move the tag to the fixed commit -
 `git tag -f -a v{version} -m "..." <commit>` and `git push --force origin v{version}`. If a run fails after the
 upload, drop that deployment on central.sonatype.com before running again. An `AUTOMATIC` deployment cannot be
 dropped once it is publishing.
+
+Every GitHub release also carries `elasticore-{version}-repository.zip`: the signed bundle, which is a Maven
+repository of that version - the three libraries, the Maven plugin, the Gradle plugin and its marker, each with its POM,
+sources, javadoc and SBOM. A build that cannot reach Maven Central takes it from there.
+
+## A release on GitHub only
+
+Maven Central limits how many files an organization publishes in a month, and one release is about 300 files. When the
+month's limit is reached, or a fix cannot wait for Central, release on GitHub only. The release commit decides it:
+
+- `elasticoreReleasedVersion` set to the release version: Maven Central and GitHub, as above.
+- `elasticoreReleasedVersion` left at the last version on Maven Central: GitHub only. The README and the guides keep
+  naming that version, so they never name one Central does not have. Everything else in the release commit is the
+  same.
+
+A release on GitHub only is built, checked and signed as always; the workflow uploads nothing to Central and publishes
+the GitHub release at once. Its notes say the version is not on Maven Central and show how to use the attached
+repository zip. No setting changes.
+
+A version released on GitHub only is never published to Maven Central later under the same number - its date has
+passed. The next Central release is a new version, and it carries the same changes.
 
 ## What the workflow needs
 
@@ -110,12 +132,12 @@ ORG_GRADLE_PROJECT_signingKey="$(cat signing-key.asc)" ORG_GRADLE_PROJECT_signin
 
 Every published artifact carries its SBOM, a CycloneDX 1.6 JSON file published next to the jar as
 `<artifactId>-<version>-cyclonedx.json` (classifier `cyclonedx`, extension `json`), signed like every other file, so
-`<artifactId>-<version>-cyclonedx.json.asc` is its detached signature. There are four: elasticore-base, the two
-runtime libraries and the Gradle plugin; the plugin marker is a POM only and has none. They are in
+`<artifactId>-<version>-cyclonedx.json.asc` is its detached signature. There are five: elasticore-base, the two
+runtime libraries, the Maven plugin and the Gradle plugin; the plugin marker is a POM only and has none. They are in
 `publishToMavenLocal`, in the Central bundle (which refuses a jar without its SBOM), on Maven Central, and attached to
 the GitHub release with their signatures - the Release workflow takes them from the signed bundle.
 
-How they are made (`gradle/publishing.gradle`, applied by all four builds):
+How they are made (`gradle/publishing.gradle`, applied by all five):
 
 - The CycloneDX Gradle plugin (`org.cyclonedx.bom`, version in the root `build.gradle` and in the plugin build's
   `build.gradle` - bump both) writes the bill from the resolved `runtimeClasspath`, the dependencies the POM declares

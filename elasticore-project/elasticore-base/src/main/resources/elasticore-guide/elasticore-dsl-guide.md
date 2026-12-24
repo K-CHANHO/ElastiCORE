@@ -95,6 +95,11 @@ entity:
 **How the `--` comment parser works**
 - Simple form (`-- text`) -> generates an `@label(text)` annotation
 - Extended form (`-- label | desc`) -> generates two annotations, `@label(label)` + `@desc(desc)`
+- **On the `meta:` line** the text describes the entity: `meta: entity @expose -- Repair order | One row for each repair`. The label is
+  its title on a screen (`XxxMeta` of the TypeScript client). A longer description goes after ` | ` or on a line of its own beside `meta:`,
+  `desc: One row for each repair` - `desc:` wins where both are there. From 3.1.0 it is the description of the controller's OpenAPI tag and,
+  after the label, of the dataset in the semantic model (`ossie-export`). `desc:` is not the label: an entity with a description alone has no
+  title, and the build names it.
 - The text is taken as written, whatever it holds: `=`, `,` and parentheses are part of it, never parameters.
   `-- term in months (1 = to the same day of the next month, or its last day)` is that whole label.
 - **YAML reads the line before the DSL does.** Two things in a label break it unless the whole value is quoted:
@@ -174,7 +179,7 @@ What it generates:
    ```
    It is not written when the file already imports or declares that name (a field of a type called `ItemMeta`).
 3. **The Apache Ossie semantic model** - the translations are the field's (and the dataset's) `ai_context.synonyms`,
-   after the `@terms` words, so a question in that language finds the same field. The `description` stays the `--` label.
+   after the `@terms` words, so a question in that language finds the same field. The `description` stays the `--` label (a dataset's: with its description).
 
 Not translated, they stay in the domain's language: Javadoc, `@Schema(description)`, `@Comment`, the database column
 comments and a check's default sentence (`"<label> is not in the expected form"`) - translate a response's sentences with
@@ -710,8 +715,10 @@ public void cancel() {
 | `has no states:; it is stamped only by an entity that extends` | Layered: a `@stamp` on an entity without `states:` | Stamped only by an entity that `@extend`s it and moves into the state |
 
 Warnings are collected under `[elcore3] DSL validation warnings:` at the end of the `elcore3` output. The build does not stop, so
-be sure to check this list after generation. If a lifecycle is dropped, the command goes back to an abstract method, and the behavior class gets the
-skeleton that throws again (merged into an edited one): the project builds, and the command answers 500 until you fix the lifecycle or write the rule.
+be sure to check this list after generation. Each starts with its place (3.1): `src/main/resources/blueprint/shop/order.yml:42: [shop] ...`,
+the path from the project and the line - or nothing, where it is about more than one line or the line is not certain.
+If a lifecycle is dropped, the command goes back to an abstract method, and the behavior class gets the skeleton that throws
+again (merged into an edited one): the project builds, and the command answers 500 until you fix the lifecycle or write the rule.
 A behavior class the merge does not reach (`KEPT(yours ...)`, `SKIP(user-owned)`, `merge = false`) gets no skeleton, and the compiler names the missing method.
 
 #### 9. In layered: the lifecycle in the CoreService
@@ -803,6 +810,7 @@ metrics:
   averageOrder:    revenue / orderCount @terms(AOV, 객단가) -- Average amount per order
   shippedOrders:   count(PurchaseOrder) where status = SHIPPED -- Shipped order count
   customerCount:   count(Customer) where role = USER -- Customer count (administrators excluded)
+  ordersPerCustomer: orderCount / customerCount -- Orders per customer (two entities)
   liveOrders:      count(PurchaseOrder) where status in (PLACED, SHIPPED) -- Orders in a listed status: one added later is not counted until it is listed
   otherOrders:     count(PurchaseOrder) where status not in (CANCELLED) -- Orders in any other status
   finishedOrders:  count(PurchaseOrder) where status = SHIPPED or status = CANCELLED -- Finished orders
@@ -815,13 +823,13 @@ metrics:
 | How to write | Meaning | Ossie SQL |
 |---|---|---|
 | `sum(Entity.field)` / `avg` / `min` / `max` | Aggregate a field of one entity | `SUM(total)` |
-| `count(Entity)` / `count(Entity.field)` | Number of rows / number of rows with a value | `COUNT(order_id)` (the key column, never null - in a metric of two entities it still says which dataset is counted) / `COUNT(total)` |
+| `count(Entity)` / `count(Entity.field)` | Number of rows / number of rows with a value | `COUNT(order_id)` (the key column, never null) / `COUNT(total)` |
 | `count(distinct Entity.field)` | Number of different values, nulls not counted. `distinct` goes only with `count` and needs a field; `sum(distinct …)` is refused | `COUNT(DISTINCT customer_id)`, with `where` `COUNT(DISTINCT CASE WHEN … THEN customer_id END)` |
 | `… where field != value and field >= value` | Conditions (`=`, `!=`, `<`, `<=`, `>`, `>=`), joined with `and` | `SUM(CASE WHEN … THEN … END)` |
 | `… where field in (A, B)` / `not in (A, B)` | A list of values, each read as a single value is | `status IN ('PLC', 'SHP')` |
 | `… where a = 1 or b = 2`, `(a = 1 or b = 2) and c = 3`, `not (a = 1)` | `or`, with `and` binding tighter as in SQL. Parentheses group, and `not` goes before a parenthesis | `(… OR …) AND …`, `NOT (…)` |
 | Value | A number, `'text'` (a `'` inside is `''`), `true`/`false`, **an enum constant name** (converted to the stored value: the `@db` code `'CAN'`, the name if `@jpa:Enumerated(STRING)`, the ordinal `2` if neither) | |
-| `metricA / metricB` (`+ - * /`) | Calculate between metrics declared earlier. Division never divides by 0, and count / count gives a decimal | `(…) / NULLIF((…), 0)` |
+| `metricA / metricB` (`+ - * /`) | Calculate between metrics declared earlier. Division never divides by 0, and count / count gives a decimal | Of one entity `(…) / NULLIF((…), 0)`, of two `AGG(PurchaseOrder.revenue) / NULLIF(AGG(Customer.customerCount), 0)` |
 | `@terms(sales, 매출액)` | Business terms and synonyms | `ai_context.synonyms` |
 | `-- Revenue` | Description | `description` |
 
@@ -832,7 +840,8 @@ metrics:
   `ratio: "shippedOrders / orderCount -- Shipped ratio: shipped / total"`.
 - A metric over one entity, also arithmetic over that entity's metrics, goes in that entity's dataset and names its columns alone, as the table shows:
   a BI or AI tool names it `PurchaseOrder.revenue`. Arithmetic over the metrics of two entities (`orderCount / customerCount`) goes in the model's
-  `metrics`, on columns named with their dataset (`PurchaseOrder.order_id`). See "Where a metric goes" in the rule guide.
+  `metrics` and reads each one by that name, `AGG(PurchaseOrder.orderCount)`, so what an order count is stays written once. See "Where a metric goes" in the rule guide.
+- `AGG(…)` is from 3.1.0-rc6. Earlier versions repeated both metrics in full there. The numbers are the same.
 - A line that cannot be read (an entity or field that does not exist, a constant the enum does not have, a metric declared later, an unquoted value on a field that is not an enum, parentheses that do not balance, an empty `in ()`, an `or` or `and` with nothing on one side, `sum(distinct …)`) is dropped at generation
   with the warning `[ossie] [domain] metric name: … ; it is left out.` - it does not guess and export. So is a metric over one entity named like
   a column of that entity, in any case (`total`, `Status`): rename the metric.
@@ -868,7 +877,7 @@ Verification: the Pet Store `MetricsTest` places, ships and cancels orders, and 
 | Field | `@password` | Stored only as a hash, absent from responses and search |
 | Field | `@safe(basic)` / `@safe(relaxed)` | On an `html` field: the jsoup safelist it is kept to before every write (basic when unsaid) |
 | Field | `@plain(contentText)` | On an `html` field: the long text field that keeps its text without tags; no request writes it |
-| Field | `@encrypt` / `@encrypt(digits)` | A string kept encrypted in its column (AES-256-GCM, `v1:...`), the value in the API; with `@search(eq)` found by a blind index (`phone_bidx`) of the trimmed value - of its digits with `(digits)`. Equality only - like, range and in stop the build. Keys: `elasticore.crypto.*` (annotation guide, env guide). JPA, Kotlin, MyBatis; not MongoDB |
+| Field | `@encrypt` / `@encrypt(digits)` | A string kept encrypted in its column (AES-256-GCM, `v1:...`), the value in the API; with `@search(eq)` found by a blind index (`phone_bidx`) of the trimmed value - of its digits with `(digits)`. Equality only - like, range and in stop the build. In a value object (`@embeddable`) the field is kept encrypted too, and not searched (a search of it stops the build). Keys: `elasticore.crypto.*` (annotation guide, env guide). Your own cipher (3.1.0): `policy=name` for the Spring `TextEncryptor` bean of that name, or the only bean where no key is set; `length=400` for the column. JPA, Kotlin, MyBatis; not MongoDB |
 | Field | `@login` | With `@password`, generates `authenticate(login, password)`. Must be unique (automatic with `@signin`, otherwise `@unique` - a DSL warning if missing) |
 | Field | `@role` | The role that the sign-in of `@signin` puts in the session (the `role` field if absent). Only an enum or string with `@access(admin)` - otherwise it signs in without a role and gives a DSL warning |
 | Field | `@snapshot(item.unitCost)` | Copies the value of the referenced row once |
@@ -924,7 +933,7 @@ Ossie has only 10 DataTypes: `String`, `Integer`, `Decimal`, `Float`, `Boolean`,
   (`TypeRoundTripTest`; `html`, which a write cleans, and `text` - its `contentText` - by `board`'s `BoardHtmlTest`:
   the module lists Oracle, which has no TEXT, so `reading.yml` holds no `text` field). In earlier versions, `timestamp`, `clob`, `json`, `blob` and `decimal` (without a size) were
   written into the entity as the DSL word itself (`private timestamp at;`) and did not compile - fixed in 3.0.260925.
-- The table is based on the 3.0 rule engine (`elcore3`). The output of the 2.x generator (`elcore`) has not changed
+- The table is based on the 3.0 rule engine (`elcore3`). The output of the 2.x generator has not changed
   (`timestamp` is `Instant` in 2.x too). `clob` / `blob` are text / bytea on PostgreSQL, clob / blob on Oracle - in the row, not a `@Lob` (before 3.0.261116-rc16; PostgreSQL kept only its number).
 
 ### Value types (Value) - 3.0
@@ -957,7 +966,7 @@ stock.setOnHand(stock.getOnHand().minus(qty));   // 422 if it runs short
   as a service loader (no extra setting). On a DDD root, the check at save time is the same.
 - `@default(0)` becomes `Money.of("0")` / `Quantity.of(0)`.
 - A signed change (+ for receiving, - for shipping out) is not a quantity, so keep it as `int`.
-- It is only for the 3.0 rule engine (elcore3). The 2.x generator (elcore) does not attach the converters.
+- It is only for the 3.0 rule engine (elcore3). The 2.x generator does not attach the converters.
 
 ### Collection/array types
 > **Works in:** JPA, MyBatis (mode: mybatis) · **Not in:** MyBatis (mode: mybatis) for a collection of values (`List<String>`, `int[]`, `string[]`), `Map` and `HashMap` - only an entity collection with `mappedBy` (stops the build)
@@ -1019,7 +1028,7 @@ dto:
 | Annotation | Description |
 |-----------|------|
 | `@ref(field.path)` | References a field of a nested entity |
-| `@view(cru)` | Sets JsonView field visibility (c=create, u=update, r=read) |
+| `@view(cru)`, `@view(create,read)` | The operations a field is part of (c=create, u=update, r=read); without read it is in no answer. In force with `@jsonview` |
 | `--` (value) | Excludes the field from the template |
 
 ### DTO example
@@ -1094,7 +1103,7 @@ enumeration:
       SUSPENDED: S,Suspended
 ```
 
-> **A value must fit its field.** `CANCELLED: CXL,Cancelled` with `code: string(2)` stops the build. `elcore` (2.x code) says
+> **A value must fit its field.** `CANCELLED: CXL,Cancelled` with `code: string(2)` stops the build. The 2.x generator says
 > `[shop] enum OrderStatus.CANCELLED: field 'code' value 'CXL' (length 3) exceeds max length 2`; `elcore3` (3.0 code; up to 3.0.261119 only a warning)
 > says the same with `Make field 'code' at least 3 characters long or shorten the value.` after it. A value the line leaves out is filled with the constant's name, and said so: `field 'code' has no value on the line, so the constant's name 'CANCELLED' (length 9) stands in ...`.
 

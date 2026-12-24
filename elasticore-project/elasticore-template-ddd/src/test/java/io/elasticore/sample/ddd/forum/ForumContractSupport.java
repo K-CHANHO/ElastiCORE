@@ -211,7 +211,7 @@ public abstract class ForumContractSupport {
         return MockMvcRequestBuilders.post(path).contentType(MediaType.APPLICATION_JSON).content(json(body));
     }
 
-    /** An update of the row by its key alone: nothing changes, and who may change it is asked all the same. */
+    /** An update of the row the body names by its key: a let-in case sends the key alone, a refused one the model's row where the model makes the rows. */
     protected MockHttpServletRequestBuilder updating(String path, Object body) {
         return MockMvcRequestBuilders.put(path).contentType(MediaType.APPLICATION_JSON).content(json(body));
     }
@@ -291,6 +291,28 @@ public abstract class ForumContractSupport {
             }
         }
         return keys;
+    }
+
+    /**
+     * The row as the application itself reads it - no session, every check passes - as its status and body.
+     * A refused write is read back to claim that the access check comes before any write. Being @Transactional,
+     * this class makes the refused request and the read share the test's transaction, rolled back at the end:
+     * the read also sees a write that production would roll back with the refusal. Under JPA it shares the
+     * persistence context too, so it sees a change made before the refusal, flushed or not - except one made
+     * inside the generated try of an update or a command and not yet flushed: the service's catch reads that
+     * row again (RefusedWrite.discard) before the read, the case it exists for, and the test passes. A change
+     * made outside that try (a delete, the mapping moved before it), a flushed JPA update or a MyBatis
+     * statement is seen; production rolls the transaction back with the refusal either way.
+     */
+    protected String readAsTheSystem(MockHttpServletRequestBuilder builder) throws Exception {
+        MvcResult result = asSystem(builder);
+        return result.getResponse().getStatus() + " " + body(result);
+    }
+
+    /** The request was refused, and the row reads as it did before (readAsTheSystem): a row there to read, the same. */
+    protected void assertUnchanged(String before, MockHttpServletRequestBuilder again) throws Exception {
+        Assertions.assertTrue(before.startsWith("2"), () -> "the row could not be read before the request: " + before);
+        Assertions.assertEquals(before, readAsTheSystem(again), "the write was refused, but the row is not as it was");
     }
 
     // ---- the fields checked through an update (a row made your way)

@@ -22,7 +22,7 @@
    절에 나옵니다. 항목은 모델에서 나오므로, 이미 3.1 로 빌드한 프로젝트에도 다시
    나옵니다. 한 번 처리했으면 더 할 것은 없습니다. 점검은 Java 프로젝트를 읽습니다. Kotlin 프로젝트는
    `./gradlew elcoreValidate` 가 빌드가 바꿀 파일을 나열합니다.
-3. **빌드.** `./gradlew build`. 컴파일되지 않는 것(첫 항목)을 고치고, `CONFLICT` 를 하나씩 풀고, `KEPT` 줄이 가리키는 것을
+3. **빌드.** `./gradlew build`. 컴파일되지 않는 것(처음 두 항목)을 고치고, `CONFLICT` 를 하나씩 풀고, `KEPT` 줄이 가리키는 것을
    손으로 옮깁니다. "DSL no longer read since 3.1" 아래의 알림은 빌드를 실패시키지 않습니다.
 4. **테스트.** 테스트를 돌리고 클라이언트에서 API 를 불러 봅니다. 소스를 `.elasticore/generated-base.zip` 과 함께 커밋합니다.
 
@@ -42,6 +42,21 @@
 필드가 `html` 이 되기 전에 저장된 값은 바뀌기 전까지 다시 정리하지 않습니다. 마크업을 원하는 대로 다루려면 이 쌍을
 오버라이드합니다(애너테이션 가이드 "html / @safe / @plain"). **3.0 의 동작:** 설정은 없습니다. 이 쌍이 3.0 이 하던 일을 하고,
 바뀌지 않은 필드를 다시 정리하지 않는 것에도 설정은 없습니다.
+
+### CoreService: searchCondition·shown (CoreService: searchCondition and shown)
+
+**누구:** 서비스가 있는 모든 엔티티(#394, #178). **보이는 것:** CoreService 에 `searchCondition`, `shown`, `shownInList` 가
+생깁니다. `XxxService` 가 override 할 자리입니다(`elasticore-dev-guide.md` 의 "모든 검색에 조건을 더하기", "행마다 무엇을
+보일지"). override 하기 전에는 아무 일도 하지 않습니다: 같은 행이 나오고 같은 응답이 갑니다. MyBatis 에서는 매퍼와 그 XML 이,
+MyBatis 나 MongoDB 를 쓰는 ddd·hexagonal 에서는 쿼리 포트와 어댑터가 함께 바뀝니다.
+**할 일:** `XxxService` 에 이 이름의 메서드가 이미 있을 수 있습니다:
+- 매개변수가 같으면: 이제부터 CoreService 가 그것을 부릅니다. dev 가이드가 그 이름에 대해 말하는 일을 한다면 두고, 아니면
+  이름을 바꾸세요. Java 에서 `private` 이거나 `static` 이거나 반환 타입이 다르면 컴파일되지 않고, Kotlin 에서는 `override` 가 필요합니다;
+- 매개변수가 다르면: 오버로드라 컴파일됩니다.
+매퍼의 `findBySearch`·`countBySearch` 나, 검색 DTO 로 쿼리 포트의 `findAll`·`count` 를 부르는 코드는 전처럼 컴파일됩니다. 다만
+Java 코드가 Kotlin 매퍼를 부르면 조건도 넘겨야 합니다(없으면 `null`). 그런 포트를 직접 구현한 클래스는 새 메서드를 써야 하고,
+옛 메서드에 건 Mockito 스텁은 더 이상 서비스가 부르는 것이 아닙니다.
+**3.0 의 동작:** 하나도 override 하지 않으면 됩니다.
 
 ### gRPC 클라이언트: 다시 DTO 클래스 (gRPC client: the DTO classes again)
 
@@ -230,6 +245,20 @@ characters`)는 속성 이름 대신 응답 언어의 필드 라벨을 말합니
 
 ### 작은 변경 (Smaller changes)
 
+- `@default` 가 있는 필드(3.0.261221 이후의 3.0 릴리스도 같음): 엔티티의 DTO 는 빈 채로 시작하고, 기본값은 행을 만들 때
+  들어갑니다. 필드를 보내지 않은 수정은 저장된 값을 그대로 둡니다. 전에는 기본값으로 덮어썼으니, 일부 필드만 보내는 수정이 지나간
+  행을 확인하세요. `new ItemDTO().getStock()` 은 `null` 이고, Kotlin 의 필수 필드는 `Int?` 로 선언됩니다: 새 DTO 에서
+  기본값을 읽던 코드는 엔티티에서 읽습니다(`elasticore-annotation-guide.md` 의 "@default").
+- JPA 에서 양 끝을 준 `date` 검색(같은 릴리스들): `To` 다음 날의 행이 더는 답에 들어가지 않습니다. 이를 피하려고 `To` 를
+  하루 앞당겨 보내던 쪽은 그 처리를 뺍니다.
+- `./gradlew elcore`(같은 릴리스들)는 빌드가 생성하는 코드를 생성합니다. 전에는 모든 프로젝트에서 2.x 생성기였습니다. 손으로 쓴
+  `elcore` 태스크는 3.0 코드가 있는 프로젝트에서 멈추고 그렇게 알립니다: 플러그인의 태스크를 씁니다.
+- DSL 경고와 모델 점검 실패는 블루프린트 파일과 줄로 시작하고(#527), `validate.md` 에 경고 목록이 나옵니다.
+  `[domain]` 으로 시작하는 줄을 찾던 스크립트는 `file.yml:12: ` 뒤에서 찾거나 `validate.json` 을 읽습니다.
+- JPA 의 `updateBySpecification(dto, searchDTO)` 는 검색 DTO 에 조건이 하나도 없으면 모든 행을 수정했습니다. 이제 MyBatis,
+  MongoDB 처럼 거절합니다: `IllegalArgumentException: Update condition is missing. Full table update is not allowed.` 이 메서드는
+  직접 쓴 코드만 부릅니다. 정말 모든 행을 수정하려면 그렇게 적습니다: `updateBySpecification(dto, (r, q, cb) -> cb.conjunction())`,
+  Kotlin 은 `updateBySpecification(dto, Specification { _, _, cb -> cb.conjunction() })`.
 - 검색의 페이지 거절(#469): 0 보다 작은 페이지 번호, 1 보다 작거나 검색의 상한보다 큰 페이지 크기는 `bad-request` 대신
   `code: page.number-min`, `page.size-min`, `page.size-max` 로 답합니다. 상태(400), 제목, 영어 `detail` 은
   그대로입니다. 거기서 `bad-request` 로 분기하던 클라이언트는 새 코드를 봐야 합니다.
@@ -265,7 +294,7 @@ characters`)는 속성 이름 대신 응답 언어의 필드 라벨을 말합니
 
 ```gradle
 - implementation      'io.elasticore:elasticore-base:2.2.260703'
-+ implementation      'io.elasticore:elasticore-base:3.0.261220'
++ implementation      'io.elasticore:elasticore-base:3.0.261207'
 ```
 
 **생성되는 소스 코드는 바뀌지 않습니다** - 2.x 의 결함을 고친 몇 곳만 다르고, 그 목록은
@@ -308,8 +337,8 @@ elasticore {
 3.0 이 더 만들지 않는 생성 파일은 지워지지만, 남는 소스가 아직 쓰는 것은 남기고 어느 파일이 쓰는지 알립니다
 (`... is no longer generated, but ... still uses it - kept`) - 아래 표의 "서비스·리포지토리" 를 보십시오.
 애플리케이션 클래스에 `@ElastiCore` 를 붙여 생성하던 프로젝트는 옮길 때 그것을 지웁니다(`annotationProcessor` 의
-elasticore-base 도) - 남겨 두면 컴파일할 때마다 2.x 생성기가 2.x 코드를 다시 써서 3.0 코드와 섞이고, 병합은 그것을
-개발자의 편집으로 받습니다.
+elasticore-base 도) - 컴파일할 때마다 2.x 생성기를 돌리기 때문입니다. 3.0 코드 위에는 쓰지 않고 그 까닭을 알리며 컴파일이 실패합니다(3.0.261221 까지는
+2.x 코드를 다시 썼고, 병합은 그것을 개발자의 편집으로 받았습니다). 손으로 쓴 `elcore` 태스크도 똑같이 거절됩니다: 플러그인의 것을 쓰십시오.
 레이어드 Java 의 v3 번들(`jpa-springboot-v3`)은 2.x 번들에 없는 규칙을 더 씁니다 - `@access`·`@owner` 접근 검사
 (`jpa-service-access`), 오류 코드가 있는 거절 응답(`spring-api-errors`), 서버가 정하는 필드의 쓰기 보호
 (`jpa-write-guard`). 검색에서는 `like` 가 대소문자를 무시하고 `gt`·`gte` 같은 키워드가 기호와 같아집니다. `@fetchjoin` 연관은 2.x 처럼 페이지
@@ -437,8 +466,9 @@ elasticore:
      포함) - 그 엔티티에 먼저 `@repository`(또는 `@service`·`@expose`)를 적습니다;
    - 고친 파일 중 충돌할 것, 그대로 둘 것, 2.x 코드로 남을 것(base 확인 안 됨);
    - 더 써 넣은 파일에서 병합이 빼 버릴 import;
-   - "Also" 절에: 새 `<Domain>ApiErrors` 가 먼저 답하게 될, 직접 쓴 `@RestControllerAdvice`, 그리고
-     DTO 의 `@readonly`·`@noinput` 필드에 값을 넣는 직접 쓴 줄(둘 다 아래 표).
+   - "Also" 절에: 새 `<Domain>ApiErrors` 가 먼저 답하게 될, 직접 쓴 `@RestControllerAdvice`,
+     DTO 의 `@readonly`·`@noinput` 필드에 값을 넣는 직접 쓴 줄, 그리고 `List` 에서 `Page` 로 바뀌는 `findBySearch` 를
+     부르는 직접 쓴 줄(모두 아래 표).
    모델 검사가 모델을 거절하거나 파일을 생성하지 못하면 점검은 빌드가 멈출 곳에서 멈춥니다: 보고서 맨 위
    ("The check did not finish")에 이유가 있고, 태스크는 첫 이유를 말하며 실패합니다.
    DSL 을 고치고, 첫 절에 남는 것이 없을 때까지 점검을 다시 돌립니다.
@@ -455,6 +485,7 @@ elasticore:
 | 무엇이 | 2.x 코드 | v3 코드 | 할 일 |
 |---|---|---|---|
 | 서비스·리포지토리가 생기는 엔티티 | 키가 있으면 `XxxRepository`, `@template`·`@searchable` DTO 가 있으면 `XxxCoreService`·`XxxService`·컨트롤러까지 (`@service`·`@expose` 없이도) | `@expose`(컨트롤러까지), `@service`(컨트롤러 없이), `@repository`(리포지토리와 `helper.getXxx()` 만, 3.0.261113-rc13 부터) 를 적은 엔티티만 | 그 엔티티의 줄에 `@expose` 를 적습니다(2.x 처럼 컨트롤러까지 - 고치지 않은 컨트롤러는 3.0 것으로 바뀝니다). 직접 쓴 코드가 `helper.getXxx()` 로만 읽고 쓰는 엔티티는 `@repository` - 서비스·API 없음. 아무것도 적지 않으면 그 엔티티의 2.x 서비스·리포지토리는 쓰는 곳이 없어질 때 지워집니다 |
+| `@expose` 도 `@service` 도 없는 엔티티의 CoreService `findBySearch(searchDTO)` 와 `POST .../search` | `List` 와 JSON 배열 - 찾은 행 전부 (`@pageable` 이 있거나 검색 DTO 에 `pageSize` 가 있을 때만 `Page`). `@expose` 나 `@service` 가 있으면 2.x 도 `Page` | 엔티티에 `@expose` 나 `@service` 를 적고 나면(윗줄) `Page`, 응답은 행이 `content` 에 든 페이지 객체 | 행이 전부 필요한 곳은 `List` 를 돌려주는 `listBySearch(searchDTO)` 를 부릅니다. `findBySearch(...)` 의 반복문이나 `.stream()` 은 그대로 컴파일되면서 첫 페이지만 봅니다. 배열을 읽는 클라이언트가 있으면 컨트롤러의 `search` 가 서비스의 `listBySearch(searchDTO)` 를 돌려주게 합니다(`hexagonal` 에서는 컨트롤러가 쓰는 유스케이스에 이 메서드가 없으므로 서비스를 주입합니다). 부르는 줄과 해당 컨트롤러는 `elcoreMigrationCheck` 가 알려 줍니다(3.1.0 부터, 엔티티에 표시를 적은 뒤) |
 | env.yml 에 `table.prefix: el_` 이 있고 `@table(note)` 를 쓴 엔티티 | `@table` 이름 앞에 접두어: `el_note` (`@table(el_def)` 는 `el_el_def`) | 3.0.261116-rc16 부터 같음. 3.0.261115-rc15 까지의 v3 는 `@table` 이름만 썼음(`note`): 실행 중 `relation "note" does not exist` | 할 일 없음. 그 버전 때문에 `@table` 을 접두어까지 넣어 고쳤다면(`@table(el_note)`) 되돌립니다(`@table(note)`). 접두어로 시작하는 `@table` 과 그 테이블 이름(`el_el_...`, 2.x DB 라면 맞는 이름)은 `elcoreMigrationCheck` 가 알려 주고, 빌드는 경고하지 않습니다 |
 | `clob`·`blob`, 또는 손으로 넣은 `@Lob` | `clob` 은 매핑되지 않음(`text` 를 씀) | 3.0.261116-rc16 부터 행 안의 긴 문자열·바이트(PostgreSQL text·bytea). 3.0.261115-rc15 까지는 `@Lob`: PostgreSQL 은 값을 따로 두고 컬럼에 번호(oid)만 남기며, `ddl-auto: validate` 는 `text` 컬럼을 거절 | PostgreSQL 에서 `String` 에 손으로 넣은 `@Lob` 은 지우고, 그동안 쓰인 행은 text 컬럼으로 옮깁니다(`lo_get(oid)`) |
 | 키를 받는 엔티티 생성자 | `new Order(id)` | 없음 (기본 생성자만) | 연관에 넣을 참조는 `repository.getReferenceById(id)`, 테스트 데이터는 기본 생성자와 setter 로 만듭니다 |
@@ -465,10 +496,12 @@ elasticore:
 | CoreService 의 `withJoinFetches()` | 모든 CoreService 에 - 가져올 연관이 없으면 아무 조건도 더하지 않는 빈 Specification | 가져올 연관(`@fetchjoin`·`table.autoJoin`)이 있는 엔티티에만 | 연관이 없는 엔티티의 확장 서비스가 부르면 컴파일되지 않습니다. 2.x 에서도 아무것도 하지 않던 호출이므로 `.and(withJoinFetches())` 를 지웁니다 |
 | `@writeonly`·`@nooutput` 값 | 엔티티 → DTO 로 복사 (JSON 응답에서만 빠짐) | 복사하지 않음 | 서버 코드에서 그 값이 필요하면 엔티티에서 읽습니다 |
 | 직접 쓴 코드가 `save`·`update` 전에 DTO 에 넣는 `@readonly`·`@noinput` 값 | DTO → 엔티티로 복사되어 저장됨 | 복사하지 않음: 서버가 정하는 값이라 DTO 에 넣은 값은 오류 없이 버려짐 | 확장 서비스의 `beforeSave(entity, request)` 에서 엔티티에 넣습니다(아래). DTO 에 그런 setter 를 부르는 직접 쓴 줄은 `elcoreMigrationCheck` 가 알려 줍니다 |
+| 엔티티의 DTO 필드에 적은 `@default` | DTO 가 기본값으로 시작함: `new OrderDTO().getQty()` 는 기본값이고, 그 필드를 보내지 않은 수정은 저장된 값을 기본값으로 되돌림 | DTO 는 빈 채로 시작함: 생성은 기본값을 저장하고, 수정은 저장된 값을 그대로 둠 | 직접 쓴 코드가 새 DTO 에서 기본값을 읽는다면 엔티티에서 읽습니다 (`elasticore-annotation-guide.md` 의 "@default") |
+| 양 끝을 준 `date` 검색 (`@search(between)`, 그리고 `@expose` 의 모든 `date`) | `To` 다음 날의 행도 답함 | `From` 부터 `To` 까지의 날을 답함 | 호출하는 쪽이 이를 피하려고 `To` 를 하루 앞당겨 보낸다면 그 처리를 뺍니다 |
 | CoreService `save(dto)` | 키가 이미 있으면 그 행을 덮어씀 | 먼저 Bean Validation (`ConstraintViolationException`), 키가 이미 있으면 `DuplicateKeyException` | 있는 행은 `update(dto)` 로 바꿉니다 |
 | CoreService `update(dto)` | 검증 없음 | 먼저 Bean Validation (기본은 보낸 값만) - 없는 키보다 검증 오류가 먼저 납니다 | |
 | CoreService `delete(searchDTO)` | 조건으로 한 번에 지움 (bulk DELETE) | 찾은 행을 하나씩 지움 - 엔티티 리스너와 cascade 가 동작합니다 | |
-| CoreService `updateBySpecification` | 한 번의 bulk UPDATE | 행마다 읽어 매퍼로 바꾸고 저장 - 버전·감사 필드·`beforeSave` 가 적용됩니다 | |
+| CoreService `updateBySpecification` | 한 번의 bulk UPDATE | 행마다 읽어 매퍼로 바꾸고 저장 - 버전·감사 필드·`beforeSave` 가 적용됩니다; 조건이 하나도 없는 검색 DTO 는 거절합니다(3.1.0) | |
 | `@Order` 없이 직접 쓴 `@RestControllerAdvice`·`@ControllerAdvice` (오류 봉투, 모든 예외 처리) | 모든 컨트롤러에 답함 - 2.x 는 advice 를 쓰지 않음 | 엔티티를 노출하는 도메인마다 컨트롤러 옆(`control`, 없으면 `service`)에 `<Domain>ApiErrors` 가 `@Order(Ordered.LOWEST_PRECEDENCE - 1)` 로 생김: 그 패키지와 그 아래의 컨트롤러에는, 직접 쓴 것까지, 이것이 먼저 답함 - 직접 정한 상태·본문 대신 404·409·400 problem 본문 | 지금 답을 지키려면 그 advice 에 `@Order(Ordered.LOWEST_PRECEDENCE - 2)` 를 붙이거나, `suppress: [spring-api-errors]` 로 그 파일을 끕니다(`elasticore-ddd-customize-guide.md`). 그러면 먼저 답하는 `@ExceptionHandler(Exception.class)` 가 `BadRequestException`(범위를 벗어난 페이지·정렬)도 받는데, 이것은 받는 처리기가 없을 때만 400 입니다: 400 으로 답하는 처리기를 둡니다. 그런 advice 는 `elcoreMigrationCheck` 가 하나씩 알려 줍니다 |
 
 `save(dto)` 전에 직접 쓴 코드가 DTO 의 `@readonly`·`@noinput` 필드에 넣던 값은 확장 서비스(여기서는 `DeptService`)에서
@@ -491,7 +524,7 @@ v3 CoreService 는 다른 메서드를 부르므로(`deleteById` 는 `findById` 
 `publisher.rules` 줄을 지우면 됩니다. 플러그인을 쓰는 레이어드 Java 프로젝트가 2.x 코드로 돌아가려면
 `elasticore { output = 'v2' }` 를 적습니다. 그 외에 되돌릴 것은 없습니다 - 다만 병합이 켜진 기본값에서 3.0 코드의 생성
 파일에는 첫 줄 `//ecd:` 가 없어서, 2.x 생성기는 그 파일들을(컨트롤러·확장 서비스까지) 2.x 코드로 덮어씁니다. 그 안에서
-고친 내용은 git 에서 옮겨 오십시오.
+고친 내용은 git 에서 옮겨 오십시오. 2.x 생성기를 직접 부르는 태스크는 `-Delasticore.rules.v2=true` 로 그 선택을 알립니다.
 
 ---
 

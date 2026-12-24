@@ -22,7 +22,7 @@ DSL form does. They are in the order of how likely they break the build or a cli
    as removed. The items come from the model, so a project already built with 3.1
    sees them again; once done, they need nothing more. The check reads a Java project; for a Kotlin project,
    `./gradlew elcoreValidate` lists the files the build would change.
-3. **Build.** `./gradlew build`. Fix what does not compile (the first subsection), resolve each `CONFLICT`, and take over what
+3. **Build.** `./gradlew build`. Fix what does not compile (the first two subsections), resolve each `CONFLICT`, and take over what
    a `KEPT` line names. The notices under "DSL no longer read since 3.1" do not fail the build.
 4. **Test.** Run your tests and call the API from your clients. Commit the sources with `.elasticore/generated-base.zip`.
 
@@ -42,6 +42,21 @@ cleaned again. The entity keeps `cleanHtml()` for code of yours that calls it.
 A value stored before the field became `html` is not cleaned again until it changes. Override the pair to keep markup your
 way (the annotation guide, "html / @safe / @plain"). **The 3.0 behaviour:** no setting; the pair does what 3.0 did, and
 that an unchanged field is not cleaned again has no setting either.
+
+### CoreService: searchCondition and shown
+
+**Who:** every entity with a service (#394, #178). **What you see:** its CoreService gains `searchCondition`, `shown` and
+`shownInList`, for your `XxxService` to override (`elasticore-dev-guide.md`, "A condition of your own on every search" and "What
+each row shows"). They do nothing until they are overridden: the same rows are found and the same answers sent. Over MyBatis the
+mapper and its XML change with it, and under ddd and hexagonal over MyBatis or MongoDB the query port and its adapter.
+**What to do:** your `XxxService` may already have a method of one of these names:
+- the same parameters: the CoreService calls it from now on. Keep it if it does what the dev guide says of that name, otherwise
+  rename it. In Java it does not compile when it is `private`, `static` or returns another type; in Kotlin it needs `override`;
+- other parameters: an overload, which compiles.
+Code of yours that calls the mapper's `findBySearch` / `countBySearch`, or the query port's `findAll` / `count` with a search DTO,
+compiles as it did, but for Java code that calls a Kotlin mapper: it passes the condition as well (`null` for none). A class of
+yours that implements such a port has the new methods to write, and a Mockito stub of the old ones is no longer what the service
+calls. **The 3.0 behaviour:** override none of them.
 
 ### gRPC client: the DTO classes again
 
@@ -230,6 +245,20 @@ list you keep by hand on a screen can read it instead (`elasticore-dsl-guide.md`
 
 ### Smaller changes
 
+- A field with `@default` (also in the 3.0 releases after 3.0.261221): the DTO of an entity starts empty, and the default is
+  given where a row is made. An update that leaves the field out keeps what is stored, where it wrote the default over it - look
+  at the rows partial updates went over. `new ItemDTO().getStock()` is `null`, and in Kotlin a required one is declared `Int?`:
+  code of yours that reads the default from a new DTO reads it from the entity ("@default" in `elasticore-annotation-guide.md`).
+- A `date` searched with both ends, over JPA (the same releases): the rows of the day after `To` are no longer in the answer. A
+  caller that sent an earlier `To` to make up for them stops doing that.
+- `./gradlew elcore` (the same releases) generates the code the build does, where it was the 2.x generator in every project. An
+  `elcore` task written by hand stops at a project's 3.0 code and says so: use the plugin's.
+- DSL warnings and model check failures start with the blueprint file and line (#527), and `validate.md` lists the warnings.
+  A script that looks for a line starting with `[domain]` looks behind `file.yml:12: ` - or reads `validate.json`.
+- `updateBySpecification(dto, searchDTO)` over JPA, with a search that asks for nothing, updated every row. It is refused now, as
+  MyBatis and MongoDB refused it: `IllegalArgumentException: Update condition is missing. Full table update is not allowed.` Only
+  code of yours calls it. Where every row is what you mean, say so: `updateBySpecification(dto, (r, q, cb) -> cb.conjunction())`,
+  in Kotlin `updateBySpecification(dto, Specification { _, _, cb -> cb.conjunction() })`.
 - A search's page refusals (#469): a page number below 0, and a page size below 1 or above the search's maximum, answer
   `code: page.number-min`, `page.size-min` or `page.size-max` instead of `bad-request`; the status (400), the title and the
   English `detail` are unchanged. A client that keyed on `bad-request` there needs the new codes.
@@ -265,7 +294,7 @@ as they are.
 
 ```gradle
 - implementation      'io.elasticore:elasticore-base:2.2.260703'
-+ implementation      'io.elasticore:elasticore-base:3.0.261220'
++ implementation      'io.elasticore:elasticore-base:3.0.261207'
 ```
 
 **The generated source code does not change** - only a few places where a 2.x defect was fixed differ, and the list is in
@@ -307,9 +336,9 @@ domains at once (with `-Pdomain` it writes nothing and stops) - commit the
 controllers) belong to the developer, so if a 3.0 change overlaps your edited lines, the generator leaves the file as it is, with no conflict marker, and warns you to move the change by hand.
 Generated files that 3.0 no longer produces are deleted, but a file that the remaining sources still use is kept, and the generator reports which file uses it
 (`... is no longer generated, but ... still uses it - kept`) - see "Services and repositories" in the table below.
-A project that generated with `@ElastiCore` on the application class removes it when it moves (and elasticore-base in `annotationProcessor` too) - if you leave it, every compile
-makes the 2.x generator write 2.x code again, which mixes with the 3.0 code, and the merge takes that
-as a developer edit.
+A project that generated with `@ElastiCore` on the application class removes it when it moves (and elasticore-base in `annotationProcessor` too) - it runs the 2.x generator on every compile.
+Over the 3.0 code that is refused and the compile fails, saying so (up to 3.0.261221 it wrote 2.x code again,
+which the merge took as a developer edit). An `elcore` task written by hand is refused the same way: use the plugin's.
 The v3 bundle of layered Java (`jpa-springboot-v3`) uses more rules than the 2.x bundle - `@access`/`@owner` access checks
 (`jpa-service-access`), refusal responses with an error code (`spring-api-errors`), and write protection for fields the server decides
 (`jpa-write-guard`). In search, `like` ignores case, and keywords such as `gt` and `gte` become the same as the symbols. `@fetchjoin` associations are fetched with the root in a page
@@ -437,8 +466,9 @@ The v3 service up to 3.0.261028-rc3 did not fetch them, so it read the associati
      `helper.getXxx()` included - give those entities `@repository` (or `@service` / `@expose`) first;
    - files you edited that would conflict, be kept as yours, or stay the 2.x code (base not confirmed);
    - imports a merge would take out of a file you wrote more into;
-   - under "Also": an `@RestControllerAdvice` of yours that a new `<Domain>ApiErrors` would answer before, and the
-     lines of yours that set an `@readonly` / `@noinput` field on a DTO (both in the table below).
+   - under "Also": an `@RestControllerAdvice` of yours that a new `<Domain>ApiErrors` would answer before, the
+     lines of yours that set an `@readonly` / `@noinput` field on a DTO, and those that call a `findBySearch` that
+     turns from a `List` into a `Page` (all in the table below).
    If the model check refuses the model, or a file cannot be generated, the check stops where the build would: the
    report says why at its top ("The check did not finish"), and the task fails with the first reason.
    Change the DSL and run the check again until nothing in its first section is left.
@@ -455,6 +485,7 @@ show up at compile or test time. They are what actually came up when moving a pr
 | What | 2.x code | v3 code | What to do |
 |---|---|---|---|
 | Entities that get a service and repository | `XxxRepository` if it has a key; if it has a `@template` or `@searchable` DTO, also `XxxCoreService`, `XxxService` and the controller (even without `@service` or `@expose`) | Only entities that declare `@expose` (up to the controller), `@service` (without a controller) or `@repository` (the repository and `helper.getXxx()` only, from 3.0.261113-rc13) | Write `@expose` on that entity's line (up to the controller as in 2.x - a controller you did not edit is replaced by the 3.0 one). An entity your code only reads and writes through `helper.getXxx()` takes `@repository` - no service, no API. If you write none of them, that entity's 2.x service and repository are deleted when nothing uses them any more |
+| CoreService `findBySearch(searchDTO)` and `POST .../search` of an entity with neither `@expose` nor `@service` | A `List` and a JSON array - every row found (a `Page` only where it has `@pageable`, or its search DTO a `pageSize`). With `@expose` or `@service` 2.x answers a `Page` too | Once the entity has `@expose` or `@service` (the row above): a `Page`, and a page object with the rows in `content` | Where you need every row, call `listBySearch(searchDTO)`, which returns the `List`. A loop or `.stream()` on `findBySearch(...)` still compiles and sees the first page only. For clients that read the array, let the controller's `search` answer the service's `listBySearch(searchDTO)` (in `hexagonal` the controller's use case does not have it: inject the service). `elcoreMigrationCheck` lists the lines that call it and the controllers (3.1.0, once the entity has the mark) |
 | `@table(note)` with `table.prefix: el_` in env.yml | The prefix before the `@table` name: `el_note` (and `@table(el_def)` is `el_el_def`) | The same from 3.0.261116-rc16. v3 up to 3.0.261115-rc15 used the `@table` name alone (`note`): `relation "note" does not exist` at run time | Nothing. If you rewrote `@table` with the prefix for those versions (`@table(el_note)`), write it back (`@table(note)`): `elcoreMigrationCheck` lists each `@table` that starts with the prefix and the table it maps to (`el_el_...`, right for a 2.x database); the build says nothing |
 | `clob` / `blob`, or a `@Lob` you added by hand | `clob` was not mapped (use `text`) | From 3.0.261116-rc16, long text / binary in the row (text / bytea on PostgreSQL). Up to 3.0.261115-rc15 a `@Lob`: PostgreSQL keeps the value apart and the column holds its number (oid); `ddl-auto: validate` refuses a `text` column | Remove a `@Lob` you added to a `String` on PostgreSQL, and move the rows it wrote (`lo_get(oid)`) into the text column |
 | Entity constructor that takes the key | `new Order(id)` | None (default constructor only) | For a reference to put into an association, use `repository.getReferenceById(id)`; build test data with the default constructor and setters |
@@ -465,10 +496,12 @@ show up at compile or test time. They are what actually came up when moving a pr
 | `withJoinFetches()` in CoreService | In every CoreService - an empty Specification that adds no condition when there is no association to fetch | Only in entities that have an association to fetch (`@fetchjoin`, `table.autoJoin`) | An extension service of an entity without such an association fails to compile if it calls it. The call did nothing in 2.x either, so remove `.and(withJoinFetches())` |
 | `@writeonly`, `@nooutput` values | Copied entity -> DTO (dropped only from the JSON response) | Not copied | If server code needs the value, read it from the entity |
 | `@readonly`, `@noinput` values your code sets on a DTO before `save` / `update` | Copied DTO -> entity, and stored | Not copied: the server sets them, and a value put on the DTO is dropped without an error | Set it on the entity in the extension service's `beforeSave(entity, request)` (below). `elcoreMigrationCheck` lists the lines of yours that call such a setter on a DTO |
+| `@default` on a field of an entity's DTO | The DTO starts with it: `new OrderDTO().getQty()` is the default, and an update that leaves the field out sets the stored value back to it | The DTO starts empty: a create stores the default, an update keeps what is stored | Where your code reads the default from a new DTO, read it from the entity ("@default" in `elasticore-annotation-guide.md`) |
+| A `date` searched with both ends (`@search(between)`, and every `date` under `@expose`) | Answers the rows of the day after `To` as well | Answers the days `From` to `To` | If a caller sends an earlier `To` to make up for it, take that out |
 | CoreService `save(dto)` | If the key already exists, overwrites that row | Bean Validation first (`ConstraintViolationException`); if the key already exists, `DuplicateKeyException` | Change calls for existing rows to `update(dto)` |
 | CoreService `update(dto)` | No validation | Bean Validation first (by default only the values sent) - a validation error comes before a missing-key error | |
 | CoreService `delete(searchDTO)` | Deletes by condition in one statement (bulk DELETE) | Deletes the found rows one by one - entity listeners and cascade work | |
-| CoreService `updateBySpecification` | One bulk UPDATE | Reads each row, changes it with the mapper and saves - version, audit fields and `beforeSave` apply | |
+| CoreService `updateBySpecification` | One bulk UPDATE | Reads each row, changes it with the mapper and saves - version, audit fields and `beforeSave` apply; a search DTO that asks for nothing is refused (3.1.0) | |
 | An `@RestControllerAdvice` / `@ControllerAdvice` of yours with no `@Order` (an error envelope, a catch-all) | It answers for every controller - 2.x writes no advice | Each domain that exposes an entity gets `<Domain>ApiErrors` beside its controllers (`control`, or `service` when there is none) at `@Order(Ordered.LOWEST_PRECEDENCE - 1)`: for the controllers in that package and below, yours too, it answers first - 404 / 409 / 400 as a problem body instead of your status and body | To keep your answers, give your advice `@Order(Ordered.LOWEST_PRECEDENCE - 2)`, or switch the file off with `suppress: [spring-api-errors]` (`elasticore-ddd-customize-guide.md`). A catch-all `@ExceptionHandler(Exception.class)` that answers first then also takes `BadRequestException` (a page or sort out of bounds), which is 400 only where no handler takes it: give it a handler that answers 400. `elcoreMigrationCheck` names each such advice |
 
 A value your code put on an `@readonly` / `@noinput` field of a DTO before `save(dto)` goes on the entity, in the
@@ -491,7 +524,7 @@ The v3 CoreService calls other methods (`deleteById` is `findById` then `delete`
 Delete the `publisher.rules` line. For a layered Java project that uses the plugin and wants to go back to 2.x code, write
 `elasticore { output = 'v2' }`. There is nothing else to roll back - but with merge on, which is the default, the generated files of 3.0 code have no first line `//ecd:`,
 so the 2.x generator overwrites those files (controllers and extension services too) with 2.x code. Move the
-edits you made in them back from git.
+edits you made in them back from git. A task of your own that runs the 2.x generator says the choice with `-Delasticore.rules.v2=true`.
 
 ---
 

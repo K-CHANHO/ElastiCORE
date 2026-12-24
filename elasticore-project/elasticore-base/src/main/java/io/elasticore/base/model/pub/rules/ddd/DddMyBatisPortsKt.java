@@ -108,7 +108,10 @@ final class DddMyBatisPortsKt {
         FieldSpec version = MyBatisSql.version(e);
         boolean objectVersion = version != null && !version.hasDslAny("primitive", "prim");
         b.add("        life.beforeInsert()");
-        if (!singles.isEmpty()) b.add("        writeMemberReferences(%s)", var);
+        if (!singles.isEmpty())
+            b.add(
+                    "        writeMemberReferences(%s%s)",
+                    var, DddMyBatisPorts.givesAKey(e, singles) ? ", membersBefore" : "");
         stamps(b, syntax, e, var, true, "        ");
         b.add("        %s.insert(%s)", mapper, var);
         if (objectVersion) {
@@ -120,7 +123,10 @@ final class DddMyBatisPortsKt {
                 .add("        life.afterInsert()")
                 .add("    } else {")
                 .add("        life.beforeUpdate()");
-        if (!singles.isEmpty()) b.add("        writeMemberReferences(%s)", var);
+        if (!singles.isEmpty())
+            b.add(
+                    "        writeMemberReferences(%s%s)",
+                    var, DddMyBatisPorts.givesAKey(e, singles) ? ", membersBefore" : "");
         stamps(b, syntax, e, var, false, "        ");
         if (MyBatisSql.hasColumnsToUpdate(e)) {
             b.add("        if (%s.update(%s) == 0)", mapper, var)
@@ -198,27 +204,32 @@ final class DddMyBatisPortsKt {
                         "override fun findAll(sort: Sort?): List<%s> = loaded(%s.findAll(%s.orderBy(sort)))",
                         root, mapper, mapperClass)
                 .add("")
-                .add("override fun findAll(search: %s?, owner: Any?, sort: Sort?): List<%s> =", srch, root)
-                .add("    loaded(%s.findBySearch(search, owner, %s.orderBy(sort), null, null))", mapper, mapperClass)
+                .add(
+                        "override fun findAll(search: %s?, owner: Any?, sort: Sort?, condition: Map<String, Any?>?): List<%s> =",
+                        srch, root)
+                .add(
+                        "    loaded(%s.findBySearch(search, owner, %s.orderBy(sort), null, null, condition))",
+                        mapper, mapperClass)
                 .add("")
                 .add("/** A count and a page of rows: two statements, and none for a page past the last. */")
-                .add("override fun findAll(search: %s?, owner: Any?, pageable: Pageable?): Page<%s> {", srch, root)
+                .add(
+                        "override fun findAll(search: %s?, owner: Any?, pageable: Pageable?, condition: Map<String, Any?>?): Page<%s> {",
+                        srch, root)
                 .add("    if (pageable == null || pageable.isUnpaged) {")
-                .add("        val all = findAll(search, owner, pageable?.sort ?: Sort.unsorted())")
+                .add("        val all = findAll(search, owner, pageable?.sort ?: Sort.unsorted(), condition)")
                 .add("        return PageImpl(all, pageable ?: Pageable.unpaged(), all.size.toLong())")
                 .add("    }")
-                .add("    val total = %s.countBySearch(search, owner)", mapper)
+                .add("    val total = %s.countBySearch(search, owner, condition)", mapper)
                 .add("    val rows: List<%s> = if (total <= pageable.offset) emptyList()", root)
                 .add(
                         "            else loaded(%s.findBySearch(search, owner, %s.orderBy(pageable.sort),",
                         mapper, mapperClass)
-                .add("                    pageable.offset, pageable.pageSize))")
+                .add("                    pageable.offset, pageable.pageSize, condition))")
                 .add("    return PageImpl(rows, pageable, total)")
                 .add("}")
                 .add("")
-                .add(
-                        "override fun count(search: %s?, owner: Any?): Long = %s.countBySearch(search, owner)",
-                        srch, mapper)
+                .add("override fun count(search: %s?, owner: Any?, condition: Map<String, Any?>?): Long =", srch)
+                .add("    %s.countBySearch(search, owner, condition)", mapper)
                 .add("")
                 .add("override fun narrows(search: %s?): Boolean = %s.hasCondition(search)", srch, mapperClass);
         String login = ServiceAccessRules.loginField(e);
@@ -466,25 +477,22 @@ final class DddMyBatisPortsKt {
             }
             b.add("                %s.insert(m)", mm);
             insertedVersion(b, syntax, "m", mVersion, "                ");
+            if (e.isSplitForBehavior(item)) b.add("                Lifecycle.of(m).afterInsert()");
             b.add("            }").add("        }").add("    }");
         }
         b.add("}");
     }
 
-    /** The to-one relations of the root to members of its aggregate, written with it. */
+    /** The to-one relations of the root to members of its aggregate, written with it (DddMyBatisPorts). */
     private static List<FieldSpec> memberReferences(EntitySpec e) {
-        List<FieldSpec> out = new ArrayList<FieldSpec>();
-        for (FieldSpec f : MyBatisSql.fields(e)) {
-            EntitySpec target = e.related(f.coreItemType());
-            if (MyBatisSql.isMemberReference(e, f) && target != null && target.pkField() != null) out.add(f);
-        }
-        return out;
+        return DddMyBatisPorts.memberReferences(e);
     }
 
     /**
      * A member the root holds by a to-one relation: written before the root,
      * which then holds its key - inserted when it is new, updated in place
-     * otherwise - and deleted once the root lets it go.
+     * otherwise - and deleted once the root lets it go. A row that has a key the
+     * request gave is the root's only if the root held it (DddMyBatisPorts).
      */
     // Empty parts, trailing ones included, are skipped or dropped anyway: split as it is.
     @SuppressWarnings("StringSplitter")
@@ -494,17 +502,21 @@ final class DddMyBatisPortsKt {
         b.add("")
                 .add(
                         "/** The members the root holds by a to-one relation, before the root is written: it holds their keys. */")
-                .add("private fun writeMemberReferences(%s: %s) {", var, root);
-        for (FieldSpec f : singles) {
+                .add(
+                        "private fun writeMemberReferences(%s: %s%s) {",
+                        var, root, DddMyBatisPorts.givesAKey(e, singles) ? ", before: Array<Any?>?" : "");
+        for (int i = 0; i < singles.size(); i++) {
+            FieldSpec f = singles.get(i);
             EntitySpec target = e.related(f.coreItemType());
             FieldSpec mpk = target.pkField();
             String item = target.getName();
             String mm = mapperOf(syntax, item);
             String getKey = syntax.getter("m", mpk.name());
             // also, not let: the lambda's last statement is an if without an else.
-            b.add("    %s?.also { m ->", syntax.getter(var, f.name()))
-                    .add("        val key = %s", getKey)
-                    .add("        if (key != null && %s.existsById(key)) {", mm);
+            b.add("    %s?.also { m ->", syntax.getter(var, f.name())).add("        val key = %s", getKey);
+            // The key this relation held, not any of the root's: a permit's number is no licence of the root.
+            if (DddMyBatisPorts.givesTheKey(e, f)) b.add("        if (key != null && key == before?.get(%d)) {", i);
+            else b.add("        if (key != null && %s.existsById(key)) {", mm);
             StringBuilder created = new StringBuilder();
             StringBuilder updated = new StringBuilder();
             MyBatisServiceFileRules.stamps(syntax, target, "m", "\n", created, updated);
@@ -612,6 +624,9 @@ final class DddMyBatisPortsKt {
                         .add("                val k = %s ?: continue", backKey)
                         .add("                val row = byKey[k] ?: continue");
                 if (backId == null) b.add("                Rows.set(m, \"%s\", row)", back.name());
+                if (root.equals(e.aggregateOf(item)) && e.isSplitForBehavior(item)) {
+                    b.add("                Lifecycle.of(m).afterLoad()");
+                }
                 b.add("                found[k]?.add(m)")
                         .add("            }")
                         .add("        }")

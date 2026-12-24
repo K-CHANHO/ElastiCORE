@@ -9,6 +9,7 @@ import io.elasticore.base.model.pub.rules.FieldSpec;
 import io.elasticore.base.model.pub.rules.base.AccessExpression;
 import io.elasticore.base.model.pub.rules.base.ControllerBaseRules;
 import io.elasticore.base.model.pub.rules.base.DtoBaseRules;
+import io.elasticore.base.model.pub.rules.base.DtoDefaults;
 import io.elasticore.base.model.pub.rules.base.EncryptRules;
 import io.elasticore.base.model.pub.rules.base.FieldDoc;
 import io.elasticore.base.model.pub.rules.base.MaskedFields;
@@ -40,7 +41,8 @@ import java.util.Set;
  *                      moved, a @stamp set) and refused from a state it does not
  *                      (409, code state.Entity.field.command); a new row starts in
  *                      the initial state
- *   !                  required: sent as null, refused (400, the field, NotNull)
+ *   !                  required: sent as null, refused (400, the field, NotNull) - not a field
+ *                      with a default, which a create may leave out
  *   string(n), length  the length passes, one past it is refused (400, Size)
  *   min, max           the bound passes, one past it is refused (400, Min/Max or
  *                      DecimalMin/DecimalMax)
@@ -271,7 +273,8 @@ final class ContractTestSource {
             export.tests |= t.exportTests > 0;
             export.masked |= t.maskedExportTests;
             if (principal == null) withoutOwner(t, unowned);
-            Source src = new Source(t.e.getName() + "ContractTest", t.render(pkg, support, Groups.ALL), t.tests.size());
+            Source src =
+                    new Source(t.e.getName() + "ContractTest", t.render(pkg, support, Groups.FULL), t.tests.size());
             fallbacks(t, pkg, support, src);
             out.add(src);
         }
@@ -317,8 +320,31 @@ final class ContractTestSource {
         static final int EXPORT = 4;
         static final int ALL = ACCESS | PRIVACY | EXPORT;
 
-        /** The groups left out, tried in this order: the fewest first, so the most tests are kept. */
-        static final int[] LEFT_OUT = {PRIVACY, ACCESS, EXPORT, ACCESS | PRIVACY, PRIVACY | EXPORT, ACCESS | EXPORT, ALL
+        /**
+         * The read-back after a refused write, inside the tests of @access: a class kept without its members is
+         * written without it, and loses no test. Not part of ALL: it is no tests, but lines of some.
+         */
+        static final int READ_BACK = 8;
+
+        /** Everything a test class holds. */
+        static final int FULL = ALL | READ_BACK;
+
+        /**
+         * The groups left out, tried in this order: the fewest first, so the most tests are kept. The read-back
+         * goes before any test does, and needs no saying where the tests of @access are left out.
+         */
+        static final int[] LEFT_OUT = {
+            READ_BACK,
+            PRIVACY,
+            PRIVACY | READ_BACK,
+            ACCESS,
+            EXPORT,
+            EXPORT | READ_BACK,
+            ACCESS | PRIVACY,
+            PRIVACY | EXPORT,
+            PRIVACY | EXPORT | READ_BACK,
+            ACCESS | EXPORT,
+            ALL
         };
 
         private Groups() {}
@@ -329,8 +355,15 @@ final class ContractTestSource {
             if ((groups & ACCESS) != 0) names.add("@access");
             if ((groups & PRIVACY) != 0) names.add("@Mask and @encrypt");
             String of = String.join(", ", names);
-            if ((groups & EXPORT) == 0) return "the tests of " + of;
-            return names.isEmpty() ? "the tests of the export" : "the tests of " + of + " and of the export";
+            String tests = null;
+            if ((groups & ALL) != 0) {
+                if ((groups & EXPORT) == 0) tests = "the tests of " + of;
+                else tests = names.isEmpty() ? "the tests of the export" : "the tests of " + of + " and of the export";
+            }
+            // Where the tests of @access are left out, so is what they read back.
+            if ((groups & READ_BACK) == 0 || (groups & ACCESS) != 0) return tests;
+            String readBack = "the read-backs of the refused writes of @access";
+            return tests == null ? readBack : tests + " and " + readBack;
         }
     }
 
@@ -342,7 +375,8 @@ final class ContractTestSource {
     private static void fallbacks(EntityTests t, String pkg, String support, Source src) {
         int present = (t.accessTests > 0 ? Groups.ACCESS : 0)
                 | (t.privacyTests > 0 ? Groups.PRIVACY : 0)
-                | (t.exportTests > 0 ? Groups.EXPORT : 0);
+                | (t.exportTests > 0 ? Groups.EXPORT : 0)
+                | (t.readBackTests > 0 ? Groups.READ_BACK : 0);
         if (present == 0) return;
         for (int dropped : Groups.LEFT_OUT) {
             // Only sets of the groups there are; all of them - the largest - comes last.
@@ -351,7 +385,9 @@ final class ContractTestSource {
                     - ((dropped & Groups.ACCESS) != 0 ? t.accessTests : 0)
                     - ((dropped & Groups.PRIVACY) != 0 ? t.privacyTests : 0)
                     - ((dropped & Groups.EXPORT) != 0 ? t.exportTests : 0);
-            String text = dropped == present && kept == 0 ? "" : t.render(pkg, support, Groups.ALL & ~dropped);
+            // Without its tests of @access, a class has no read-back of theirs left.
+            int gone = (dropped & Groups.ACCESS) != 0 ? dropped | Groups.READ_BACK : dropped;
+            String text = gone == present && kept == 0 ? "" : t.render(pkg, support, Groups.FULL & ~dropped);
             src.fallbacks.add(new Fallback(text, kept, Groups.omitted(dropped)));
         }
     }
@@ -484,6 +520,8 @@ final class ContractTestSource {
         "assertDenied",
         "assertFinds",
         "assertMisses",
+        "readAsTheSystem",
+        "assertUnchanged",
         "asTheSystem",
         "read",
         "search",
@@ -707,7 +745,12 @@ final class ContractTestSource {
         if (m != null && m.getDataTransferModels() != null) {
             io.elasticore.base.model.dto.DataTransfer d =
                     m.getDataTransferModels().findByName(e.dtoClassName());
-            if (d != null) found = SpecFactory.fromDto(d, m, m.getInternalDomainName());
+            if (d != null) {
+                EntitySpec made = SpecFactory.fromDto(d, m, m.getInternalDomainName());
+                // A list left out for the @access of its rows is in no request: nothing to send, nothing to check.
+                made.fields().removeIf(f -> ServiceAccessRules.listLeftOut(made, f));
+                found = made;
+            }
         }
         dtos.put(e, found);
         return found;
@@ -1105,6 +1148,12 @@ final class ContractTestSource {
         /** A test of the export: written only where the support class has what it calls. */
         boolean export;
 
+        /**
+         * The lines of the read-back after a refused write, which are among lines: written only where the support
+         * class has what they call.
+         */
+        final List<String> readBack = new ArrayList<String>();
+
         Test(String method, String display) {
             this.method = method;
             this.display = display;
@@ -1203,6 +1252,16 @@ final class ContractTestSource {
             this.s = s;
         }
 
+        /** Whether @view keeps a field a request may write out of a create, an update or the answers (JsonViews). */
+        private boolean narrowed(EntitySpec dto) {
+            for (FieldSpec f : dto.fields()) {
+                if (f.hasDslAny("id", "pk", "writeonly", "nooutput", "password") || !writable(e, f)) continue;
+                java.util.Set<String> views = io.elasticore.base.model.pub.rules.base.JsonViews.of(dto, f);
+                if (views != null && views.size() < 3) return true;
+            }
+            return false;
+        }
+
         /** Plans the tests; false when there are none to write. */
         boolean plan() {
             dto = dto(e);
@@ -1217,7 +1276,7 @@ final class ContractTestSource {
                     skip(e.getName() + ": its API takes no create (@expose methods), so no row is made to test");
                 return false;
             }
-            if (dto.jsonView() || e.jsonView()) {
+            if (dto.jsonView() || e.jsonView() || narrowed(dto)) {
                 skip(e.getName() + ": jsonview - what a create reads depends on the views");
                 return false;
             }
@@ -1960,7 +2019,8 @@ final class ContractTestSource {
                 if (pk != null && f.name().equals(pk.name()) && ServiceAccessRules.keyGenerated(pk)) continue;
                 if (byPut && pk != null && f.name().equals(pk.name())) continue;
                 String name = json(f);
-                if (f.required() && (ref != null || writable(e, f))) {
+                // Not one whose row starts with a default: a create may leave that out.
+                if (f.required() && !DtoDefaults.mayBeLeftOut(dto, f, false) && (ref != null || writable(e, f))) {
                     if (byPut) {
                         skip(e.getName() + "." + f.name() + " is required: an update keeps what it does not send, so"
                                 + " it is checked by a create - " + noCreate);
@@ -2022,11 +2082,14 @@ final class ContractTestSource {
                 return;
             }
             if (blank) {
+                // With a default the field may be missing, which @NotBlank refuses: a @Pattern stands for it
+                // (dto-validation).
+                String code = DtoDefaults.mayBeLeftOut(dto, f, false) ? "Pattern" : "NotBlank";
                 Test t = fieldTest(
-                        f.name() + "NotBlank", f.name() + ": text passes, blank text is refused (400 NotBlank)");
+                        f.name() + "NotBlank", f.name() + ": text passes, blank text is refused (400 " + code + ")");
                 t.lines.add(lang.stmt(taken(sending(pathConstant, name, passes))));
                 t.lines.add(lang.stmt("assertFieldError(" + sending(pathConstant, name, "\"   \"") + ", "
-                        + lang.string(f.name()) + ", \"NotBlank\")"));
+                        + lang.string(f.name()) + ", " + lang.string(code) + ")"));
             }
             if (!email) return;
             if (f.hasDsl("pattern")) {
@@ -2357,6 +2420,9 @@ final class ContractTestSource {
         /** How many of the tests are of @access: the support class then signs their callers in. */
         int accessTests;
 
+        /** How many of them read the row back after a refused write: the support class then has what they call. */
+        int readBackTests;
+
         /** The levels @access names, operation -> its text as AccessPolicy reads it ("*" the default). */
         private final Map<String, String> entries = new LinkedHashMap<String, String>();
 
@@ -2414,8 +2480,8 @@ final class ContractTestSource {
                 accessSkip(name + " @access: a composite key - only create is tested");
             }
             boolean rows = e.servedKey().size() == 1;
-            if (rows && !ControllerBaseRules.exposeOmitted(e).contains("read")) accessOf("read");
-            if (rows && !ControllerBaseRules.exposeOmitted(e).contains("search")) accessOf("search");
+            if (rows && served("read")) accessOf("read");
+            if (rows && served("search")) accessOf("search");
             accessOf("create");
             if (rows && updates()) accessOf("update");
             if (rows && deletes()) accessOf("delete");
@@ -2771,7 +2837,15 @@ final class ContractTestSource {
                     request = "reading(" + path + ", id)";
                     break;
                 case "update":
-                    request = "updating(" + path + ", obj(" + lang.string(key) + ", id))";
+                    // A refused update sends a new value: let through by mistake, it would change what is read back.
+                    // Not where the project makes the rows: update() validates what it is sent before it checks
+                    // access, and the model's row may be one its application refuses (400, not 401, 403 or 404).
+                    // Built as the application itself where no administrator signs in, as the rows are (sys).
+                    request = "updating(" + path + ", "
+                            + (refusal != null && modelRow && !projectRow
+                                    ? "withValue(" + sys(newRow()) + ", " + lang.string(key) + ", id)"
+                                    : "obj(" + lang.string(key) + ", id)")
+                            + ")";
                     break;
                 case "delete":
                     request = "deleting(" + path + ", id)";
@@ -2781,9 +2855,24 @@ final class ContractTestSource {
                             + ")";
             }
             String sent = "sentBy(" + caller + ", " + request + ")";
+            List<String> readBack = new ArrayList<String>();
             if (refusal != null) {
+                // A refused write of a row that is there: the row is read before and after, and is as it was.
+                String reads = create || search || "read".equals(op) ? null : readBackRequest(path);
+                if (reads != null) {
+                    // A search that does not hold the row reads back nothing: two empty pages are the same.
+                    if (reads.startsWith("searching("))
+                        readBack.add(lang.stmt("assertFinds(asSystem(" + reads + "), " + lang.string(key) + ", id)"));
+                    readBack.add(lang.text("before", "readAsTheSystem(" + reads + ")"));
+                    lines.addAll(readBack);
+                }
                 lines.add(lang.stmt(
                         "assertDenied(" + sent + ", " + refusal + ", " + lang.string(Policy.code(refusal)) + ")"));
+                if (reads != null) {
+                    String again = lang.stmt("assertUnchanged(before, " + reads + ")");
+                    readBack.add(again);
+                    lines.add(again);
+                }
             } else if (search) {
                 lines.add(lang.stmt(
                         (anothers ? "assertMisses(" : "assertFinds(") + sent + ", " + lang.string(key) + ", id)"));
@@ -2794,7 +2883,32 @@ final class ContractTestSource {
             Test t = new Test(method(method), display);
             t.access = true;
             t.lines.addAll(lines);
+            t.readBack.addAll(readBack);
+            if (!readBack.isEmpty()) readBackTests++;
             tests.add(t);
+        }
+
+        /** Whether the controller serves the read or the search: neither @expose(methods) nor @restExclude leaves it out. */
+        private boolean served(String endpoint) {
+            return !ControllerBaseRules.exposeOmitted(e).contains(endpoint)
+                    && !ControllerBaseRules.restExcluded(e, true).contains(endpoint);
+        }
+
+        /** What leaves the read or the search out, as a skip says it: @expose(methods) where it does, else @restExclude. */
+        private String leftOutBy(String endpoint) {
+            return ControllerBaseRules.exposeOmitted(e).contains(endpoint) ? "@expose methods" : "@restExclude";
+        }
+
+        /**
+         * The request that reads the row of key id back, as the application itself: the API's read, else the
+         * search narrowed to the key where it takes it; null, and said, where the API serves neither.
+         */
+        private String readBackRequest(String path) {
+            if (served("read")) return "reading(" + path + ", id)";
+            if (served("search") && searchKey() != null) return "searching(" + path + ", " + searchBody("id") + ")";
+            accessSkip(e.getName() + " @access: a refused write is not read back - its API serves no read, and no"
+                    + " search by its key");
+            return null;
         }
 
         /** Whether a row of this caller's can be made: as ownership says, the owner making it where the server sets @owner. */
@@ -2985,9 +3099,7 @@ final class ContractTestSource {
                 int n = fit(max, min, 12, 4);
                 return n < 0 ? null : new Sample("digits(" + n + ")", true);
             }
-            boolean digits = declared != null
-                    && EncryptRules.DIGITS.equalsIgnoreCase(String.valueOf(declared.dslValue(EncryptRules.ENCRYPT))
-                            .trim());
+            boolean digits = declared != null && EncryptRules.digits(declared.raw());
             if (f.hasDsl("email") || "EMAIL".equals(type)) {
                 int n = fit(max, min, 24, "EMAIL".equals(type) ? 8 : 6);
                 return n < 0 ? null : new Sample("email(" + n + ")", true);
@@ -3036,12 +3148,15 @@ final class ContractTestSource {
         /** The read and the search show the field as its mask writes the value sent. */
         private void shownMasked(FieldSpec f, MaskedFields.Masked maskType, Sample value) {
             String where = e.getName() + "." + f.name() + " @Mask";
-            if (ControllerBaseRules.exposeOmitted(e).contains("read")) {
-                privacySkip(where + ": its API takes no read (@expose methods), so no answer of a row is read");
+            if (!served("read")) {
+                privacySkip(
+                        where + ": its API takes no read (" + leftOutBy("read") + "), so no answer of a row is read");
+                // The export of a field masked in lists only needs the create and the export, not the read.
+                if (maskType.inListOnly()) exportedMasked(f, maskType, value);
                 return;
             }
             String narrowed = null;
-            boolean searched = !ControllerBaseRules.exposeOmitted(e).contains("search") && searchDto(e) != null;
+            boolean searched = served("search") && searchDto(e) != null;
             String result = e.searchResultDtoName();
             if (searched
                     && result != null
@@ -3209,8 +3324,7 @@ final class ContractTestSource {
             String stored = storedCall(f, declared);
             String by =
                     encrypted && EncryptRules.indexOf(e, f.name()) != null && searchAnswersKey() ? searchedBy(f) : null;
-            if (stored == null
-                    && (by == null || ControllerBaseRules.exposeOmitted(e).contains("search"))) {
+            if (stored == null && (by == null || !served("search"))) {
                 privacySkip(where + ": " + storageProblem + ", and no search finds the row by its value");
                 return;
             }
@@ -3223,19 +3337,27 @@ final class ContractTestSource {
             rowWith(t, f, value);
             t.lines.add(lang.text("masked", "masked(sent, " + maskFunction(maskType) + ".apply(sent))"));
             t.lines.add(lang.stmt("assertUpdated(put(" + path + ", obj(" + key + ", id, " + name + ", masked)))"));
-            keeps(t, stored, encrypted, by, "sent", null);
+            String kept = stored != null && encrypted ? decrypted(declared, stored) : stored;
+            decryptedTests |= stored != null && encrypted;
+            keeps(t, kept, by, "sent", null);
             t.lines.add(lang.text("other", value.expression));
             t.lines.add(lang.stmt("assertUpdated(put(" + path + ", obj(" + key + ", id, " + name + ", other)))"));
-            keeps(t, stored, encrypted, by, "other", "sent");
+            keeps(t, kept, by, "other", "sent");
+        }
+
+        /** What a column's text holds: read by the support class, a policy's by the TextEncryptor of its name. */
+        private String decrypted(FieldSpec declared, String stored) {
+            String policy = EncryptRules.policy(declared.raw());
+            return policy == null
+                    ? "decrypted(" + stored + ")"
+                    : EncryptRules.CIPHER + ".decrypt(" + lang.string(policy) + ", " + stored + ")";
         }
 
         /** The line that proves the row holds this value: read past the application, else found by it (and not by gone). */
-        private void keeps(Test t, String stored, boolean encrypted, String by, String value, String gone) {
+        private void keeps(Test t, String stored, String by, String value, String gone) {
             if (stored != null) {
                 storedTests = true;
-                decryptedTests |= encrypted;
-                t.lines.add(lang.stmt(
-                        "assertStored(" + (encrypted ? "decrypted(" + stored + ")" : stored) + ", " + value + ")"));
+                t.lines.add(lang.stmt("assertStored(" + stored + ", " + value + ")"));
                 return;
             }
             String path = constant(e);
@@ -3261,8 +3383,8 @@ final class ContractTestSource {
                     f.name() + ": kept encrypted (@encrypt) - the column holds no plain value, the API the value");
             rowWith(t, f, value);
             t.lines.add(lang.stmt("assertEncrypted(" + stored + ", sent)"));
-            t.lines.add(lang.stmt("assertStored(decrypted(" + stored + "), sent)"));
-            if (maskType == null && !ControllerBaseRules.exposeOmitted(e).contains("read")) {
+            t.lines.add(lang.stmt("assertStored(" + decrypted(declared, stored) + ", sent)"));
+            if (maskType == null && served("read")) {
                 t.lines.add(
                         lang.stmt("assertValue(read(" + constant(e) + ", id), " + lang.string(json(f)) + ", sent)"));
             }
@@ -3274,7 +3396,7 @@ final class ContractTestSource {
         private void foundByValue(FieldSpec f, Sample value) {
             if (EncryptRules.indexOf(e, f.name()) == null) return;
             String where = e.getName() + "." + f.name() + " @encrypt @search(eq)";
-            String by = ControllerBaseRules.exposeOmitted(e).contains("search") ? null : searchedBy(f);
+            String by = served("search") ? searchedBy(f) : null;
             if (by == null) {
                 privacySkip(where + ": its API's search does not take " + f.name());
                 return;
@@ -3399,11 +3521,12 @@ final class ContractTestSource {
             String key = lang.string(json(pk));
             String[] narrowed = narrowing();
             String sort = pk.name() + "-";
-            EntitySpec srch = ControllerBaseRules.exposeOmitted(e).contains("search") ? null : searchDto(e);
+            EntitySpec srch = served("search") ? searchDto(e) : null;
             boolean searched = srch != null;
             List<String> sortable = searched ? srch.sortableProperties() : null;
             if (!searched) {
-                exportSkip(name + ": its API takes no search (@expose methods), so the file is not compared with one");
+                exportSkip(name + ": its API takes no search (" + leftOutBy("search")
+                        + "), so the file is not compared with one");
             } else if (sortable != null && !sortable.contains(pk.name())) {
                 exportSkip(name + ": its search may not sort by " + pk.name() + ", so the order is not compared");
                 searched = false;
@@ -3510,6 +3633,7 @@ final class ContractTestSource {
             boolean withAccess = (groups & Groups.ACCESS) != 0;
             boolean withPrivacy = (groups & Groups.PRIVACY) != 0;
             boolean withExport = (groups & Groups.EXPORT) != 0;
+            boolean withReadBack = (groups & Groups.READ_BACK) != 0;
             List<Test> tests = new ArrayList<Test>();
             for (Test t : this.tests) {
                 if ((withAccess || !t.access) && (withPrivacy || !t.privacy) && (withExport || !t.export)) tests.add(t);
@@ -3642,7 +3766,10 @@ final class ContractTestSource {
                 s.append("    @DisplayName(").append(lang.string(t.display)).append(")\n");
                 if (lang.kotlin) s.append("    fun ").append(t.method).append("() {\n");
                 else s.append("    void ").append(t.method).append("() throws Exception {\n");
-                for (String line : t.lines) s.append("        ").append(line).append('\n');
+                for (String line : t.lines) {
+                    if (withReadBack || !t.readBack.contains(line))
+                        s.append("        ").append(line).append('\n');
+                }
                 s.append("    }\n");
             }
             s.append("}\n");
@@ -4429,6 +4556,8 @@ final class ContractTestSource {
             if (f.hasDsl("password")) out.password = f.name();
         }
         FieldSpec role = ServiceAccessRules.roleField(p);
+        // One the DTO leaves out is in no request and in no session.
+        if (role != null && p.leftOutOfDto(role.name())) role = null;
         String admin = p.config("adminRole");
         if (admin == null || admin.trim().isEmpty()) admin = "ADMIN";
         out.admin = admin.trim();
@@ -4971,7 +5100,7 @@ final class ContractTestSource {
                     .append("        return result;\n")
                     .append("    }\n\n");
         }
-        if (access.callers && principal != null) j.append(javaCallers(principal, lang, access.system));
+        if (access.callers && principal != null) j.append(javaCallers(principal, lang, access.system, tx));
         if (privacy.tests) j.append(javaPrivacy(s, privacy));
         else if (privacy.puts) j.append(JAVA_PUT);
         if (export.tests) j.append(JAVA_EXPORT);
@@ -5164,7 +5293,7 @@ final class ContractTestSource {
      * role signed in as signIn() signs in the administrator, the request as it or
      * as a visitor, and the checks of what @access answers.
      */
-    private static String javaCallers(Principal p, Lang lang, boolean system) {
+    private static String javaCallers(Principal p, Lang lang, boolean system, boolean tx) {
         StringBuilder j = new StringBuilder();
         j.append("    // ---- the callers of the @access tests\n\n")
                 .append(
@@ -5217,7 +5346,7 @@ final class ContractTestSource {
                     .append(lang.string(p.key))
                     .append("), (MockHttpSession) in.getRequest().getSession(false), in.getResponse().getCookies());\n")
                     .append("    }\n\n");
-            j.append(JAVA_CALLER_HELPERS);
+            j.append(JAVA_CALLER_HELPERS).append(javaReadBack(tx));
             if (system) j.append(JAVA_SYSTEM_ROWS);
             return j.toString();
         }
@@ -5266,7 +5395,7 @@ final class ContractTestSource {
                 .append(lang.string(p.key))
                 .append("), (MockHttpSession) in.getRequest().getSession(false), in.getResponse().getCookies());\n")
                 .append("    }\n\n");
-        j.append(JAVA_CALLER_HELPERS);
+        j.append(JAVA_CALLER_HELPERS).append(javaReadBack(tx));
         if (system) j.append(JAVA_SYSTEM_ROWS);
         return j.toString();
     }
@@ -5293,7 +5422,7 @@ final class ContractTestSource {
             + "        return MockMvcRequestBuilders.post(path).contentType(MediaType.APPLICATION_JSON).content(json(body));\n"
             + "    }\n"
             + "\n"
-            + "    /** An update of the row by its key alone: nothing changes, and who may change it is asked all the same. */\n"
+            + "    /** An update of the row the body names by its key: a let-in case sends the key alone, a refused one the model's row where the model makes the rows. */\n"
             + "    protected MockHttpServletRequestBuilder updating(String path, Object body) {\n"
             + "        return MockMvcRequestBuilders.put(path).contentType(MediaType.APPLICATION_JSON).content(json(body));\n"
             + "    }\n"
@@ -5375,6 +5504,67 @@ final class ContractTestSource {
             + "        return keys;\n"
             + "    }\n"
             + "\n";
+
+    /**
+     * What the read-back of a refused write says of itself: the test claims that the access check comes before
+     * any write. Under JPA and MyBatis the support class is @Transactional, so the refused request and the read
+     * share one transaction, rolled back at the end - the read also sees a write that production would roll back
+     * with the refusal. Under JPA the read shares the persistence context too: it sees a change made before the
+     * refusal, flushed or not, except one made inside the generated try of an update or a command and not yet
+     * flushed - the service's catch reads that row again (RefusedWrite.discard) first, the case it exists for.
+     * Over MongoDB there is no such transaction.
+     */
+    private static String readBackDoc(boolean tx) {
+        return tx
+                ? "     * A refused write is read back to claim that the access check comes before any write. Being @Transactional,\n"
+                        + "     * this class makes the refused request and the read share the test's transaction, rolled back at the end:\n"
+                        + "     * the read also sees a write that production would roll back with the refusal. Under JPA it shares the\n"
+                        + "     * persistence context too, so it sees a change made before the refusal, flushed or not - except one made\n"
+                        + "     * inside the generated try of an update or a command and not yet flushed: the service's catch reads that\n"
+                        + "     * row again (RefusedWrite.discard) before the read, the case it exists for, and the test passes. A change\n"
+                        + "     * made outside that try (a delete, the mapping moved before it), a flushed JPA update or a MyBatis\n"
+                        + "     * statement is seen; production rolls the transaction back with the refusal either way.\n"
+                : "     * A refused write is read back to claim that the access check comes before any write. These tests run\n"
+                        + "     * in no transaction: a write made before the refusal stays, and the read sees it.\n";
+    }
+
+    /** The read-back of a refused write (Java): the row as the application itself reads it, and the check that it is as it was. */
+    private static String javaReadBack(boolean tx) {
+        return "    /**\n"
+                + "     * The row as the application itself reads it - no session, every check passes - as its status and body.\n"
+                + readBackDoc(tx)
+                + "     */\n"
+                + "    protected String readAsTheSystem(MockHttpServletRequestBuilder builder) throws Exception {\n"
+                + "        MvcResult result = asSystem(builder);\n"
+                + "        return result.getResponse().getStatus() + \" \" + body(result);\n"
+                + "    }\n"
+                + "\n"
+                + "    /** The request was refused, and the row reads as it did before (readAsTheSystem): a row there to read, the same. */\n"
+                + "    protected void assertUnchanged(String before, MockHttpServletRequestBuilder again) throws Exception {\n"
+                + "        Assertions.assertTrue(before.startsWith(\"2\"), () -> \"the row could not be read before the request: \" + before);\n"
+                + "        Assertions.assertEquals(before, readAsTheSystem(again), \"the write was refused, but the row is not as it was\");\n"
+                + "    }\n"
+                + "\n";
+    }
+
+    /** The read-back of a refused write (Kotlin): as javaReadBack. */
+    private static String kotlinReadBack(boolean tx) {
+        return "    /**\n"
+                + "     * The row as the application itself reads it - no session, every check passes - as its status and body.\n"
+                + readBackDoc(tx)
+                + "     */\n"
+                + "    protected fun readAsTheSystem(builder: MockHttpServletRequestBuilder): String {\n"
+                + "        val result = asSystem(builder)\n"
+                + "        return \"${result.response.status} ${body(result)}\"\n"
+                + "    }\n"
+                + "\n"
+                + "    /** The request was refused, and the row reads as it did before (readAsTheSystem): a row there to read, the same. */\n"
+                + "    protected fun assertUnchanged(before: String, again: MockHttpServletRequestBuilder) {\n"
+                + "        Assertions.assertTrue(before.startsWith(\"2\")) { \"the row could not be read before the request: \" + before }\n"
+                + "        Assertions.assertEquals(before, readAsTheSystem(again), \"the write was refused, but the row is not as it was\")\n"
+                + "    }\n"
+                + "\n";
+    }
 
     /** Where no administrator signs in: the rows of the @access tests made as the application itself (Java). */
     private static final String JAVA_SYSTEM_ROWS = ""
@@ -5577,9 +5767,9 @@ final class ContractTestSource {
             + "\n";
 
     private static final String JAVA_DECRYPTED = ""
-            + "    /** A value as the database holds it, decrypted with the application's key (elasticore.crypto.key). */\n"
+            + "    /** A value as the database holds it, decrypted as the application decrypts it: its key, or its TextEncryptor. */\n"
             + "    protected String decrypted(String stored) {\n"
-            + "        return stored == null ? null : io.elasticore.springboot3.crypto.FieldCrypto.current().decrypt(stored);\n"
+            + "        return io.elasticore.springboot3.crypto.ColumnCipher.decrypt(\"\", stored);\n"
             + "    }\n"
             + "\n"
             + "    /** The column holds no plain value: not the value sent, nor text with it inside. */\n"
@@ -5714,9 +5904,9 @@ final class ContractTestSource {
             + "\n";
 
     private static final String KOTLIN_DECRYPTED = ""
-            + "    /** A value as the database holds it, decrypted with the application's key (elasticore.crypto.key). */\n"
+            + "    /** A value as the database holds it, decrypted as the application decrypts it: its key, or its TextEncryptor. */\n"
             + "    protected fun decrypted(stored: String?): String? =\n"
-            + "        stored?.let { io.elasticore.springboot3.crypto.FieldCrypto.current().decrypt(it) }\n"
+            + "        io.elasticore.springboot3.crypto.ColumnCipher.decrypt(\"\", stored)\n"
             + "\n"
             + "    /** The column holds no plain value: not the value sent, nor text with it inside. */\n"
             + "    protected fun assertEncrypted(stored: String?, sent: String) {\n"
@@ -6583,7 +6773,7 @@ final class ContractTestSource {
                     .append(
                             "        CurrentUser.callAsSystem<MvcResult> { mvc.perform(request(builder.accept(MediaType.APPLICATION_JSON))).andReturn() }\n\n");
         }
-        if (access.callers && principal != null) k.append(kotlinCallers(principal, lang, access.system));
+        if (access.callers && principal != null) k.append(kotlinCallers(principal, lang, access.system, tx));
         if (privacy.tests) k.append(kotlinPrivacy(s, privacy));
         else if (privacy.puts) k.append(KOTLIN_PUT);
         if (export.tests) k.append(KOTLIN_EXPORT);
@@ -6650,7 +6840,7 @@ final class ContractTestSource {
     }
 
     /** What the tests of @access send their requests with (Kotlin): as javaCallers. */
-    private static String kotlinCallers(Principal p, Lang lang, boolean system) {
+    private static String kotlinCallers(Principal p, Lang lang, boolean system, boolean tx) {
         StringBuilder k = new StringBuilder();
         k.append("    // ---- the callers of the @access tests\n\n")
                 .append(
@@ -6689,7 +6879,7 @@ final class ContractTestSource {
                     .append(
                             "], signedInAs.request.getSession(false) as MockHttpSession?, signedInAs.response.cookies)\n")
                     .append("    }\n\n");
-            k.append(KOTLIN_CALLER_HELPERS);
+            k.append(KOTLIN_CALLER_HELPERS).append(kotlinReadBack(tx));
             if (system) k.append(KOTLIN_SYSTEM_ROWS);
             return k.toString();
         }
@@ -6738,7 +6928,7 @@ final class ContractTestSource {
                 .append(lang.string(p.key))
                 .append("), signedInAs.request.getSession(false) as MockHttpSession?, signedInAs.response.cookies)\n")
                 .append("    }\n\n");
-        k.append(KOTLIN_CALLER_HELPERS);
+        k.append(KOTLIN_CALLER_HELPERS).append(kotlinReadBack(tx));
         if (system) k.append(KOTLIN_SYSTEM_ROWS);
         return k.toString();
     }
@@ -6761,7 +6951,7 @@ final class ContractTestSource {
             + "    protected fun creating(path: String, body: Any?): MockHttpServletRequestBuilder =\n"
             + "        MockMvcRequestBuilders.post(path).contentType(MediaType.APPLICATION_JSON).content(json(body))\n"
             + "\n"
-            + "    /** An update of the row by its key alone: nothing changes, and who may change it is asked all the same. */\n"
+            + "    /** An update of the row the body names by its key: a let-in case sends the key alone, a refused one the model's row where the model makes the rows. */\n"
             + "    protected fun updating(path: String, body: Any?): MockHttpServletRequestBuilder =\n"
             + "        MockMvcRequestBuilders.put(path).contentType(MediaType.APPLICATION_JSON).content(json(body))\n"
             + "\n"

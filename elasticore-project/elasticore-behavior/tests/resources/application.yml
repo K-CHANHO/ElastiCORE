@@ -1,0 +1,43 @@
+# The profile is the combination's store (behavior.gradle).
+spring:
+  jackson:
+    mapper:
+      # What the annotation guide asks of an application that uses @jsonview.
+      default-view-inclusion: true
+  main:
+    banner-mode: "off"
+logging:
+  level:
+    root: warn
+---
+spring:
+  config:
+    activate:
+      on-profile: jpa | mybatis
+  datasource:
+    url: jdbc:h2:mem:behavior;DB_CLOSE_DELAY=-1
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/schema-h2.sql
+elasticore:
+  crypto:
+    # The blind index's key, made for each run and in no repository: base64 of 32 bytes. The columns are kept by the
+    # application's own ciphers (Ciphers), so there is no elasticore.crypto.key.
+    index-key: "${random.value}0123456789A="
+---
+spring:
+  config:
+    activate:
+      on-profile: jpa
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+---
+spring:
+  config:
+    activate:
+      on-profile: mybatis
+mybatis:
+  mapper-locations: classpath*:behavior/**/*.xml

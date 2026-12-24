@@ -1,0 +1,56 @@
+package behavior;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+
+/** The tables of JPA and MyBatis: {@code goodsId} is the column {@code goods_id}, or what the naming dictionary says. */
+@Component
+class StoredInTables implements Stored {
+
+    private final JdbcTemplate jdbc;
+    private final NamesInTables names = NamesInTables.ofTheCombination();
+
+    StoredInTables(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    @Override
+    public Map<String, Object> row(String table, String keyField, Object key) {
+        List<Map<String, Object>> rows =
+                jdbc.queryForList("SELECT * FROM " + names.table(table) + " WHERE " + names.column(table, keyField) + " = ?", key);
+        return rows.isEmpty() ? null : byField(table, rows.get(0));
+    }
+
+    @Override
+    public List<Map<String, Object>> linesOf(Object orderId) {
+        return list("order_line", "orderOrderId", orderId, "lineId");
+    }
+
+    @Override
+    public List<Map<String, Object>> stepsOf(Object planNo) {
+        return list("plan_step", "planPlanNo", planNo, "stepNo");
+    }
+
+    @Override
+    public Map<String, Object> memberOf(String rootTable, Object rootKey, String list, String table, String keyField, Object key) {
+        return row(table, keyField, key);
+    }
+
+    private List<Map<String, Object>> list(String table, String rootField, Object root, String keyField) {
+        String sql = "SELECT * FROM " + names.table(table) + " WHERE " + names.column(table, rootField)
+                + " = ? ORDER BY " + names.column(table, keyField);
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> row : jdbc.queryForList(sql, root)) out.add(byField(table, row));
+        return out;
+    }
+
+    private Map<String, Object> byField(String table, Map<String, Object> row) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        row.forEach((column, value) -> out.put(names.field(table, column), value));
+        return out;
+    }
+}

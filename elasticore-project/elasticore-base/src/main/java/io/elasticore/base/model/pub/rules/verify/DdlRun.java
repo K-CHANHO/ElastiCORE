@@ -1,12 +1,14 @@
 package io.elasticore.base.model.pub.rules.verify;
 
 import io.elasticore.base.model.pub.rules.EntitySpec;
+import io.elasticore.base.model.pub.rules.naming.PhysicalNames;
 import io.elasticore.base.model.pub.rules.schema.Database;
 import io.elasticore.base.model.pub.rules.schema.DdlConfig;
 import io.elasticore.base.model.pub.rules.schema.Schema;
 import io.elasticore.base.model.pub.rules.schema.SchemaDiff;
 import io.elasticore.base.model.pub.rules.schema.SchemaWriter;
 import io.elasticore.base.model.pub.rules.schema.Table;
+import io.elasticore.base.model.pub.rules.schema.erd.ChartDbErd;
 
 import java.io.File;
 import java.io.IOException;
@@ -18,6 +20,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -100,6 +103,39 @@ final class DdlRun {
         this.dry = instead;
     }
 
+    /** The naming dictionary's names (elasticore { naming }); null without one. */
+    private PhysicalNames names;
+
+    void names(PhysicalNames given) {
+        this.names = given;
+    }
+
+    private boolean upperCase() {
+        return names != null && names.upperCase();
+    }
+
+    /** The schema as it is written; the state keeps lower case. */
+    private Schema cased(Schema schema) {
+        return upperCase() ? schema.upperCase() : schema;
+    }
+
+    /** Set (elcoreDdl --erd): each group's schema is written as ChartDB diagrams into this directory, and no DDL. */
+    private File erdDir;
+
+    private String erdName;
+
+    /**
+     * The diagrams are written instead of the DDL, from the schema it is written from.
+     *
+     * @param dir where to: {name}/{db}.json for the project's tables, {domain}/{db}.json for a domain
+     *     with a database of its own - one for each database the group's DDL is written for
+     * @param name the project's name
+     */
+    void erd(File dir, String name) {
+        this.erdDir = dir;
+        this.erdName = name;
+    }
+
     /** A group of domains in one database: the project's, or one separate domain's. */
     private static final class Group {
         final String name;
@@ -114,6 +150,31 @@ final class DdlRun {
             this.root = root;
             this.dir = dir;
         }
+    }
+
+    /**
+     * The migrations not committed yet made into one for each database, in each group that writes them
+     * (elcoreDdl --squash). From the states alone: no table is read, and no DDL is written.
+     */
+    void squash(DdlConfig project) throws IOException {
+        MigrationSquash squash = new MigrationSquash(new File(projectRoot), version(), upperCase());
+        boolean any = false;
+        for (Group g : groups(project).values()) {
+            if (!g.migration) continue;
+            any = true;
+            squash.plan(migrationDir(g), g.name);
+        }
+        if (!any) {
+            problems.add("[elcore3] ddl: no migration is written for this project (elasticore { ddl { migration ="
+                    + " 'flyway' } }) - there is nothing to squash");
+        }
+        squash.apply();
+        problems.addAll(squash.problems());
+        messages.addAll(squash.messages());
+    }
+
+    private static File migrationDir(Group g) {
+        return new File(g.root, "src/main/resources/" + g.dir + "/migration");
     }
 
     void run(DdlConfig project) throws IOException {
@@ -138,6 +199,7 @@ final class DdlRun {
         for (Map.Entry<String, Group> en : groups.entrySet()) {
             Group g = en.getValue();
             Schema schema = new Schema().oracleVersion(project.oracleVersion);
+            Map<String, String> domains = new LinkedHashMap<String, String>();
             for (Part p : g.parts) {
                 Schema part = p.mybatis != null
                         ? io.elasticore.base.model.pub.rules.mybatis.MyBatisTables.of(p.mybatis)
@@ -150,7 +212,13 @@ final class DdlRun {
                             p.domain + " outbox"));
                 }
                 for (Schema.Sequence s : part.sequences()) schema.sequence(s);
-                for (Table t : part.tables()) schema.table(comments(t, p.config.comments));
+                for (Table t : part.tables()) {
+                    schema.table(comments(t, p.config.comments));
+                    // The domain each table is drawn in: only for the diagrams.
+                    if (erdDir == null) continue;
+                    String domain = domainOf(t, p);
+                    if (domain != null && !domains.containsKey(t.name)) domains.put(t.name, domain);
+                }
             }
             if (en.getKey().isEmpty() && reader != null) {
                 List<String> rest = new ArrayList<String>();
@@ -164,7 +232,8 @@ final class DdlRun {
             dropForeignKeysLeaving(schema, g);
             if (!sourcesRead(schema, g)) continue;
             if (schema.isEmpty() || !commentsFit(schema, g)) continue;
-            write(g, schema);
+            if (erdDir != null) writeErd(g, en.getKey().isEmpty() ? erdName : g.name, schema, domains);
+            else write(g, schema);
         }
         if (reader != null) {
             for (String w : reader.warnings()) messages.add("[elcore3] ddl: " + w);
@@ -233,6 +302,39 @@ final class DdlRun {
             g.parts.add(p);
         }
         return groups;
+    }
+
+    /**
+     * The domain a table is drawn in. A MyBatis domain's tables are its own; a JPA domain's schema also
+     * names the table of an entity it refers to, so there a table is of the domain whose entity package
+     * holds the class it was read off most closely - none for Envers' revision table.
+     */
+    private String domainOf(Table t, Part from) {
+        if (from.mybatis != null) return from.domain;
+        Part owner = null;
+        for (Part p : parts) {
+            if (p.entityPackage == null || p.entityPackage.isEmpty()) continue;
+            if (!t.source.startsWith(p.entityPackage + ".")) continue;
+            if (owner == null || p.entityPackage.length() > owner.entityPackage.length()) owner = p;
+        }
+        return owner == null ? null : owner.domain;
+    }
+
+    /** The group's schema as a ChartDB diagram for each database its DDL is written for, in that database's types. */
+    private void writeErd(Group g, String name, Schema schema, Map<String, String> domains) throws IOException {
+        Map<String, String> areas = new LinkedHashMap<String, String>();
+        for (Table t : schema.tables()) {
+            areas.put(upperCase() ? t.name.toUpperCase(Locale.ROOT) : t.name, domains.get(t.name));
+        }
+        File dir = new File(erdDir, name.replaceAll("[^A-Za-z0-9._-]", "_"));
+        Files.createDirectories(dir.toPath());
+        for (Database db : g.databases) {
+            File file = new File(dir, db.id + ".json");
+            Files.write(
+                    file.toPath(),
+                    ChartDbErd.write(name, cased(schema), db, areas).getBytes(StandardCharsets.UTF_8));
+            System.out.println("    erd          " + relative(file) + "  WROTE");
+        }
     }
 
     /** The JPA domains' entity sources, read once - for the DDL and for the index check. */
@@ -394,6 +496,23 @@ final class DdlRun {
         return false;
     }
 
+    /**
+     * A history written before the naming dictionary holds the tables under their old names. A migration from it
+     * would make every table again, empty, beside the one with the rows: none is written, and the run stops with
+     * what to rename.
+     */
+    private boolean namesKept(Schema schema, Schema state, File stateFile, Group g) {
+        List<String> renamed = names == null ? new ArrayList<String>() : names.renamed(state, schema);
+        if (renamed.isEmpty()) return true;
+        problems.add(String.format(
+                "[elcore3] ddl: the naming dictionary renames tables and columns %s holds: %s - a migration from it"
+                        + " would make them again, empty, so none was written for %s. Rename them in a migration of your"
+                        + " own, with their sequences ({table}_seq) if they have any, delete the state file and build once"
+                        + " with -PddlBaseline",
+                relative(stateFile), String.join("; ", renamed), g.name));
+        return false;
+    }
+
     /** Whether a class has a Java or Kotlin source under a source root of the run. */
     private boolean hasSource(String path) {
         for (File root : roots()) {
@@ -464,12 +583,12 @@ final class DdlRun {
                     + "-- Generated by ElastiCORE from the model, in the column types that database's Hibernate dialect would\n"
                     + "-- choose. Run it with spring.sql.init.schema-locations on an empty database"
                     + (g.migration ? "; the migrations in migration/ build the same, step by step." : ".") + "\n\n"
-                    + SchemaWriter.body(schema, db) + "\n";
+                    + SchemaWriter.body(cased(schema), db) + "\n";
             writer.write(g.root, g.dir, schemaName(db), "sql", body);
         }
         if (!g.migration) return;
 
-        File dir = new File(g.root, "src/main/resources/" + g.dir + "/migration");
+        File dir = migrationDir(g);
         File stateFile = new File(dir, "schema-state.json");
         Schema state = new Schema();
         if (stateFile.isFile()) {
@@ -483,6 +602,7 @@ final class DdlRun {
                 return;
             }
             if (!columnsRead(schema, state, stateFile, g)) return;
+            if (!namesKept(schema, state, stateFile, g)) return;
         }
         boolean baseline = System.getProperty(BASELINE) != null && !"false".equals(System.getProperty(BASELINE));
         // A history of the project's own straight in migration/ - Spring Boot's default location,
@@ -561,7 +681,7 @@ final class DdlRun {
         }
 
         String version = version();
-        List<SchemaDiff.Change> changes = SchemaDiff.between(state, schema);
+        List<SchemaDiff.Change> changes = SchemaDiff.between(cased(state), cased(schema));
         Map<File, String> planned = new LinkedHashMap<File, String>();
         for (Database db : g.databases) {
             File vendorDir = new File(dir, db.id);
@@ -574,22 +694,11 @@ final class DdlRun {
                     return;
                 }
                 // A database the history has not started for starts from what the model is now.
-                planned.put(
-                        new File(vendorDir, "V" + version + "__init.sql"),
-                        "-- The tables of " + g.name + ", for " + db.title(schema.oracleVersion())
-                                + ": the first migration of its history.\n"
-                                + "-- Written by ElastiCORE; yours from now on - it is never written again.\n\n"
-                                + SchemaWriter.body(schema, db) + "\n");
+                planned.put(new File(vendorDir, initName(version)), initText(g.name, cased(schema), db));
             } else if (!SchemaDiff.on(changes, db).isEmpty()) {
                 // A change for other databases only is not in this one's history.
                 List<SchemaDiff.Change> mine = SchemaDiff.on(changes, db);
-                planned.put(
-                        new File(vendorDir, "V" + version + "__" + SchemaDiff.summary(mine) + ".sql"),
-                        SchemaDiff.render(
-                                mine,
-                                db,
-                                schema.oracleVersion(),
-                                "The change of " + g.name + "'s model since the last migration"));
+                planned.put(new File(vendorDir, changeName(version, mine)), changeText(g.name, mine, schema, db));
             }
         }
         if (planned.isEmpty() && state.databases().equals(idSet(g.databases))) return;
@@ -606,6 +715,7 @@ final class DdlRun {
                 }
             }
         }
+        String before = MigrationSquash.stateHash(stateFile);
         // Every migration, then the state: a run that stops between leaves no migration the state does not follow.
         List<File> written = new ArrayList<File>();
         if (dry != null) {
@@ -631,20 +741,50 @@ final class DdlRun {
             for (File f : written) Files.deleteIfExists(f.toPath());
             throw e;
         }
+        // What was written, and from which state: elcoreDdl --squash tells by it what it may replace.
+        MigrationSquash.record(new File(projectRoot), stateFile, before, planned);
+        if (!planned.isEmpty()) messages.addAll(reviews(changes, g.databases, relative(dir), version));
+    }
+
+    /** The first migration of a database's history: its name, and every table as the model has it. */
+    static String initName(String version) {
+        return "V" + version + "__init.sql";
+    }
+
+    static String initText(String name, Schema schema, Database db) {
+        return "-- The tables of " + name + ", for " + db.title(schema.oracleVersion())
+                + ": the first migration of its history.\n"
+                + "-- Written by ElastiCORE; yours from now on - it is never written again.\n\n"
+                + SchemaWriter.body(schema, db) + "\n";
+    }
+
+    /** A later one: its name, and the changes this database takes. */
+    static String changeName(String version, List<SchemaDiff.Change> changes) {
+        return "V" + version + "__" + SchemaDiff.summary(changes) + ".sql";
+    }
+
+    static String changeText(String name, List<SchemaDiff.Change> changes, Schema schema, Database db) {
+        return SchemaDiff.render(
+                changes, db, schema.oracleVersion(), "The change of " + name + "'s model since the last migration");
+    }
+
+    /** What a run's migrations leave to review, one line for each change that waits. */
+    static List<String> reviews(
+            List<SchemaDiff.Change> changes, java.util.Collection<Database> databases, String dir, String version) {
+        List<String> out = new ArrayList<String>();
         for (SchemaDiff.Change c : changes) {
-            if (planned.isEmpty()) break;
             if (!c.safe) {
-                messages.add(String.format("[elcore3] ddl: REVIEW %s/*/V%s: %s", relative(dir), version, c.description));
+                out.add(String.format("[elcore3] ddl: REVIEW %s/*/V%s: %s", dir, version, c.description));
                 continue;
             }
             // Waiting on some databases only (SQL Server's drop-and-make-again of a name taken over).
-            for (Database db : g.databases) {
+            for (Database db : databases) {
                 if (!c.safeOn(db)) {
-                    messages.add(String.format(
-                            "[elcore3] ddl: REVIEW %s/%s/V%s: %s", relative(dir), db.id, version, c.description));
+                    out.add(String.format("[elcore3] ddl: REVIEW %s/%s/V%s: %s", dir, db.id, version, c.description));
                 }
             }
         }
+        return out;
     }
 
     /** -PddlBaseline: the state starts from the model over a Flyway history the project wrote itself. */
@@ -693,7 +833,12 @@ final class DdlRun {
     private void startFromTheModel(File stateFile, Schema schema, Group g) throws IOException {
         // From these databases' histories: one added later starts from the model, by its names.
         schema.takeOverKeysAndIndexes(idSet(g.databases));
+        String before = MigrationSquash.stateHash(stateFile);
         writeState(stateFile, schema, g);
+        if (dry == null) {
+            MigrationSquash.record(
+                    new File(projectRoot), stateFile, before, java.util.Collections.<File, String>emptyMap());
+        }
     }
 
     /**

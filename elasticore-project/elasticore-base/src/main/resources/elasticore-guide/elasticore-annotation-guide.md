@@ -3,7 +3,7 @@
 > **Version notation**: An annotation marked `Since: x.x` is available only from that version on. An annotation without a mark is available from ElastiCORE 1.0.
 A section marked **Works in:** works only there; **Not in:** says what happens elsewhere - the build stops, a warning, or nothing is generated.
 
-A word after `@` on a field or `meta:` line that ElastiCORE does not read is a DSL warning in the 3.0 code (`elcore3`; `elcoreValidate -Pstrict` fails on it) that names the field and the annotation most likely meant (`[petstore] Category.description: @requird is not an annotation ElastiCORE reads - did you mean @required?`) - except a name with `:` or `.` (`@jpa:Version`, `@dto:...Mask(...)`), a name env.yml `annotations:` declares, and every word of a project that adds rule sets of its own (its own markers). An annotation whose `(` is not closed is a DSL warning too - its arguments are not read (`[shop] Product.name: @length( is not closed - its arguments are not read`); a bracket inside a quoted value (`@pattern("^(A|B)$")`) is not.
+A word after `@` on a field or `meta:` line that ElastiCORE does not read is a DSL warning in the 3.0 code (`elcore3`; `elcoreValidate -Pstrict` fails on it) that names the field and the annotation most likely meant (`[petstore] Category.description: @requird is not an annotation ElastiCORE reads - did you mean @required?`) - except a name with `:` or `.` (`@jpa:Version`, `@dto:...Mask(...)`), a name env.yml `annotations:` declares, and every word of a project that adds rule sets of its own (its own markers). An annotation whose `(` is not closed is a DSL warning too - its arguments are not read (`[shop] Product.name: @length( is not closed - its arguments are not read`); a bracket inside a quoted value (`@pattern("^(A|B)$")`) is not. Both start with the file and the line (`src/main/resources/blueprint/petstore/model.yml:12: [petstore] ...`), and the one for a word that is not read ends with the version that did not read it (`this is ElastiCORE 3.1.0; a word of a newer release needs that release`) (3.1).
 
 ## 1. Entity Meta Annotations
 
@@ -267,6 +267,9 @@ Before, an order sent without a shipping address was not saved, failing with `NU
 The v3 mapper does not copy `@writeonly` values from entity -> DTO (same as `@password`). Even if server code passes a DTO
 from `findById` back to `update`, the stored hash does not go in as the "new password".
 
+A value object that a DTO carries must not refer to an entity that keeps something back (`@access`, `@owner`, `@password`, `@writeonly`): the answer would hold that
+entity itself, not its DTO. The build stops there - put the reference on the entity that holds the value object.
+
 ### @table(name) / @tbl(name)
 Sets the table name explicitly. If not set, the entity name is converted to snake_case.
 ```yaml
@@ -400,6 +403,15 @@ processType: ProcessType @default(ProcessType.HANG)
 createdAt: datetime @default(now)        # LocalDateTime.now() - date, time and timestamp(Instant) also take now
 ```
 
+**Given to a new row, never to an update** (3.0 code). The entity starts with the value, so a create that leaves the field out stores it,
+also where it is required (`stock: int! @default(0)` may be left out), and its answer shows it. The DTO starts empty: an update that
+leaves the field out keeps what is stored. (Up to 3.0.261221 the DTO carried the value and every update sent it back.)
+- A default on the DTO's field that the entity's does not have is given to a new row by the mapper, and not to an update either.
+- The DTO keeps its default where an update cannot store it by accident: a DTO without an entity (a port's), a field the entity does not have, a key - and with `@forceupdate`,
+  which writes a field that comes without a value.
+- `null` in a create is the same as leaving the field out. In code, `new ItemDTO().getStock()` is `null` where it was the default.
+- Not used, and said by a DSL warning: a default only the DTO gives a `@password`, or a `@ref` to a value of another row.
+
 **A creation time decided by the server** is written together with `@readonly` - you do not need to hand-write `beforeSave`:
 
 ```yaml
@@ -486,7 +498,7 @@ Notes:
   no longer saves the value. Put it in the entity (`beforeSave`, a method of the root).
 - `@readonly` on an `@id` (`@id @genid @readonly`) blocks JSON input only. The mapper keeps writing the identifier.
 - Put on an entity field, it applies to all DTOs of that entity. When a DTO in `dto.yml` re-declares a template field and adds
-  `@readonly`, **only the mapping of that DTO** does not write this field.
+  `@readonly`, **only the mapping of that DTO** does not write this field. On a relation (`approver: Member @ManyToOne @readonly`) it holds for the key as well: `approverMemberId`, or `approverId` in ddd and hexagonal, is answered and not taken.
 - Persistence fields such as `@jpa:CreatedDate` and `@jpa:Version` are not written by the v3 mapper even without `@readonly` (§2.8).
 - springdoc emits `readOnly: true` in OpenAPI from `@JsonProperty(access=READ_ONLY)` alone. The v3
   `@Schema(accessMode = READ_ONLY)` records the same fact for tools that read only `@Schema`.
@@ -796,6 +808,8 @@ other entity that holds it (`vipProfile: VipProfile @OneToOne` on `Customer`), s
 
 When a relation with cascade is carried whole in the DTO (`member: QmMember @OneToOne @cascade(merge) @dtype(QmMemberDTO)`, a `List<...> @OneToMany @cascade` of an entity in another
 domain), on update (DTO -> entity) the row the request sent is attached to the relation, and the save writes that row too through the cascade.
+In the 3.0 code a `@OneToOne` goes on to one row only: the one the relation holds now, changed where it stands, or a new one - the key inside the nested DTO chooses no other.
+To point it at a row that is there, send the key beside it (`memberMemberId`): then the nested DTO writes nothing. (In a DTO you write yourself, a key beside the relation is shown only.)
 In the v3 bundles of the 3.0 rule engine (`jpa-springboot-v3`, `jpa-springboot-kt`, DDD and hexagonal, which contain `jpa-service-access`), a cascade relation to an
 **entity that decides who may write** (an entity with `@access`, `@owner`, `@password` or a field `@access(admin)`, including a `@signin` entity) is not written from the DTO - someone who could edit the profile
 could change the member's login or password (by building the hash directly).
@@ -808,7 +822,7 @@ cascade), and the 2.x-compatible bundle (`jpa-springboot`) are unchanged.
 
 In the DDD and hexagonal bundles, a **member of the same aggregate** comes together with the root by design, so it is outside the rule above and is written through the root.
 But a member has no service of its own, and the root's service cannot hash or check for it, so the `@password` and `@access(admin)` fields of a member are
-not written from the DTO, and the build tells you (`QdAccount.secret is not written from a DTO: QdAccount is a member of QdCustomer's
+not written from the DTO - nor in layered MyBatis and MongoDB, whose root writes its members too - and the build tells you (`QdAccount.secret is not written from a DTO: QdAccount is a member of QdCustomer's
 aggregate and arrives with it, and the root's service hashes a @password of only its own fields. Declare it on QdCustomer.`).
 Put such a field on the root.
 
@@ -892,6 +906,7 @@ private String batchBatchId;         // for save/update input (FK id)
 - **FK id field (`batchBatchId`)**: The input field that sets the relationship on save/update
   (named `field name + referenced entity @id field name`, linked internally with `em.getReference()`).
   If the key of the referenced entity is `id`, the name is `batchId`.
+- A relationship marked `@writeonly` is sent and never answered: neither the nested DTO nor the FK id field is in a response.
 - To exclude the nested DTO from generation, declare the DTO yourself in `dto.yml` with `@template`
   (relationship fields are excluded automatically; declare only the fields you need, flattened with `@ref(relationField.targetField)` -
   see `EmployeeDTO` in blueprint `hr/model/dto.yml`).
@@ -930,7 +945,7 @@ postPostId: number;
 
 - The save request (`POST`, `@Valid @RequestBody`) **sends the FK id field**, as in `{"postPostId": 1, ...}`.
   Without `postPostId`, `@Valid` validation refuses the request. You do not need to send the nested `post`.
-- The 2.x (`build`/`elcore`) and `jpa-springboot` compatible output is the same as before: the nested `post` gets `@NotNull` and
+- The 2.x generator and `jpa-springboot` compatible output is the same as before: the nested `post` gets `@NotNull` and
   `requiredMode=REQUIRED`, and `postPostId` does not. In this output `post` is needed to pass validation and `postPostId` is needed to
   save the relationship, so the request must send both.
 - **What changed in v3 output before 3.0.261022-rc1**: Before, v3 also required the nested `post`, as 2.x does. Now a request that sends only `postPostId`
@@ -1133,6 +1148,9 @@ customName: string @search(like,comName)   # like search on the comName field
 
 In an `@expose` entity, a field without `@search` gets a type-based automatic assignment:
 - **String** -> `auto` (at runtime, like if the value contains `%`, otherwise eq)
+- **String that no answer shows in full** -> `eq`: masked (`@Mask`), `@jsonignore`, a `@view` without the read view (with jsonview on), or taken out of the DTO
+  (`--`). A pattern would tell the value one character at a time. An explicit `@search(...)` wins (3.0 code; the 2.x-compatible output keeps `auto`).
+  An exact search still confirms a value someone guesses: leave a short or guessable one out of the search with `@searchBypass` (4.3).
 - **LocalDate / LocalDateTime / DATE / DATETIME / LocalTime** -> `between`
 - **Other types** -> `eq`
 
@@ -1145,14 +1163,14 @@ else
 ```
 
 ### 3.4 between special behavior
-> **Works in:** JPA · **Not in:** MyBatis (mode: mybatis) - `col >= from AND col <= to`, no To+1 day on a LocalDate (not generated)
+> **Works in:** every mode - MyBatis and MongoDB compare `from <= col <= to`, with the same rows. Only the 2.x code answers the day after To as well
 
 Two fields, `fieldNameFrom` and `fieldNameTo`, are generated in the SearchDTO automatically.
 
 **LocalDate special handling:**
-- If both From and To are set: apply **+1 day** to To, then `between(from, to+1)` - includes the whole last day
+- If both From and To are set: `greaterThanOrEqualTo(from)` and `lessThan(to+1)` - from the first day to the last
 - If only From is set: `greaterThanOrEqualTo(from)`
-- If only To is set: apply **+1 day** to To, then `lessThan(to+1)` - includes the whole last day
+- If only To is set: `lessThan(to+1)` - up to the last day
 
 **Types other than LocalDate:**
 - If both From and To are set: `between(from, to)`
@@ -1162,7 +1180,7 @@ Two fields, `fieldNameFrom` and `fieldNameTo`, are generated in the SearchDTO au
 ```yaml
 registDate: localDate @search(between)
 # -> SearchDTO: registDateFrom, registDateTo fields are generated
-# -> it is a LocalDate, so To+1 day is applied automatically
+# -> both ends are days of the range: from <= registDate <= to
 ```
 
 ### 3.4.1 isnull - search by empty value (deprecated: use @searchFlag)
@@ -1236,7 +1254,7 @@ endDateEmpty?: boolean;                              // ProjectSrchDTO.ts
   property `returnedDateEmpty`, condition `r.get("returnedDate")`.
 - It makes no sense on a `!` / `@notnull` field (`true` always gives an empty result). There is no warning yet.
 - It works in the v3 bundles of the 3.0 rule engine (`elcore3`) (`jpa-springboot-v3`, `ddd-springboot`, `hexagonal-springboot`, the Kotlin versions,
-  `ts-model`). The 2.x generator (`elcore`) and the 2.x compatible bundle (`jpa-springboot`) treat `isnull` as an unknown value
+  `ts-model`). The 2.x generator and the 2.x compatible bundle (`jpa-springboot`) treat `isnull` as an unknown value
   and produce the same-value comparison (`c.equal`) on the field type as before - 2.x output does not change.
 
 ### 3.4.2 @searchFlag - a yes-or-no search condition
@@ -1332,7 +1350,7 @@ Calls:
 - **MyBatis:** `isEmpty`/`isNotEmpty` need a collection the other side holds by its key (`@OneToMany(mappedBy=...)`) on an entity with a one-column key. Anything else is left out with a DSL warning (`... is left out under mode: mybatis - ...`) - of the search DTO, the TypeScript client and GET /schema/info too, so a request cannot send a condition the query would not ask (searching, updating or deleting by its other conditions alone).
 - **MongoDB:** a value of the document, of an embedded value, or a reference - also through its flattened id (`productCode: string(12) @ref(product.productCode)`), as `@search(isnull)` does; one member the document holds (ddd, hexagonal: `vipProfile: VipProfile @OneToOne @searchFlag(noVip, isNull)` -> `Criteria.where("vipProfile").is(null)`); `isEmpty`/`isNotEmpty` on an array of members kept in the document. Anything else is left out with a DSL warning, of the search DTO too, as under MyBatis.
 - **GET /schema/info** (env.yml `config: schemaInfo: model`) lists each flag under `search.fields`, by its own name, with the field it asks about and the condition `true` asks: `"notReturned": {"field": "returnedDate", "op": "isNull"}`. A flag the MyBatis or MongoDB query cannot ask is not listed: it is not in the search DTO either.
-- **2.x:** the 2.x generator (`elcore`) and the 2.x-compatible output (`output = 'v2'`) leave the flag out and say so with a DSL warning - generate with `elcore3` (v3).
+- **2.x:** the 2.x generator and the 2.x-compatible output (`output = 'v2'`) leave the flag out and say so with a DSL warning - generate with `elcore3` (v3).
 
 ### 3.5 List field + eq = Join generation
 
@@ -1427,6 +1445,9 @@ dto:
 
 With `@template`, the `string(n)` length of the entity is applied to the DTO as `@Size(max=n)` automatically.
 
+A field taken out with `--` is in no answer, and no request writes it: a create leaves it as the entity starts, an update as the row holds it. So the service has nothing to check of a `@password` or `@access(admin)` field taken out;
+an `@owner` field taken out is still whoever is signed in at the create. A `@signin` entity keeps its role field in the DTO: the sign-in reads it there, and without it the session holds no role (a DSL warning).
+
 **`@template(Order[...])` - the fields it takes.** Instead of removing the others one by one with `--`, list the fields the DTO takes right after the model they come from:
 ```yaml
 dto:
@@ -1473,7 +1494,7 @@ Generated: `@Builder.Default private String sortCode="name+";` (Kotlin `override
 If the request sends `sortCode`, that wins. `ShopFlowTest` checks that the Pet Store product search comes out in name order.
 - If you write a property that the entity does not have, a DSL warning (`@sort(...): x is not a field of Product`) is printed and only that property is dropped (this prevents a sort 400).
 - Without `@sort`, the query runs with no ordering, as before.
-- It is a 3.0 rule engine (`elcore3`) feature. The 2.x generator (`elcore`) does not read `@sort`.
+- It is a 3.0 rule engine (`elcore3`) feature. The 2.x generator does not read `@sort`.
 
 #### What a search may sort by - only what its response shows
 > **Works in:** v3, Kotlin; JPA, MyBatis (mode: mybatis), MongoDB (mode: mongo); layered, ddd, hexagonal · **Not in:** 2.x-compatible output (output = 'v2') and the 2.x generator - any property sorts, as before; a domain whose `interface.sortable` (env.yml) is its own, not the runtime's - not checked (warning)
@@ -1499,7 +1520,8 @@ with **400**, code `no-such-property`, before the query is built:
 - Shown but never sorted by: an `@encrypt` value - the row's own, a joined row's, a `@ref` to one - and its blind index
   (`phoneBidx`). Its column holds ciphertext with a random IV, whose order is not the value's, so a sort by it is refused
   with the same 400 `no-such-property` (`The search cannot be sorted by 'phone'; ...`). A `@sort` default order by an
-  encrypted value stays (every search without a sort answers in it already) and gets a DSL warning.
+  encrypted value stays (every search without a sort answers in it already) and gets a DSL warning - so does one by an encrypted field of
+  a value object (`@sort(buyer.phone)`) or by a value object that holds one (`@sort(buyer)`).
 - A property the entity does not have gets the same answer, so the refusal does not tell a hidden property from a missing one.
   JPA answered `no-such-property` for it before; MyBatis and MongoDB answered `bad-request` with `X cannot be sorted by ...`.
 - To sort by a joined value the response does not show, show it: `customerEmail: string @ref(customer.email)` in the DTO - then
@@ -1559,6 +1581,7 @@ When a search DTO is generated, excludes the field from the search conditions.
 ```yaml
 internalId: string @searchBypass
 ```
+The search DTO does not have the field, so a request cannot send it. For a value your own condition reads, declare a field the entity does not have, without `@search`: `mine: boolean` (`searchCondition` in `elasticore-dev-guide.md`, since 3.1.0).
 
 ### 4.4 JSON annotations
 
@@ -1591,8 +1614,8 @@ Message patterns: simple English such as `"{FieldName} required"`, `"{FieldName}
 > **Since: 2.1**
 
 ### Overview
-It uses Jackson `@JsonView` to control DTO field visibility per REST API operation (Create/Update/Read).
-One DTO class can expose different fields in Swagger for the Create, Update and Read operations.
+One DTO class serves a create, an update and every answer; `@view` says which of the three a field is part of.
+A field without the read view is in no answer at all, and what an operation does not read, it does not write.
 
 ### DTO meta annotation: @jsonview
 
@@ -1608,7 +1631,7 @@ dto:
     meta: dto @template(Product) @jsonview(auto)
 ```
 
-It can also be applied to a DTO that is generated automatically from an entity:
+On an entity it holds for every DTO of the entity - the generated one, one you declare over it, a `@searchResult` - that says no `@jsonview` of its own:
 ```yaml
 entity:
   Product:
@@ -1643,8 +1666,15 @@ fields:
 | `r` | `read` | shown in query responses | `@GetMapping`, all responses |
 
 **Rules**:
-- A field without `@view`: shown in all Views (default behavior)
-- A DTO without `@jsonview`: generates code 100% identical to before
+- A field without `@view`: in all three (default behavior)
+- A DTO without `@jsonview`: generates code 100% identical to before. A `@view` there does nothing, and the build says so (`@jsonview(false)`: it is meant)
+- Without `read`: in no answer - read, search, what a create, an update or a command answers, `/me`, `/signin`, the export, GraphQL
+- Without `create` or `update`: that operation reads the request as if the field were not in it, over REST and GraphQL, in the members it carries (an order's lines) too - one an update adds to the order is read as a create reads it. What an update does not read keeps its value, with `@primitive` and `@forceupdate` too. A create is not refused for a required field it does not read: give it a `@default`, or set it in the service
+- A value that names no view (`@view(admin)`) stops the build. Who may set a field is `@access(admin)`
+- A DTO field declared over the entity's, a relation's nested DTO and its key (`teamTeamId`) follow the `@view` of the entity's field, unless they say their own
+- The key and the version (`@jpa:Version`) are read by an update whatever they say, since it finds and checks the row by them: `@view(read)` is right for both
+- On a field of a value object (`@embeddable`) with `@jsonview` only `read` counts where the DTO holds the value itself (ddd, hexagonal, MyBatis, MongoDB): it is sent whole. Its DTO, in layered JPA (`AddressDTO`) or where a `@dtype` names one, follows all three. A part no answer shows keeps its stored value when an update leaves it out, and so does one of such a DTO an update does not read
+- The TypeScript client and `GET /schema/info` (`schemaInfo: model`) say the same: a field no request reads is `readOnly`, and one a create does not read is not `required`
 
 ### Automatic inference rules (@jsonview(auto))
 
@@ -1656,7 +1686,7 @@ fields:
 | `@updatable(false)` | ✅ | ❌ | ✅ | non-updatable field |
 | `@jpa:CreatedDate` | ❌ | ❌ | ✅ | auto-injected field |
 | `@jpa:LastModifiedDate` | ❌ | ❌ | ✅ | auto-injected field |
-| `@jpa:Version` | ❌ | ❌ | ✅ | optimistic locking |
+| `@jpa:Version` | ❌ | ✅ | ✅ | optimistic locking: an update sends back the version it read (2.x: read only) |
 | `@formula(...)` | ❌ | ❌ | ✅ | calculated field |
 | `@readonly` / `@noinput` | ❌ | ❌ | ✅ | field set by the server (§2.2) |
 | `@writeonly` | ✅ | ✅ | ❌ | write only |
@@ -1675,6 +1705,7 @@ elasticore:
 - `false`: default. Disabled until you set `@jsonview` on an individual entity/dto
 - `true`: manual mode. You must set `@view`
 - `auto`: automatic mode for everything. Automatic inference is applied to all DTOs
+- `true` and `auto` also name the views on the controller's methods, which needs a Jackson setting (Notes below). `@jsonview` on the meta line needs none
 
 ### Generated code example
 
@@ -1684,19 +1715,24 @@ dto:
   ProductDTO:
     meta: dto @template(Product) @jsonview(auto)
     fields:
-      id: long @id @view(r)
+      id: long @id @sequence @view(r)
       name: string(100) @view(cru)
+      pin: string(6) @view(create)
       status: string(20) @view(ur)
       createdAt: datetime @view(r)
 ```
 
 **Generated result (DTO)**:
 ```java
-@JsonView(Views.Read.class)
+@JsonView({Views.Update.class, Views.Read.class})   // an update finds the row by it
 private Long id;
 
-@JsonView({Views.Create.class, Views.Update.class, Views.Read.class})
+@JsonView({Views.Create.class, Views.Read.class, Views.Update.class})
 private String name;
+
+@JsonProperty(access=JsonProperty.Access.WRITE_ONLY)   // no read view: in no answer
+@JsonView(Views.Create.class)
+private String pin;
 
 @JsonView({Views.Update.class, Views.Read.class})
 private String status;
@@ -1704,40 +1740,40 @@ private String status;
 @JsonView(Views.Read.class)
 private LocalDateTime createdAt;
 
-// a field without @view gets no @JsonView → shown in all Views
+// a field without @view gets no @JsonView → in all Views
 private BigDecimal price;
 ```
 
 **Generated result (Controller)**:
 ```java
-@JsonView(Views.Read.class)
 @PostMapping
-public ProductDTO create(@JsonView(Views.Create.class) @Valid @RequestBody ProductDTO inputDto) { ... }
+public ProductDTO create(@Valid @RequestBody ProductDTO inputDto) {
+    return productService.save(RequestView.of(inputDto, Views.Create.class));
+}
 
-@JsonView(Views.Read.class)
 @PutMapping
-public ResponseEntity<ProductDTO> update(@JsonView(Views.Update.class) @RequestBody ProductDTO updateDto) { ... }
-
-@JsonView(Views.Read.class)
-@GetMapping("/{id}")
-public ResponseEntity<ProductDTO> findById(@PathVariable Long id) { ... }
+public ResponseEntity<ProductDTO> update(@RequestBody ProductDTO updateDto) {
+    return ResponseEntity.ok(productService.update(RequestView.of(updateDto, Views.Update.class)));
+}
 ```
 
 ### Notes
 - **ElastiCORE 2.1 or later** is required (this covers `@jsonview`, `@view` and the env.yml `jsonview` setting)
-- **You must set `spring.jackson.mapper.default-view-inclusion=true` explicitly in application.yml**
-  - ⚠️ The Spring Boot default is **false** (Spring's `Jackson2ObjectMapperBuilder`
-    disables `MapperFeature.DEFAULT_VIEW_INCLUSION`)
-  - When this is false and `@JsonView` is applied to a controller, every field without `@JsonView` is
-    **dropped entirely** from the request/response, so this setting is required when you use the jsonview feature
+- **`@jsonview` on a meta line needs no Jackson setting**: the DTO hides its fields itself, and the controller names no view
+- **With `config: jsonview: true` or `auto` you must set `spring.jackson.mapper.default-view-inclusion=true` in application.yml**
+  - The controller's methods then name the views (`@JsonView(Views.Read.class)`), and Swagger shows a schema per view (`ProductDTO_Create`)
+  - ⚠️ The Spring Boot default is **false**, and then every field that names no view is **dropped entirely**: a page answers `{}`, a nested DTO nothing,
+    and a create loses the fields it was sent
   ```yaml
-  # application.yml (required when you use the jsonview feature)
+  # application.yml (required with config: jsonview)
   spring:
     jackson:
       mapper:
         default-view-inclusion: true
   ```
 - `@view` and the existing `@readonly`/`@writeonly` work independently
+- As with `@writeonly`, Java code that writes the DTO with an `ObjectMapper` - a test making a request of it - leaves out a field without the read view: write the JSON, or a map
+- The 2.x generator names the views on the controller for a meta line too, and needs the setting; the 2.x-compatible output (`output = 'v2'`) names them with `config: jsonview` alone. Both read one full name by itself letter by letter (`create` holds an `r`) - write letters there
 - springdoc-openapi v2.0+ (Spring Boot 3) or v1.7+ (Spring Boot 2) is required
 
 ---
@@ -1805,7 +1841,7 @@ port:
 ### Choosing a search condition
 - **Exact code/ID search**: `eq` or `=` (default)
 - **Partial text search**: `like` (v3 mode ignores case, layered Java is case-sensitive), `%_%` (always case-sensitive), `%__%` (always case-insensitive)
-- **Date range**: `between` (LocalDate automatically includes +1 day)
+- **Date range**: `between` (both ends are in the range)
 - **Multi-select filter**: `in`
 - **Number comparison**: `>=`, `<=`, `>`, `<` (in v3 mode, `gte`, `lte`, `gt`, `lt` mean the same. 2.x compatibility mode accepts the symbols only)
 - **Not equal**: `!=` or `ne` (v3 mode only)
@@ -1859,7 +1895,7 @@ The run warns of such a word, and for `uuid`, `short`, `byte`, `char`, `OffsetDa
 |-----------|--------|-----|
 | UUID key | `string @id @genid` | `uuid` is not a type. If you give a length (`string(36)`), an ElastiCORE ID is made, not a UUID (see the `@genid` section above) |
 | JSON document | `json` | `String` + `columnDefinition = "json"` |
-| Large string | `clob` | `String`, long text in the row: text on PostgreSQL, clob on Oracle, varchar(max) on SQL Server - a UTF-8 collation there for any language (3.0 rule engine). The 2.x (`build`/`elcore`) does not map it, so use `text` |
+| Large string | `clob` | `String`, long text in the row: text on PostgreSQL, clob on Oracle, varchar(max) on SQL Server - a UTF-8 collation there for any language (3.0 rule engine). The 2.x generator does not map it, so use `text` |
 | Binary | `blob` | `byte[]`, long binary in the row: bytea on PostgreSQL, blob on Oracle; base64 in JSON (3.0 rule engine only) |
 
 `json`, `blob` and `clob` are supported from 3.0.260925. In earlier versions, `private json metadata;` was generated
@@ -1972,36 +2008,36 @@ fields:
 
 If you want the same result in every mode, use the symbols.
 
-### 8.6 between search and the LocalDate +1 day behavior
-> **Works in:** JPA · **Not in:** MyBatis (mode: mybatis) - `col >= from AND col <= to`, no To+1 day on a LocalDate (not generated)
+### 8.6 between search on a date and on a time
+> **Works in:** every mode. Only the 2.x code (`output = 'v2'`) answers the rows of the day after To as well
 
-In `@search(between)`, **only the LocalDate type** is handled specially. It adds +1 day to the To value automatically, so the whole last day is included.
+In `@search(between)` both ends are in the range. On a date that is the whole last day; on a time it is that moment, so ask for the end of the day.
 
 ```yaml
 entity:
   Order:
     fields:
-      orderDate: date @search(between)       # LocalDate - automatic +1 day to 'To'
-      createDateTime: datetime @search(between)  # LocalDateTime - no +1 day
+      orderDate: date @search(between)       # LocalDate - From to To, both days included
+      createDateTime: datetime @search(between)  # LocalDateTime - From to To, to the second
 ```
 
 Generated Specification logic:
 ```java
-// LocalDate: To+1 applied
+// LocalDate: before the day after To
 if(orderDateFrom != null && orderDateTo != null) {
-    LocalDate adjustedTo = orderDateTo.plusDays(1);  // +1 day
-    return sp.and((r,q,c) -> c.between(r.get("orderDate"), orderDateFrom, adjustedTo));
+    LocalDate dayAfter = orderDateTo.plusDays(1);
+    return sp.and((r,q,c) -> c.greaterThanOrEqualTo(r.get("orderDate"), orderDateFrom)).and((r,q,c) -> c.lessThan(r.get("orderDate"), dayAfter));
 }
 
-// LocalDateTime: No adjustment
+// LocalDateTime: the values as given
 if(createDateTimeFrom != null && createDateTimeTo != null) {
     return sp.and((r,q,c) -> c.between(r.get("createDateTime"), createDateTimeFrom, createDateTimeTo));
 }
 ```
 
 #### Notes
-- **LocalDate type**: A search from 2024-01-01 to 2024-01-31 automatically includes up to 2024-02-01 00:00:00
-- **LocalDateTime type**: The input value is used as it is, with no +1 day
+- **LocalDate type**: A search from 2024-01-01 to 2024-01-31 answers those 31 days (up to 3.0.261221, over JPA, 2024-02-01 too)
+- **LocalDateTime type**: The input value is used as it is: `2024-01-31 23:59:59` for the whole last day
 - **Number/other types**: The input value is used as it is
 
 ### 8.7 Summary of recommendations
@@ -2010,7 +2046,7 @@ if(createDateTimeFrom != null && createDateTimeTo != null) {
 2. **DSL types**: Use only the types in the DSL guide's value types table. `uuid` is not a type (a UUID key is `string @id @genid`)
 3. **Field names**: A table or column named with an SQL reserved word is said when the 3.0 code generates - name it with `@table` / `@column` (8.3)
 4. **Search operators**: Use only the operators in 3.2. The symbols (`>`, `<=`) mean the same in every mode (the keywords and `!=` work in v3 mode only, 8.5)
-5. **between + LocalDate**: Know that +1 day is applied automatically
+5. **between**: Both ends are in the range; for a whole day on a datetime, send the end of the day
 6. **@audited**: After generation, you must verify `@NotAudited` on relationship fields
 7. **Verify after generation**: Always compile and check for errors
 
@@ -2136,7 +2172,7 @@ SalesOrder:
 Use cases:
 - **Master data**: items, customers, codes - meta `@editable`
 - **Supplementary information such as memos and contacts on a business root** - field `@editable`
-- **Draft editing**: order lines changed by requests until confirmed - collection `@editable` (+ a state check in the service)
+- **Draft editing**: order lines changed by requests until confirmed - collection `@editable` (+ a state check in the service); which line an entry changes: rule guide, "The members in a request"
 
 ```yaml
 SalesOrder:
@@ -2231,7 +2267,7 @@ it is not a warning - the persistence unit does not start at all.
 checks the root's invariants against the remaining state when the member row is deleted (flush) -
 a save that deletes the last item is refused. Replacing everything with `replaceItems` is
 allowed because it is already filled at flush time, and deleting the root itself is also allowed. If the member has no field that points to the root (a one-way relationship), this check
-cannot be made and the build raises a DSL warning - map the relationship as two-way (`mappedBy`).
+cannot be made and the build raises a DSL warning - map the relationship as two-way (`mappedBy`). A limit (`items.size < 10`, `@maxsize`) is checked when a member arrives, too.
 
 With the `ts-model` bundle the browser gets `OrderInvariants.ts` too - `violations(order)` and `isValid(order)`, a pre-check for a form, not enforcement.
 
@@ -2315,9 +2351,10 @@ does not block the generation of the whole domain; `elcoreValidate -Pstrict` fai
 
 ```
 [elcore3] DSL validation warnings:
-  Order: @invariant(startDate <= endDate, 'ends after it starts') cannot be read, so nothing checks it. A condition is
-  one field against a number (total >= 0, lines.size > 0), 'field notNull' or 'field notEmpty'; a rule over two fields
-  (startDate <= endDate) goes in the behaviour class or a domain service (annotation guide, "Condition syntax").
+  src/main/resources/blueprint/shop/order.yml:5: Order: @invariant(startDate <= endDate, 'ends after it starts') cannot
+  be read, so nothing checks it. A condition is one field against a number (total >= 0, lines.size > 0), 'field notNull'
+  or 'field notEmpty'; a rule over two fields (startDate <= endDate) goes in the behaviour class or a domain service
+  (annotation guide, "Condition syntax").
 ```
 
 ## @access / @owner - who can do what (v3)
@@ -2341,6 +2378,15 @@ PurchaseOrder:
 
 Operation names: `read` (get and search), `create`, `update`, `delete`, and command names (`ship`, `cancel`...).
 **An operation that is not listed is `admin`** (set a default with `*=user`). Without `@access`, nothing is checked.
+`@access` with no operation at all is `@access(*=admin)`, with a DSL warning. Write it once per entity: a second `@access` on the line stops the build.
+
+`read` governs the search and the export too, and `update` and `delete` their batches. `search`, `export`, `updateBatch` and the other names only
+`@expose(methods=...)` has are no operations here, and one of them in `@access` stops the build. Any other name that is neither an operation nor a command
+of the entity gets a DSL warning, with the one it looks like (`delte`: `Did you mean delete?`). Such an entry holds only where your own code asks for it.
+
+**With `@extend`.** The rules of the inherited *fields* hold for the child's service as for its own: `@password` is hashed, a field
+`@access(admin)` is the admin's, and the child's `@owner` may name an inherited field. The parent's *meta line* is not inherited: write
+`@access` and `@owner` on the child too. A child without `@access` under a parent that has one gets a DSL warning.
 
 **Role names, `|` and `&`.** A level may also name a role of the session - a constant of the `@signin` entity's role field (see "The
 session holds the row's key and the role" below) - and words combine with `|` (either) and `&` (both). `&` binds tighter than `|`, there
@@ -2393,8 +2439,9 @@ Generated behavior (CoreService):
 CurrentUser.runAsSystem(() -> customers.save(admin));
 ```
 
-The **whole row** of another entity (a nested DTO) is carried when everyone who may read the holder may also read that entity: `read=user` carries `read=user`, a role or `owner` carries `user`, `read=MANAGER` carries `read=MANAGER`, and nothing carries `owner`.
-Otherwise the build drops the field and warns: an order with `read=user` carrying a customer with `read=owner` keeps only the identifier `customerId`.
+The **whole row** of another entity (a nested DTO) - one row or a list of them (`List<ReportDTO>`), of this domain or of another - is carried when everyone who may read the holder may also read that entity: `read=user` carries `read=user`, a role or `owner` carries `user`, `read=MANAGER` carries `read=MANAGER`, and nothing carries `owner`.
+Otherwise the build drops the field and warns: an order with `read=user` carrying a customer with `read=owner` keeps only the identifier `customerId` (a list has none).
+A member of the holder's own aggregate is carried as part of it while it has no `@access` of its own; write none on a member that has no API. A list of such members that do have one is still carried and written when everyone who may read the holder passes it (an order `read=owner`, its lines `read=owner`); a stricter one takes the list out. A list only the DTO declares, which your own code fills, is left as you wrote it.
 This is the default from 3.1 (`config: nestedRows: readers`, 3.0's opt-in). `config: nestedRows: public` in env.yml keeps 3.0's default for the whole domain - a row only when its entity's read level is `public` - and the warning of a row it keeps out names it (env guide 6-5).
 A carried row of an entity not everyone may read is in what a read answers (read one, search, export); create, update, a command, `me()` and sign-in answer it as `null`, because they check other levels - with `Coverage @access(read=MANAGER, create=user)` and `Product @access(read=MANAGER)`, a plain user who creates a coverage gets no product back. The identifier stays.
 A nested DTO is never written on the way in: a row sent in a create or update does not change the referenced one, cascade included; its identifier still points the relation.
@@ -2402,15 +2449,18 @@ A nested DTO is never written on the way in: a row sent in a create or update do
 The build reports `@access` syntax errors (`read=owners`, `read=owner|`, `@access(admin)` on an entity) as warnings - if you leave them,
 the application does not start (a word with a capital first is a role name and is checked as above: `read=MANGER`). In the rule engine (`elcore3`), with a bundle that has no `jpa-service-access` (such as the 2.x-compatible bundle),
 using `@access`, `@owner` or `@password` checks and hashes nothing, so the build warns.
-**The 2.x generator (`elcore`, the annotation processor) does not handle these annotations** - use the 3.0 rule engine.
+**The 2.x generator (`output = 'v2'`, the annotation processor) does not handle these annotations** - use the 3.0 rule engine.
 
 The generated service test (`testCode: true`, Kotlin - v3 Java writes none) adds `RunAsSystemExtension` to an entity that has access rules, so it runs
 as the application itself. A test that checks the permissions themselves signs in as a user and does not use this extension.
 `testCode: "contract"` writes those tests over the API: each entry's callers let in and refused (env guide 6.2.1).
 
 Put `@access(admin)` on a field and it is a **field only the admin writes**. A value sent by anyone else is replaced by the entity
-default (`@default`) on create and by the row's current value on update. This field has no default in the DTO, so when the admin edits only
+default (`@default`) on create and by the row's current value on update. As with any `@default`, the DTO does not carry it, so when the admin edits only
 other fields, a default does not come along and overwrite it. An owner field cannot be changed by an update either.
+A field takes no other level: `@access(none)`, `@access(MANAGER)` or `@access(update=admin)` on a field stops the build.
+On a relation it says who sets which row it points at (`team: Team @ManyToOne @access(admin)`): the row and its key (`teamTeamId`, or `teamId` in ddd and hexagonal) that anyone else sends are not taken, and an update keeps the stored one. With `@joinBy(teamNo)` the field `teamNo` is the administrator's too, without a mark of its own.
+Write it on the entity's own field. The service that checks it is the entity's, so in a value object (`@embeddable`), or on a DTO's field whose entity field has none, it stops the build too.
 
 ```yaml
 Customer:
@@ -2772,7 +2822,13 @@ password: string(255)! @password      # long enough for the hash (PBKDF2 is abou
 ```
 
 - A password received in a request is stored **only as a hash, on every write path** (PBKDF2-SHA256 by default, replace it with a `PasswordHasher` bean).
+- Write it on the entity's own field. In a value object (`@embeddable`), or on a DTO's field whose entity field has none, no service would hash it, and the build
+  stops. Where your own code hashes the value, write `@writeonly` on the DTO field instead.
 - It does not appear in responses, searches or DTO copies (same as `@writeonly`), and is optional in TypeScript.
+- Both marks hold for every DTO field that stands for the entity's: one the DTO declares again for a check of the request (`password: string(100)! @length(min=8)`),
+  and one that reads a `@writeonly` value through a relation (`card: string @ref(member.cardNo)`). The mark need not be repeated.
+- `@jsonignore` is not carried over, as it leaves a field out of the request too: a DTO that declares such a field again shows it, with a DSL warning.
+  Write `@writeonly` on the DTO field to read it and not show it, `@jsonignore` to leave it out of both.
 - If `@login` and `@password` are together, `authenticate(login, password)` is generated in the CoreService and the use case - it returns the row, or
   empty if there is no such login, two or more rows, or the password is wrong. A login that does not exist pays the same hash cost, so the response time does not reveal whether an account
   exists.
@@ -2799,7 +2855,8 @@ PurchaseOrder:
 
 - Both are fields that a request cannot write (read-only in the DTO, the mapper does not write them - even in an `@editable` entity).
 - If a `@compute` uses another `@compute`, declare that field first (the other way round gives a build warning).
-- `@snapshot` fills the value only when it is empty - even if the product price changes later, the order line stays as it is.
+- `@snapshot` fills the value only when it is empty - even if the product price changes later, the order line stays as it is, also when a `PUT` sends it back.
+  An entry that points the line to another item (`itemId`) has the value taken again, from that one.
   If the referenced row does not exist, 404 (`Item 99 does not exist`, code `reference.OrderLine.item`).
 - `@compute` is recalculated on every save. If one of the operands is null, the result is null too.
 - **It is different from `@formula`**: `@formula("...")` is a Hibernate SQL expression that the database calculates.
@@ -2886,7 +2943,7 @@ Post:
 - In TypeScript the field's metadata says `html: true`, so a screen knows it may show the value as HTML.
 - The build stops on `@safe` with another value; `@plain` naming no field, a field that is not a long text, or the html field itself;
   `@safe` or `@plain` on a field that is not html; an html field on a member of an aggregate or on a value object (`@embeddable`) -
-  the root's service saves those and would not clean them; the 2.x-compatible output; and the 2.x generator (`elcore`), which would
+  the root's service saves those and would not clean them; the 2.x-compatible output; and the 2.x generator, which would
   store what a request sends.
 - A value set after the service has cleaned the row (in `beforeSave`, or through the repository) is not cleaned: hand the entity
   the pair after setting one, `entity.cleanContent(html -> cleanContent(entity, html), html -> plainContent(entity, html))`.
@@ -2914,6 +2971,48 @@ Customer:
 - The column is as long as the ciphertext of the declared length can be: `ceil((n * 4 + 28) / 3) * 4 + 3` - 147 for `string(20)`,
   575 for `string(100)`, 1403 without a length (255) - in the entity and in the DDL / Flyway output. The DTO still checks the
   declared length. A `text` field keeps its long-text column. A key version is v1 to v9: the prefix is sized for one digit.
+- A field of a value object (`@embeddable`) is kept encrypted the same way, in every place the value is embedded
+  (`buyer: Contact @Embedded`, `receiver: Contact @embedded(rcv)`): the converter or the type handler on the field, and the columns as
+  long as the ciphertext - 147 and 575 for a `string(20)` and a `string(100)`, `rcv_phone` and `rcv_email` too: the `@AttributeOverride`
+  of `@embedded(prefix)` names the column and, for an encrypted field, its length (a `text` field its `columnDefinition`), since an
+  override replaces the field's own `@Column` and Hibernate would make the column 255 characters. A value object has no blind index yet,
+  so its field is not searched: no `phoneBidx`, no `indexEncrypted()`, and the value object's own search DTO, the TypeScript
+  client's search type and the sort of what embeds it leave the field out. What the loader gives the fields of an `@dto` value
+  object (`autosearch`) is no search: no index, no error. A search the model writes on it (`@s(eq)`, `@search`, ...) stops the build.
+  So does one by the whole value object in a declared search DTO (`@searchable(entity=...)`), since its encrypted columns would be
+  compared as ciphertext: `buyer: Contact @search(eq)` written in the DTO, `@s(eq)` on the entity's field that the DTO carries, or
+  `buyer: Contact` declared in an `@expose` DTO, which derives the search. A value object the model does not search is written as it
+  is without `@encrypt` - no condition, a plain property where the DTO declares it - except where that would search it (the entity's
+  field carried into an `@expose` DTO, or the loader's `autosearch`): there it is left out, and nothing is said. With no declared
+  search DTO, `@s(eq)` on the entity's field builds, and the entity's generated search has its own fields only.
+- **Your own cipher** (3.1.0) - a company's encryption product, a KMS, a format the tables hold already: a bean of Spring's
+  `org.springframework.security.crypto.encrypt.TextEncryptor` writes and reads the columns where `elasticore.crypto.key` is not set.
+  Add `org.springframework.security:spring-security-crypto` (Spring Boot has its version). Nothing generated changes:
+  ```java
+  @Bean
+  TextEncryptor companyCipher(CompanyCryptoClient client) {
+      return new TextEncryptor() {
+          public String encrypt(String text) { return client.encrypt(text); }
+          public String decrypt(String text) { return client.decrypt(text); }
+      };
+  }
+  ```
+  Of several beans, the `@Primary` one. The key is the switch: where `elasticore.crypto.key` is set, the built-in cipher keeps the
+  columns whatever beans there are, so a bean you have for something else never takes them over. With a bean there, the log says at the
+  start which of the two it is and what changes it. The index key is needed where a field is searched: the blind index stays the
+  runtime's. The encryptor Spring Cloud registers for its `{cipher}` properties does not count.
+- `@encrypt(policy=name)` (3.1.0): the `TextEncryptor` bean named `name` keeps this column, with or without `elasticore.crypto.key` -
+  so a product's columns can stand beside built-in ones, and names and phone numbers can have a key of the product each:
+  `phone: string(20) @encrypt(digits, policy=phone) @s(eq)`. Each policy is one small generated class that its
+  columns name: `NamePolicyEncryptConverter` beside the entities, under MyBatis `NamePolicyEncryptTypeHandler` beside the mappers.
+  Without that bean the application does not start: `@encrypt(policy=name): no TextEncryptor bean is named "name"`.
+- `@encrypt(length=400)` (3.1.0): the length of the column, for a cipher whose texts are longer than the built-in one's. Without it the
+  length is the one above. It is in the entity, the DDL and the migrations; the DTO still checks the declared length. Policy and length
+  hold for a value object's field too, in each place the value is embedded.
+- Converting stored values from one cipher to the other is your application's job. To move to your own: rename the property
+  `elasticore.crypto.key` to `elasticore.crypto.keys.v1`, so that the bean writes, and let the bean read the old rows too:
+  `text.startsWith("v1:") ? FieldCrypto.current().decrypt(text) : client.decrypt(text)`. A value is converted when its column is
+  written again; convert the rest with a one-off job, and drop `keys.v1` once none starts with `v1:`.
 - `@search(eq)`, `@s(eq)` or a bare `@search` (any case) adds a blind index beside the field: `phoneBidx`, column `phone_bidx`
   (the field's column name with `_bidx`), 22 characters, indexed - on the table of the entity that extends a plain `@abstract`
   parent too. It is HMAC-SHA256 with a separate key over the value trimmed, cut to 16 bytes, in base64url: two values that differ
@@ -2926,14 +3025,14 @@ Customer:
   carries the index, and the Ossie model leaves out both the encrypted column and its index (as it leaves out a password).
 - Keys are Spring properties, never in the repository (an environment variable or a vault): `elasticore.crypto.key` (base64 of 32
   bytes: `openssl rand -base64 32`) and `elasticore.crypto.index-key` (another 32 bytes, not the same). An application with an
-  encrypted field does not start without both, and the message names the missing one; a key that is no base64 of 32 bytes, or an
+  encrypted field does not start without both (with your own cipher: above), and the message names the missing one; a key that is no base64 of 32 bytes, or an
   index key equal to the key, stops any start. Rotation: env guide. The samples make their keys in their tests and have no
   application of their own to run; an application sets them for every profile it starts with.
 - **Not supported** (the build stops): a search other than equality - `like`, a prefix or a suffix, `>`, `between`, `in`, `!=`, the
   ignore-case conditions, `words:` - since a part, a range or a case cannot be found in a column whose text differs each time; a
   search through a relation that reaches an encrypted field (`@ref(customer.phone)`, `words: customer.phone`); `@encrypt` on a field
-  that is not a single string, on a key, with `@unique`, with `@formula`, on a value object (`@embeddable`), or with a value other
-  than `digits`; a searched encrypted field on a member of an aggregate; in Kotlin, searched encrypted fields both in a class and in
+  that is not a single string, on a key, with `@unique`, with `@formula`, or with an option other
+  than `digits`, `policy` and `length`; a search of a value object's encrypted field (`a search (@s(eq)) of an encrypted field of a value object is not written yet`); a searched encrypted field on a member of an aggregate; in Kotlin, searched encrypted fields both in a class and in
   its parent (`... searched encrypted fields both here and in Person - in Kotlin keep them in one class of the hierarchy`); a declared search DTO that searches an encrypted field other
   than by equality, or one without the entity's `@search(eq)`; MongoDB; the 2.x-compatible output and the 2.x generator, which
   would store the value as sent.
@@ -2945,12 +3044,15 @@ Customer:
   `phone_bidx varchar(22)` with its index - the DDL / Flyway output has both; (2) with the application's keys, run a one-off job that
   reads each row's plain value with plain JDBC and writes `FieldCrypto.current().encrypt(v)` and `Bidx.of(v)` (`Bidx.ofDigits(v)`)
   back (`update customer set phone = ?, phone_bidx = ? where customer_id = ?`); (3) start the application. A row written later by
-  SQL around the application needs the same two values; so does one a layered MyBatis repository writes without the service.
+  SQL around the application needs the same two values; so does one a layered MyBatis repository writes without the service. With a
+  cipher of your own, `ColumnCipher.encrypt("", v)` writes as the application does (a policy's name in place of `""`).
 - Without the generator, name the converter in env.yml (env guide, `@entity:`): that encrypts, and writes no index.
 - Verified over HTTP with the database read by JDBC: `elasticore-template-ddd` `BoardEncryptTest` (a command re-indexes),
   `elasticore-template-mybatis` `ShopApi.anEncryptedColumnHoldsCiphertextAndIsFoundByItsIndex`; Kotlin by `elasticore-template-kt`
-  `CommentEncryptTest` (a partial update, PUT /batch, an update by condition); the listener under Hibernate by the runtime's
-  `EncryptConverterHibernateTest`.
+  `CommentEncryptTest` (a partial update, PUT /batch, an update by condition); a value object embedded twice by `elasticore-template-ddd`
+  `HandoverEncryptTest` and `elasticore-template-mybatis` `ShopApi.anEncryptedFieldOfAValueObjectIsKeptEncryptedInBothColumns`; the
+  listener under Hibernate by the runtime's `EncryptConverterHibernateTest`; ciphers of the application, over JPA and MyBatis in both
+  languages, by `elasticore-behavior` `EncryptTest`.
 
 ## @deleted - a delete keeps the row (v3)
 > **Works in:** v3 (JPA, MyBatis), Kotlin · **Not in:** 2.x-compatible output (output = 'v2') - a delete removes the row (warning); 2.x generator (not generated); mapping: xml on Spring Boot 3 (stops the build)
@@ -3015,7 +3117,7 @@ and `findById`, `countById`, `findAll` and the search have `AND t.discontinued_a
 - A unique column keeps the deleted row's value, so a new row cannot take it.
 - A composite key, a `@rollup` entity, a single-table hierarchy (`@discriminator`), `@deleted` on a subclass of an `@abstract(entity)` only and a `@deleted` inherited from a parent with a table
   of its own (other than an `@abstract(entity)` root) stop the build. Under JPA, an entity whose key the request gives needs a version (`@jpa:Version`) - otherwise the build stops.
-- The layered MyBatis service replaces a collection on update: the old live rows of `@deleted` members are removed outright then.
+- A member that an update no longer sends is deleted the same way: with `@deleted` its row is kept with the time - in layered MyBatis too.
 
 | Use case | YAML |
 |---|---|

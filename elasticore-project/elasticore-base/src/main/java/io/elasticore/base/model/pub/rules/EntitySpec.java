@@ -341,6 +341,52 @@ public final class EntitySpec {
         return readLevels.get(entityName);
     }
 
+    private final java.util.Set<String> leftOutOfDto = new java.util.HashSet<String>();
+
+    /** Registers a field, own or inherited, that the entity's DTO does not carry: taken out with "--", or never in it. */
+    public EntitySpec knownLeftOutOfDto(String fieldName) {
+        leftOutOfDto.add(fieldName);
+        return this;
+    }
+
+    /** Whether the entity's DTO has no property of that name, so no request brings it and no code can set it there. */
+    public boolean leftOutOfDto(String fieldName) {
+        return leftOutOfDto.contains(fieldName);
+    }
+
+    private final java.util.Map<String, java.util.Map<String, String>> relationKeys =
+            new java.util.HashMap<String, java.util.Map<String, String>>();
+
+    /** Registers a property of the entity's DTO that holds a key field of the row an @access(admin) relation points at. */
+    public EntitySpec knownRelationKey(String relation, String dtoField, String keyField) {
+        java.util.Map<String, String> keys = relationKeys.get(relation);
+        if (keys == null) {
+            keys = new java.util.LinkedHashMap<String, String>();
+            relationKeys.put(relation, keys);
+        }
+        keys.put(dtoField, keyField);
+        return this;
+    }
+
+    /** Those properties of the relation, by the key field each holds; empty for any other field. */
+    public java.util.Map<String, String> relationKeys(String relation) {
+        java.util.Map<String, String> keys = relationKeys.get(relation);
+        return keys == null ? java.util.Collections.<String, String>emptyMap() : keys;
+    }
+
+    private final java.util.Set<String> guardedWithApi = new java.util.HashSet<String>();
+
+    /** Registers an entity with @access that has a service of its own (@expose, @service) to check it. */
+    public EntitySpec knownGuardedWithApi(String entityName) {
+        guardedWithApi.add(entityName);
+        return this;
+    }
+
+    /** Whether an entity with @access is read through a service of its own, and not only through its root. */
+    public boolean guardedWithApi(String entityName) {
+        return guardedWithApi.contains(entityName);
+    }
+
     /** Registers an entity of the model that has @snapshot or @compute fields. */
     public EntitySpec knownDeriving(String entityName) {
         derivingEntities.add(entityName);
@@ -1153,6 +1199,18 @@ public final class EntitySpec {
     public EntitySpec docDescription(String description) { this.docDescription = description; return this; }
     public String docDescription() { return docDescription; }
 
+    private String describedAs;
+
+    /** What the model says about the entity beside its label (MetaInfo.describedAs), or null (issue 569). */
+    public EntitySpec describedAs(String text) {
+        this.describedAs = text;
+        return this;
+    }
+
+    public String describedAs() {
+        return describedAs;
+    }
+
     /** The FQCN a cross-domain parent is imported by, or null. */
     public EntitySpec parentImport(String fqcn) { this.parentImport = fqcn; return this; }
     public String parentImport() { return parentImport; }
@@ -1422,6 +1480,35 @@ public final class EntitySpec {
         if ("auto".equalsIgnoreCase(jsonViewConfig)) return "auto";
         if ("true".equalsIgnoreCase(jsonViewConfig)) return "true";
         return "false";
+    }
+
+    private String viewMode;
+    private boolean viewModeSaid;
+    private java.util.Map<String, Field> viewedFields;
+
+    /**
+     * How the 3.0 output reads a DTO's views (JsonViews): the mode, with the @jsonview of the entity the DTO shows
+     * counted, whether the model says it in so many words, and the entity's fields, whose @view counts for a DTO field
+     * that says none.
+     */
+    public EntitySpec viewed(String mode, boolean said, java.util.Map<String, Field> entityFields) {
+        this.viewMode = mode;
+        this.viewModeSaid = said;
+        this.viewedFields = entityFields;
+        return this;
+    }
+
+    /** "false", "true" or "auto", or null where nothing told the spec: then {@link #jsonViewMode()} is what it is. */
+    public String viewMode() {
+        return viewMode;
+    }
+
+    public boolean viewModeSaid() {
+        return viewModeSaid;
+    }
+
+    public java.util.Map<String, Field> viewedFields() {
+        return viewedFields;
     }
 
     public String getName() {
@@ -1762,6 +1849,102 @@ public final class EntitySpec {
         return rootsWithInvariants.contains(rootName);
     }
 
+    /** Roots that promise something about a list's size which one more member can break: lines.size < 10. */
+    private final java.util.Set<String> rootsLimitingMembers = new java.util.HashSet<String>();
+
+    public EntitySpec rootLimitingMembers(String rootName) {
+        rootsLimitingMembers.add(rootName);
+        return this;
+    }
+
+    public boolean rootLimitsMembers(String rootName) {
+        return rootsLimitingMembers.contains(rootName);
+    }
+
+    /** Entities whose row another entity's save goes on to: @OneToOne with a cascade. */
+    private final java.util.Set<String> rowsHeldByACascade = new java.util.HashSet<String>();
+
+    public EntitySpec rowHeldByACascade(String entityName) {
+        rowsHeldByACascade.add(entityName);
+        return this;
+    }
+
+    public boolean isHeldByACascade(String entityName) {
+        return rowsHeldByACascade.contains(entityName);
+    }
+
+    /** A field of the model as a rule reads it. */
+    public FieldSpec specOf(Field f) {
+        return new FieldSpec(f, this);
+    }
+
+    /** The lists that hold members of an aggregate, the ones inside a member too: {holder, list, member, mappedBy or null}. */
+    private final List<String[]> memberLists = new ArrayList<String[]>();
+
+    public EntitySpec memberList(String holder, String list, String member, String mappedBy) {
+        memberLists.add(new String[] {holder, list, member, mappedBy});
+        return this;
+    }
+
+    public List<String[]> memberLists() {
+        return memberLists;
+    }
+
+    /** Whether some list of its aggregate holds the entity: then a to-one relation to it names one of that list's. */
+    public boolean isListedMember(String entityName) {
+        for (String[] list : memberLists) {
+            if (list[2].equals(entityName)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * To-one relations between two entities of an aggregate: {entity, relation, the entity named, why no request says
+     * which row that is - its own "cascade", or "readonly" - or null, the entity's field that holds the key (@joinBy) or
+     * null, "one" for a @OneToOne or null}.
+     */
+    private final List<String[]> memberReferences = new ArrayList<String[]>();
+
+    public EntitySpec memberReference(
+            String entityName, String relation, String named, String givenBy, String joinField, boolean oneToOne) {
+        memberReferences.add(new String[] {entityName, relation, named, givenBy, joinField, oneToOne ? "one" : null});
+        return this;
+    }
+
+    public List<String[]> memberReferences() {
+        return memberReferences;
+    }
+
+    /** Whether the entity holds the other one, by a list or by a to-one relation. */
+    public boolean holdsMember(String holder, String entityName) {
+        for (String[] list : memberLists) {
+            if (list[0].equals(holder) && list[2].equals(entityName)) return true;
+        }
+        for (String[] reference : memberReferences) {
+            if (reference[0].equals(holder) && reference[2].equals(entityName)) return true;
+        }
+        return false;
+    }
+
+    /** Roots with a member whose key the request gives - no database and no @genid makes it. */
+    private final java.util.Set<String> rootsWithGivenMemberKeys = new java.util.HashSet<String>();
+
+    public EntitySpec rootWithGivenMemberKeys(String rootName) {
+        rootsWithGivenMemberKeys.add(rootName);
+        return this;
+    }
+
+    public boolean rootHasGivenMemberKeys(String rootName) {
+        return rootsWithGivenMemberKeys.contains(rootName);
+    }
+
+    /** Whether the request gives the key these fields of an entity make up. */
+    public boolean givenKey(List<Field> key) {
+        List<FieldSpec> specs = new ArrayList<FieldSpec>();
+        for (Field f : key) specs.add(new FieldSpec(f, this));
+        return io.elasticore.base.model.pub.rules.base.MembersByKey.given(specs);
+    }
+
     /** Whether this DTO carries its entity's immutable value objects (decided per domain run). */
     private boolean valueObjectsInDto;
 
@@ -1958,8 +2141,42 @@ public final class EntitySpec {
         return this;
     }
 
+    /** The columns of an @embeddable's fields, without the prefix a relation puts before them: type.field -> column. */
+    private final java.util.Map<String, String> embeddedColumns = new java.util.HashMap<String, String>();
+
+    public EntitySpec knownEmbeddedColumn(String typeName, String fieldName, String column) {
+        embeddedColumns.put(typeName + "." + fieldName, column);
+        return this;
+    }
+
+    /** What follows an @embedded prefix in the column of an @embeddable's field. */
+    public String embeddedColumn(String typeName, String fieldName) {
+        String column = embeddedColumns.get(typeName + "." + fieldName);
+        return column != null ? column : io.elasticore.base.util.StringUtils.camelToSnake(fieldName);
+    }
+
     public boolean isEmbeddableType(String typeName) {
         return embeddables.containsKey(typeName);
+    }
+
+    /** The encrypted fields of the @embeddable types, by type and by field name. */
+    private final java.util.Map<String, java.util.Map<String, FieldSpec>> encryptedParts =
+            new java.util.HashMap<String, java.util.Map<String, FieldSpec>>();
+
+    /** Registers an encrypted field of an @embeddable type, which an @AttributeOverride must size the column of. */
+    public void knownEncryptedPart(String typeName, Field part) {
+        java.util.Map<String, FieldSpec> parts = encryptedParts.get(typeName);
+        if (parts == null) {
+            parts = new java.util.HashMap<String, FieldSpec>();
+            encryptedParts.put(typeName, parts);
+        }
+        parts.put(part.getName(), new FieldSpec(part, this));
+    }
+
+    /** The encrypted field of that name in an @embeddable type, or null when it is not one. */
+    public FieldSpec encryptedPart(String typeName, String fieldName) {
+        java.util.Map<String, FieldSpec> parts = encryptedParts.get(typeName);
+        return parts == null ? null : parts.get(fieldName);
     }
 
     /** The DTOs some DTO field holds as a list, mapped through to&lt;X&gt;List (ListMappedDtos). */

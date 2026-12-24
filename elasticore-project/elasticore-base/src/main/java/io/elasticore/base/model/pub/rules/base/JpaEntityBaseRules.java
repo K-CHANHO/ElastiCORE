@@ -1,5 +1,6 @@
 package io.elasticore.base.model.pub.rules.base;
 
+import io.elasticore.base.model.entity.Field;
 import io.elasticore.base.model.pub.rules.AnnoCode;
 import io.elasticore.base.model.pub.rules.CodeRules;
 import io.elasticore.base.model.pub.rules.EntitySpec;
@@ -211,6 +212,7 @@ public class JpaEntityBaseRules implements CodeRules {
             ctx(e).addImport(JPA, "FetchType");
             ctx(e).field(f).ensure(AnnoCode.raw(String.format(JPA, relationType),
                     "@%s(fetch = FetchType.%s %s)", relationType, fetch, ext));
+            joinTable(e, f);
             return;
         }
 
@@ -236,6 +238,24 @@ public class JpaEntityBaseRules implements CodeRules {
         }
     }
 
+    /** The join table as the naming dictionary names it (PhysicalNames); without one Hibernate names it. */
+    private void joinTable(EntitySpec e, FieldSpec f) {
+        String name = f.dslProperty(Field.PHYSICAL_TABLE, "name");
+        if (name == null) return;
+        String owner = f.dslProperty(Field.PHYSICAL_TABLE, "owner");
+        String item = f.dslProperty(Field.PHYSICAL_TABLE, "target");
+        ctx(e).addImport(JPA, "JoinColumn");
+        ctx(e).field(f)
+                .ensure(AnnoCode.of(JPA, "JoinTable")
+                        .val("name", name)
+                        .val("joinColumns", AnnoCode.AnnoList.of(joinColumn(owner)))
+                        .val("inverseJoinColumns", AnnoCode.AnnoList.of(joinColumn(item))));
+    }
+
+    private static AnnoCode joinColumn(String name) {
+        return AnnoCode.of(JPA, "JoinColumn").val("name", name);
+    }
+
     /** @embedded(prefix) renames every column of the embedded type. */
     private void attributeOverrides(EntitySpec e, FieldSpec f) {
         String prefix = f.dslValueAny("embedded.prefix", "embedded");
@@ -249,7 +269,7 @@ public class JpaEntityBaseRules implements CodeRules {
 
         java.util.List<AnnoCode> overrides = new java.util.ArrayList<AnnoCode>();
         for (String name : names) {
-            overrides.add(attributeOverride(name, prefix));
+            overrides.add(attributeOverride(e, f.coreItemType(), name, prefix));
         }
 
         // 2.x writes the separating comma ahead of the next entry rather than
@@ -258,13 +278,31 @@ public class JpaEntityBaseRules implements CodeRules {
                 .value(AnnoCode.AnnoList.of(overrides).itemIndent(" ").commaLeads()));
     }
 
-    /** One @AttributeOverride(name = ..., column = @Column(name = ...)) entry. */
-    private AnnoCode attributeOverride(String fieldName, String prefix) {
-        return AnnoCode.of(JPA, "AttributeOverride")
-                .val("name", fieldName)
-                .val("column", AnnoCode.of(JPA, "Column")
-                        .val("name", String.format("%s_%s",
-                                prefix, StringUtils.camelToSnake(fieldName))));
+    /**
+     * One @AttributeOverride(name = ..., column = @Column(name = ...)) entry. The column replaces the field's own, so
+     * an encrypted field's says what its own does of the ciphertext - the length, or a long text's definition -
+     * or Hibernate would make the column 255 characters long.
+     */
+    private AnnoCode attributeOverride(EntitySpec e, String typeName, String fieldName, String prefix) {
+        AnnoCode column = AnnoCode.of(JPA, "Column")
+                .val("name", String.format("%s_%s", prefix, e.embeddedColumn(typeName, fieldName)));
+        FieldSpec encrypted = e.encryptedPart(typeName, fieldName);
+        if (encrypted != null && !ctx(e).compatible() && encrypted.isStringType()) {
+            if (EncryptRules.longText(encrypted)) columnDefinition(column, encrypted);
+            else column.val("length", EncryptRules.columnLength(encrypted));
+        }
+        return AnnoCode.of(JPA, "AttributeOverride").val("name", fieldName).val("column", column);
+    }
+
+    /** A long text's column type: the one the field names, or TEXT and LONGTEXT as it says. */
+    private static void columnDefinition(AnnoCode column, FieldSpec f) {
+        String columnDef = f.dslValue("columndef");
+        if (columnDef != null && !columnDef.isEmpty()) {
+            column.val("columnDefinition", columnDef);
+        } else {
+            column.valIf(f.hasDsl("text"), "columnDefinition", "TEXT")
+                    .valIf(f.hasDsl("longtext"), "columnDefinition", "LONGTEXT");
+        }
     }
 
     // ---- 25. @JoinColumn derived from the relation column name (@db) ----
@@ -338,13 +376,7 @@ public class JpaEntityBaseRules implements CodeRules {
             col.val("name", dbName);
         }
 
-        String columnDef = f.dslValue("columndef");
-        if (columnDef != null && !columnDef.isEmpty()) {
-            col.val("columnDefinition", columnDef);
-        } else {
-            col.valIf(f.hasDsl("text"), "columnDefinition", "TEXT")
-               .valIf(f.hasDsl("longtext"), "columnDefinition", "LONGTEXT");
-        }
+        columnDefinition(col, f);
         // A value type embedded somewhere without being required keeps its columns
         // nullable: its required fields are checked when the value is sent (the DTO),
         // and a NOT NULL column would refuse every row that has no such value.
@@ -489,10 +521,17 @@ public class JpaEntityBaseRules implements CodeRules {
 
         String table = String.format("%s_%s",
                 StringUtils.camelToSnake(e.getName()), StringUtils.camelToSnake(f.name()));
+        String owner = "map_seq";
+        // The naming dictionary's names, where the build has one (PhysicalNames).
+        String named = f.dslProperty(Field.PHYSICAL_TABLE, "name");
+        if (named != null) {
+            table = named;
+            owner = f.dslProperty(Field.PHYSICAL_TABLE, "owner");
+        }
 
         ctx(e).addImport(JPA, "FetchType");
         ctx(e).addImport(JPA, "JoinColumn");
-        String joinColumn = AnnoCode.of(JPA, "JoinColumn").val("name", "map_seq").render();
+        String joinColumn = joinColumn(owner).render();
         // joinColumns is an array of annotations. Java takes the one as it is; Kotlin writes the array in
         // brackets and the annotation in it as a constructor call - joinColumns = [JoinColumn(name = "map_seq")].
         // Over JPA only: MyBatis and MongoDB take the jakarta annotations off, and their entities stay as they were.
@@ -514,6 +553,10 @@ public class JpaEntityBaseRules implements CodeRules {
                       .val("name", table)
                       .valRaw("joinColumns", joinColumn))
               .ensure(AnnoCode.of(JPA, "Column").val("name", "code"));
+        if (named != null) {
+            String code = f.dslProperty(Field.PHYSICAL_TABLE, "target");
+            ctx(e).field(f).merge(AnnoCode.of(JPA, "Column").val("name", code));
+        }
     }
 
     // ---- 45. @NotAudited ----

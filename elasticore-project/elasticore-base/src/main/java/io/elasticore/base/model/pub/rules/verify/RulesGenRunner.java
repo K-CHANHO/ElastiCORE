@@ -12,6 +12,8 @@ import io.elasticore.base.model.pub.rules.RuleCatalog;
 import io.elasticore.base.model.pub.rules.RuleEngine;
 import io.elasticore.base.model.pub.rules.RulesConfig;
 import io.elasticore.base.model.pub.rules.SourceCode;
+import io.elasticore.base.model.pub.rules.base.EncryptRules;
+import io.elasticore.base.util.BuildDir;
 import io.elasticore.base.util.FileOrder;
 import io.elasticore.base.util.HashUtils;
 
@@ -28,7 +30,7 @@ import java.util.Map;
 
 /**
  * Source generation through the 3.0 rule pipeline. Driven by the elcore3
- * gradle task, alongside - never replacing - the existing elcore task.
+ * gradle task, which elcore runs too where the project is set to the 3.0 code.
  *
  *   ./gradlew elcore3 [-Pdomain=content] [-Pv3|-Pv2] [-Pforce]
  *
@@ -560,6 +562,7 @@ public final class RulesGenRunner {
         try {
             return generateAll(args);
         } finally {
+            io.elasticore.base.model.loader.DslLocations.stop();
             SpecFactory.exposedSearchPerRun(false);
             // A run that ended on an exception has still written what it
             // wrote: the cache follows the files (a no-op when it already has).
@@ -599,6 +602,7 @@ public final class RulesGenRunner {
         SpecFactory.applicationSignIns(-1, null);
         io.elasticore.base.model.pub.rules.mybatis.MyBatisTables.forgetOutboxes();
         io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.aggregateBoundaries(null);
+        io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.upperCase(false);
 
         // The generation the build chose: -Pv3 / output = 'v3', or -Pv2 /
         // output = 'v2' for the code 2.x generates. Neither is the default -
@@ -613,8 +617,8 @@ public final class RulesGenRunner {
         }
         // A report of an earlier validation must not stand for a run that stops before it writes its own.
         if (validating) {
-            new File(basePath, "build/elasticore/validate.md").delete();
-            new File(basePath, "build/elasticore/validate.json").delete();
+            new File(basePath, BuildDir.file("validate.md")).delete();
+            new File(basePath, BuildDir.file("validate.json")).delete();
         }
         // Nor the reason an earlier check failed for (issue 481).
         String failureFile = System.getProperty(PROP_FAILURE_FILE);
@@ -634,6 +638,14 @@ public final class RulesGenRunner {
         RuntimePackages runtimePackages;
         try {
             runtimePackages = RuntimePackages.fromSystemProperties();
+        } catch (IllegalArgumentException e) {
+            io.elasticore.base.util.ConsoleLog.printWarn("[elcore3] " + e.getMessage() + ". No source was written.");
+            return 1;
+        }
+        // elasticore { naming }: the dictionary is read before the model too.
+        io.elasticore.base.model.pub.rules.naming.PhysicalNames physicalNames;
+        try {
+            physicalNames = io.elasticore.base.model.pub.rules.naming.PhysicalNames.configured();
         } catch (IllegalArgumentException e) {
             io.elasticore.base.util.ConsoleLog.printWarn("[elcore3] " + e.getMessage() + ". No source was written.");
             return 1;
@@ -709,6 +721,7 @@ public final class RulesGenRunner {
         System.out.println("[elcore3] style     : "
                 + (declared.isAsWritten() ? "as written" : declared.describe()));
 
+        io.elasticore.base.model.loader.DslLocations.start(basePath);
         BlueprintLoader loader = (modulePaths != null && !modulePaths.trim().isEmpty())
                 ? BlueprintLoader.loadModules(modulePaths)
                 : BlueprintLoader.load(basePath + "/src/main/resources/blueprint");
@@ -760,13 +773,13 @@ public final class RulesGenRunner {
                                 + "' is mode: " + String.join(",", modes)
                                 + ". The rule engine writes JPA, MyBatis and MongoDB"
                                 + " code; this mode comes from the 2.x generator -"
-                                + " elasticore { output = 'v2' }, whose build runs it, or ./gradlew elcore. No source was written.");
+                                + " elasticore { output = 'v2' }, whose build runs it, or ./gradlew elcore -Pv2. No source was written.");
                 return 1;
             }
             if (persistence == RulesConfig.Persistence.MONGO) {
                 String refusal = v2Asked
                         ? "the code 2.x generates (-Pv2 / output = 'v2') for mode: mongo is the 2.x generator's"
-                                + " (./gradlew elcore)"
+                                + " (./gradlew elcore -Pv2)"
                         : RulesConfig.mongoRefusal(
                                 declaredArchitecture,
                                 typescript
@@ -921,7 +934,8 @@ public final class RulesGenRunner {
                                                 && RulesConfig.persistenceNamed(m)
                                                         .generated()
                                         ? "A domain is generated for one persistence."
-                                        : "The 2.x generator (./gradlew elcore) writes the " + m + " output."));
+                                        : "Only a build that keeps the code 2.x generates (output = 'v2') writes the "
+                                                + m + " output."));
             }
         }
 
@@ -981,7 +995,7 @@ public final class RulesGenRunner {
                 why = keeping;
             } else if ((twoX != null || lastRun != null) && !typescript && !listing) {
                 io.elasticore.base.util.ConsoleLog.printWarn("[elcore3] This project holds the code 2.x generates ("
-                        + (twoX != null ? twoX : "the last run of elcore3 wrote it: build/elasticore/server.mode")
+                        + (twoX != null ? twoX : "the last run of elcore3 wrote it: " + BuildDir.file("server.mode"))
                         + "). Since 3.0.261028-rc3 the generator writes the 3.0 code unless told otherwise,"
                         + " which would rewrite these sources and change how search, refusals and access behave."
                         + " Choose in build.gradle: elasticore { output = 'v2' } keeps the 2.x code;"
@@ -1011,7 +1025,7 @@ public final class RulesGenRunner {
                     + " which elcore3 writes as 3.0 code, but "
                     + (why != null ? why : "the project keeps the code 2.x" + " generates")
                     + " - set elasticore { output = 'v3' } to move the project, or run the 2.x"
-                    + " generator (./gradlew elcore) for it. No source was written.");
+                    + " generator (./gradlew elcore -Pv2) for it. No source was written.");
             return 1;
         }
         if (!kotlin) {
@@ -1111,6 +1125,7 @@ public final class RulesGenRunner {
                     // That run loaded the model into the shared context of its
                     // own, never shaped for 3.0: this one generates from a load
                     // of its own again, as a run without the upgrade would.
+                    io.elasticore.base.model.loader.DslLocations.start(basePath);
                     loader = (modulePaths != null && !modulePaths.trim().isEmpty())
                             ? BlueprintLoader.loadModules(modulePaths)
                             : BlueprintLoader.load(basePath + "/src/main/resources/blueprint");
@@ -1137,24 +1152,50 @@ public final class RulesGenRunner {
         for (String p : io.elasticore.base.model.pub.rules.graphql.GraphQlSettings.problems(allModels)) {
             io.elasticore.base.model.pub.rules.ModelCheck.fail(p);
         }
-        // After the context map, which reads the model as the DSL wrote it.
+        // After the context map, which reads the model as the DSL wrote it. The naming dictionary first: the
+        // identity of a reference and a blind index are kept in columns named after others. A client names no
+        // column, but its run writes schema.yml and the semantic model as the server's does.
+        if (physicalNames != null && (v3 || kotlin)) {
+            runner.physicalNames = physicalNames;
+            System.out.println("[elcore3] naming    : " + physicalNames.describe());
+            physicalNames.apply(allModels);
+        } else if (physicalNames != null && !typescript) {
+            io.elasticore.base.util.ConsoleLog.printWarn("[elcore3] naming is ignored: it names the tables of the"
+                    + " 3.0 code, and this build writes the code 2.x generates");
+        }
         runner.shapeReferences(allModels);
+        if (runner.physicalNames != null) physicalNames.settle(allModels);
         io.elasticore.base.extract.ModelExtractor.validateListedNames(
                 new ArrayList<io.elasticore.base.ECoreModelContext>(
                         loader.contexts().values()),
                 runner::dtoCarriesValueObjects);
 
         // The DDL alone (elcoreDdl): for a project whose code another task
-        // wrote - the 2.x generator - the tables are read off that code.
-        if (Boolean.getBoolean("elasticore.ddl.only")) {
+        // wrote - the 2.x generator - the tables are read off that code. The
+        // diagrams (--erd) take the same path, and write no DDL; --squash reads
+        // no table, only which domains write migrations and where.
+        boolean erd = Boolean.getBoolean(io.elasticore.base.model.pub.rules.schema.DdlConfig.ERD);
+        boolean squash = Boolean.getBoolean(io.elasticore.base.model.pub.rules.schema.DdlConfig.SQUASH);
+        if (erd && squash) {
+            io.elasticore.base.util.ConsoleLog.printWarn("[elcore3] elcoreDdl takes --erd or --squash, one at a time");
+            return 1;
+        }
+        if (Boolean.getBoolean("elasticore.ddl.only") || erd) {
             for (Map.Entry<String, ECoreModelContext> en : loader.contexts().entrySet()) {
                 String domainDirName = loader.domainDirNameOf(en.getKey());
                 if (domainFilter != null && !domainFilter.contains(domainDirName)) continue;
                 runner.domainRoot = loader.moduleRootOf(en.getKey());
                 for (ECoreModel m : loader.modelsOf(en.getKey())) {
                     runner.currentModel = m;
+                    // A MyBatis domain's tables come from its model: the diagram builds it as elcore3 does.
+                    if (erd && RulesConfig.mybatis(m.getConfig("mode"))) {
+                        runner.recordDdl(domainDirName, m, runner.tableSpecs(domainDirName, m, allModels));
+                        continue;
+                    }
                     // A MyBatis domain's tables come from its generated model, which elcore3 builds and writes itself.
-                    if (RulesConfig.mybatis(m.getConfig("mode")) && runner.ddlOf(m).enabled()) {
+                    if (!squash
+                            && RulesConfig.mybatis(m.getConfig("mode"))
+                            && runner.ddlOf(m).enabled()) {
                         io.elasticore.base.model.pub.rules.ModelCheck.fail("[elcore3] ddl: domain " + domainDirName
                                 + " is mode: mybatis - its DDL is written by elcore3, not elcoreDdl");
                         continue;
@@ -1205,6 +1246,8 @@ public final class RulesGenRunner {
             }
             runner.generate(domainDirName, loader.modelsOf(en.getKey()), allModels);
         }
+        // The DDL reads its names as the tables have them, and writes them in the case the build asks for.
+        io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.upperCase(false);
         // twoXBases wanted the files' texts only: nothing after this writes for it.
         if (captured != null) return runner.succeeded() ? 0 : 1;
         if (checking) return finishMigrationCheck(runner, basePath, shown);
@@ -1380,7 +1423,7 @@ public final class RulesGenRunner {
      * build forgets it - the next server run then asks for the client once.
      */
     static File clientStamp(String root) {
-        return new File(root, "build/elasticore/ts-client.model");
+        return new File(root, BuildDir.file("ts-client.model"));
     }
 
     /** Records that the client under root was made from the model as it is now. */
@@ -1392,9 +1435,26 @@ public final class RulesGenRunner {
         return readText(clientStamp(root));
     }
 
+    /**
+     * Whether a project's sources are the 3.0 code: the base of the merge holds one, which only a run that merges
+     * leaves - 2.x's code has its stamps instead. The TypeScript client alone does not say so, since a project
+     * keeping 2.x's server may have one. A base that is there and cannot be read says so too: ModelExtractor asks
+     * before it writes the code 2.x generates over what is there.
+     */
+    public static boolean holdsV3Code(String projectRoot) {
+        try {
+            for (String path : GeneratedCache.load(new File(projectRoot)).paths()) {
+                if (path.endsWith(".java") || path.endsWith(".kt")) return true;
+            }
+            return false;
+        } catch (IOException unreadable) {
+            return true;
+        }
+    }
+
     /** Where a server run records whether it rendered the clean or the 2.x-compatible skeletons. */
     static File serverMode(String root) {
-        return new File(root, "build/elasticore/server.mode");
+        return new File(root, BuildDir.file("server.mode"));
     }
 
     private static void writeText(File file, String text) {
@@ -1689,6 +1749,8 @@ public final class RulesGenRunner {
                 SpecFactory.prepareCounts(model);
                 SpecFactory.prepareHtml(model);
                 SpecFactory.prepareEncrypt(model);
+                // A client of a 2.x server describes what 2.x answers.
+                if (!typescript || serverIsClean()) GuardMarks.settle(model, dtoCarriesValueObjects(model));
             }
         } finally {
             currentModel = saved;
@@ -1796,6 +1858,9 @@ public final class RulesGenRunner {
             if (!generatedModels.add(model)) continue;
             packageModuleMap = model.getNamespaceModuleRedirectMap();
             currentModel = model;
+            io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.upperCase(physicalNames != null
+                    && physicalNames.upperCase()
+                    && io.elasticore.base.model.pub.rules.naming.PhysicalNames.appliesTo(model));
             // One session per application: @signin is counted over every
             // domain whose controllers land in the same one.
             sayApplication(model);
@@ -1844,36 +1909,14 @@ public final class RulesGenRunner {
             // or a root's @OneToMany - as the domain rules read it.
             // Over MongoDB the same member is a nested document of its root (issue 412): no
             // collection of its own (MongoDocs.ownCollection), whatever @service it declares.
-            java.util.Set<String> boundMembers = null;
-            if ((((v3 || kotlin) && persistence() == RulesConfig.Persistence.MYBATIS)
-                            || ((v3 || kotlin) && persistence() == RulesConfig.Persistence.MONGO))
-                    && !typescript
-                    && selectsNamed("DddAggregateRules")) {
-                boundMembers = new java.util.HashSet<String>();
-                ModelComponentItems<Entity> all = model.getEntityModels().getItems();
-                for (int i = 0; i < all.size(); i++) {
-                    String name = all.get(i).getIdentity().getName();
-                    String root = SpecFactory.aggregateOfModel(name, model);
-                    if (root != null && !root.equals(name)) boundMembers.add(name);
-                }
-            }
+            java.util.Set<String> boundMembers = boundMembers(model);
             io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.aggregateBoundaries(boundMembers);
 
             List<EntitySpec> specs = new ArrayList<EntitySpec>();
             ModelComponentItems<Entity> entities = model.getEntityModels().getItems();
             while (entities.hasNext()) {
                 Entity entity = entities.next();
-                EntitySpec spec = SpecFactory.fromEntity(entity, model, domainDirName);
-                for (ECoreModel m : allModels) {
-                    SpecFactory.registerEnums(spec, m);
-                }
-                SpecFactory.registerAllEmbeddables(spec, allModels);
-                // A value type of another domain embedded here optionally, or one
-                // of this domain embedded optionally there: the columns are on
-                // the value type's class, whichever domain writes it.
-                if (optionalEmbeddables == null) optionalEmbeddables = SpecFactory.optionalEmbeddables(allModels);
-                SpecFactory.knownOptionalEmbeddables(spec, optionalEmbeddables);
-                SpecFactory.registerParentReferencing(spec, model, allModels);
+                EntitySpec spec = entitySpec(entity, domainDirName, model, allModels);
                 SpecFactory.collectEntityImports(spec, entity, model);
                 specs.add(spec);
                 generateEntityArtifacts(entity, spec, model);
@@ -1894,6 +1937,8 @@ public final class RulesGenRunner {
             // after the server's (tsWithBuild), which has said it already.
             if (!typescript || !Boolean.getBoolean("elasticore.rules.tsWithBuild")) {
                 RemovedDsl.record(RemovedDsl.of(model.getInternalDomainName(), model, specs), deprecationsSaid);
+                String unlabelled = v3 || kotlin || typescript ? describedWithoutLabel(domainDirName, specs) : null;
+                if (unlabelled != null) notes.add(unlabelled);
             }
             if (preview != null && !typescript) {
                 try {
@@ -1935,6 +1980,8 @@ public final class RulesGenRunner {
                 continue;
             }
 
+            lookForServices(model);
+
             // The rest still write Java from their own rules - EnumBaseRules
             // builds converter bodies, RepositoryBaseRules builds signatures -
             // so a Kotlin run emits only what the kt bundle covers rather than
@@ -1962,6 +2009,22 @@ public final class RulesGenRunner {
     }
 
     /**
+     * Where a domain's services, controllers and repositories would be, looked at by removeStale and findLeftBehind
+     * whether or not this run writes one: 2.x wrote them for an entity the 3.0 code writes none for, and in a domain
+     * with no other such entity nobody said they were still there (issue 536). Only a merging run asks what still
+     * uses a file before it removes it (removeUnused), so only that one looks.
+     */
+    private void lookForServices(ECoreModel model) {
+        if (cache == null) return;
+        for (String key : new String[] {"service", "control", "repository"}) {
+            String pkg = model.getNamespace(key);
+            if (pkg == null) continue;
+            ArtifactTarget where = target(pkg, "x");
+            generatedDirs.add(new File(rootFor(where) + "/" + where.relativePath()).getParentFile());
+        }
+    }
+
+    /**
      * One file per declared DTO. A search DTO is a different artifact with its
      * own template, so which one to write is decided by what the DTO declares
      * itself to be.
@@ -1975,6 +2038,11 @@ public final class RulesGenRunner {
     private final List<String[]> mapperForwardSections = new ArrayList<String[]>();
     private final List<String> mapperReverseSections = new ArrayList<String>();
     private final List<String> mapperSpecSections = new ArrayList<String>();
+
+    /** How an entry of a member list finds its member, by member DTO, and the DTOs some list holds (MembersByKey). */
+    private final Map<String, String> mapperMemberSections = new java.util.LinkedHashMap<String, String>();
+
+    private final java.util.Set<String> mapperMembersUsed = new java.util.HashSet<String>();
 
     /** A MyBatis domain's search conditions, by search DTO name (MyBatisSearchRules). */
     private final Map<String, String> mybatisSearch = new java.util.HashMap<String, String>();
@@ -2273,6 +2341,10 @@ public final class RulesGenRunner {
                 String rev = code.renderBlock("reverse");
                 if (!fwd.isEmpty()) mapperForwardSections.add(new String[]{entityName, fwd});
                 if (!rev.isEmpty()) mapperReverseSections.add(rev);
+                String member = code.renderBlock(io.elasticore.base.model.pub.rules.base.MembersByKey.METHODS);
+                if (!member.isEmpty())
+                    mapperMemberSections.put(dto.getIdentity().getName(), member);
+                mapperMembersUsed.addAll(code.blockLines(io.elasticore.base.model.pub.rules.base.MembersByKey.USED));
                 // A migration check's, on a first 3.0 build: never this section's failure.
                 if (preview != null && upgradeBases != null && Boolean.getBoolean(PROP_MIGRATION_CHECK)) {
                     try {
@@ -2390,7 +2462,7 @@ public final class RulesGenRunner {
 
         for (io.elasticore.base.model.pub.rules.PortSpec p : ports) {
             for (String what : io.elasticore.base.model.pub.rules.base.SpringHttpPorts.unsupported(p)) {
-                io.elasticore.base.util.ConsoleLog.printWarn(String.format(
+                io.elasticore.base.util.ConsoleLog.printDslWarn(String.format(
                         "[elcore3] %s: %s has no Spring HTTP client setting and is not applied (httpPort: spring)",
                         p.id(), what));
             }
@@ -2861,6 +2933,9 @@ public final class RulesGenRunner {
 
     // ---- the project's DDL ------------------------------------------------------------
 
+    /** The names of the build's elasticore { naming }; null without one, and for the code 2.x generates. */
+    private io.elasticore.base.model.pub.rules.naming.PhysicalNames physicalNames;
+
     /** The project's DDL setting (the build's elasticore { ddl }), read once. */
     private io.elasticore.base.model.pub.rules.schema.DdlConfig projectDdl;
     private final List<DdlRun.Part> ddlParts = new ArrayList<DdlRun.Part>();
@@ -2868,7 +2943,10 @@ public final class RulesGenRunner {
     private io.elasticore.base.model.pub.rules.schema.DdlConfig projectDdl() {
         if (projectDdl == null) {
             try {
-                projectDdl = io.elasticore.base.model.pub.rules.schema.DdlConfig.global();
+                // The diagrams of a project that names no database are PostgreSQL's.
+                projectDdl = Boolean.getBoolean(io.elasticore.base.model.pub.rules.schema.DdlConfig.ERD)
+                        ? io.elasticore.base.model.pub.rules.schema.DdlConfig.forErd()
+                        : io.elasticore.base.model.pub.rules.schema.DdlConfig.global();
             } catch (IllegalArgumentException e) {
                 io.elasticore.base.model.pub.rules.ModelCheck.fail("[elcore3] " + e.getMessage());
                 projectDdl = io.elasticore.base.model.pub.rules.schema.DdlConfig.OFF;
@@ -2895,6 +2973,53 @@ public final class RulesGenRunner {
             io.elasticore.base.model.pub.rules.ModelCheck.fail("[elcore3] " + model.getInternalDomainName() + ": " + e.getMessage());
             return io.elasticore.base.model.pub.rules.schema.DdlConfig.OFF;
         }
+    }
+
+    /** The members of the domain's aggregates the domain rules bind, which their roots write; null where none are. */
+    private java.util.Set<String> boundMembers(ECoreModel model) {
+        if (!(((v3 || kotlin) && persistence() == RulesConfig.Persistence.MYBATIS)
+                        || ((v3 || kotlin) && persistence() == RulesConfig.Persistence.MONGO))
+                || typescript
+                || !selectsNamed("DddAggregateRules")) return null;
+        java.util.Set<String> members = new java.util.HashSet<String>();
+        ModelComponentItems<Entity> all = model.getEntityModels().getItems();
+        for (int i = 0; i < all.size(); i++) {
+            String name = all.get(i).getIdentity().getName();
+            String root = SpecFactory.aggregateOfModel(name, model);
+            if (root != null && !root.equals(name)) members.add(name);
+        }
+        return members;
+    }
+
+    /**
+     * A MyBatis domain's entities as elcore3 builds them for its tables (MyBatisTables), with nothing
+     * generated: what elcoreDdl --erd draws them from.
+     */
+    private List<EntitySpec> tableSpecs(String domainDirName, ECoreModel model, List<ECoreModel> allModels) {
+        currentModel = model;
+        io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.aggregateBoundaries(boundMembers(model));
+        List<EntitySpec> specs = new ArrayList<EntitySpec>();
+        ModelComponentItems<Entity> entities = model.getEntityModels().getItems();
+        for (int i = 0; i < entities.size(); i++) {
+            specs.add(entitySpec(entities.get(i), domainDirName, model, allModels));
+        }
+        // The entities its relations point at, as the mappers are written with.
+        for (EntitySpec spec : specs) relateMyBatis(spec, specs);
+        return specs;
+    }
+
+    /** An entity as the model has it, with what it takes from the other domains' models. */
+    private EntitySpec entitySpec(Entity entity, String domainDirName, ECoreModel model, List<ECoreModel> allModels) {
+        EntitySpec spec = SpecFactory.fromEntity(entity, model, domainDirName);
+        for (ECoreModel m : allModels) SpecFactory.registerEnums(spec, m);
+        SpecFactory.registerAllEmbeddables(spec, allModels);
+        // A value type of another domain embedded here optionally, or one
+        // of this domain embedded optionally there: the columns are on
+        // the value type's class, whichever domain writes it.
+        if (optionalEmbeddables == null) optionalEmbeddables = SpecFactory.optionalEmbeddables(allModels);
+        SpecFactory.knownOptionalEmbeddables(spec, optionalEmbeddables);
+        SpecFactory.registerParentReferencing(spec, model, allModels);
+        return spec;
     }
 
     /** Remembers the domain for the DDL written once every domain is generated. */
@@ -2934,7 +3059,10 @@ public final class RulesGenRunner {
             any |= p.config.enabled();
             indexed |= p.indexed;
         }
-        if (!any && !indexed) return;
+        // The tables as diagrams instead (elcoreDdl --erd): drawn from the schema the DDL is written from.
+        boolean erd = Boolean.getBoolean(io.elasticore.base.model.pub.rules.schema.DdlConfig.ERD);
+        boolean squash = Boolean.getBoolean(io.elasticore.base.model.pub.rules.schema.DdlConfig.SQUASH);
+        if (!any && !indexed && !squash) return;
         java.util.Set<String> sources = new java.util.LinkedHashSet<String>();
         sources.add(projectRoot);
         if (moduleRoots != null) sources.addAll(moduleRoots.values());
@@ -2964,6 +3092,17 @@ public final class RulesGenRunner {
             if (d != null) generatedDirs.add(d);
             write(String.format("    %-12s %s", "ddl", out.relativePath()), out, content);
         });
+        run.names(physicalNames);
+        // In the build directory; elcoreValidate and the migration check write none.
+        if (erd && preview == null) {
+            String dir = System.getProperty(io.elasticore.base.model.pub.rules.schema.DdlConfig.ERD_DIR);
+            File to = dir != null ? new File(dir) : new File(projectRoot, BuildDir.file("erd"));
+            run.erd(
+                    to,
+                    System.getProperty(
+                            io.elasticore.base.model.pub.rules.schema.DdlConfig.ERD_NAME,
+                            new File(projectRoot).getAbsoluteFile().getName()));
+        }
         if (preview != null) {
             // A migration is written once, and only by a build: one this run would write is the DSL changed
             // without one. The state is a file like any other.
@@ -2974,8 +3113,9 @@ public final class RulesGenRunner {
         }
         try {
             // The DDL first: it reads the sources for the databases it is written for, and the check reuses them.
-            if (any) run.run(projectDdl());
-            if (indexed) run.checkIndexes();
+            if (squash) run.squash(projectDdl());
+            else if (any) run.run(projectDdl());
+            if (indexed && !erd && !squash) run.checkIndexes();
         } catch (IOException e) {
             io.elasticore.base.model.pub.rules.ModelCheck.fail("[elcore3] ddl: " + e.getMessage());
         } finally {
@@ -3313,7 +3453,7 @@ public final class RulesGenRunner {
                 // The build never breaks: tests that would call what the support class lacks are not written.
                 File copy = new File(
                         rootFor(supportOut),
-                        "build/elasticore/contract/" + supportOut.fileName() + "." + supportOut.extension());
+                        BuildDir.file("contract/" + supportOut.fileName() + "." + supportOut.extension()));
                 if (!copied) copied = writeCopy(copy, supportSource.text);
                 // The class with fewer tests: the first whose members the kept class has.
                 ContractTestSource.Fallback chosen = null;
@@ -3329,7 +3469,7 @@ public final class RulesGenRunner {
                         domain.className(),
                         supportSource.className,
                         missing,
-                        "build/elasticore/contract/" + supportOut.fileName() + "." + supportOut.extension());
+                        BuildDir.file("contract/" + supportOut.fileName() + "." + supportOut.extension()));
                 if (chosen != null) {
                     contract.notWritten(src.tests - chosen.tests, why + chosen.omitted + " are not written");
                     text = chosen.text;
@@ -3425,6 +3565,9 @@ public final class RulesGenRunner {
             }
         }
         ordered.addAll(mapperReverseSections);
+        for (Map.Entry<String, String> member : mapperMemberSections.entrySet()) {
+            if (mapperMembersUsed.contains(member.getKey())) ordered.add(member.getValue());
+        }
         ordered.addAll(mapperSpecSections);
         for (int i = 0; i < ordered.size(); i++) {
             String lead = i == 0 ? "    \n" : "    \n    \n";
@@ -3438,6 +3581,8 @@ public final class RulesGenRunner {
         mapperOrdinals.clear();
         mapperForwardSections.clear();
         mapperReverseSections.clear();
+        mapperMemberSections.clear();
+        mapperMembersUsed.clear();
         mapperSpecSections.clear();
         emitDomain(domain, "mapper",
                 target(model.getNamespace("dto"),
@@ -3490,6 +3635,50 @@ public final class RulesGenRunner {
         emitDomain(domain, "sortableObject",
                 target(model.getNamespace("dto"), "SortableObject"),
                 "jpa-support-types");
+        emitEncryptPolicies(specs);
+    }
+
+    /**
+     * The converter (JPA) or type handler (MyBatis) of each policy the domain's encrypted fields name
+     * ({@code @encrypt(policy=name)}, EncryptRules): a class each, once a domain. None without a policy.
+     */
+    private void emitEncryptPolicies(List<EntitySpec> specs) {
+        boolean mybatis = persistence() == RulesConfig.Persistence.MYBATIS;
+        java.util.Set<String> written = new java.util.HashSet<String>();
+        for (EntitySpec e : specs) {
+            for (io.elasticore.base.model.pub.rules.FieldSpec f : mybatis ? mappedColumns(e) : e.fields()) {
+                String policy = EncryptRules.policy(f.raw());
+                if (policy == null) continue;
+                String type = mybatis ? EncryptRules.handler(e, f) : EncryptRules.converter(e, f);
+                if (!written.add(type)) continue;
+                int dot = type.lastIndexOf('.');
+                ArtifactTarget out = target(type.substring(0, dot), type.substring(dot + 1));
+                write(
+                        String.format("    %-12s %s", "cipher", out.relativePath()),
+                        out,
+                        EncryptRules.policySource(type, policy, kotlin));
+            }
+        }
+    }
+
+    /**
+     * The fields whose columns an entity's MyBatis mapper binds: a row is mapped whole - what it extends, and the
+     * values it embeds, of another domain too - where a JPA class maps its own fields. None for a value object itself.
+     */
+    private static List<io.elasticore.base.model.pub.rules.FieldSpec> mappedColumns(EntitySpec e) {
+        List<io.elasticore.base.model.pub.rules.FieldSpec> out =
+                new ArrayList<io.elasticore.base.model.pub.rules.FieldSpec>();
+        if (e.hasMeta("embeddable")) return out;
+        for (io.elasticore.base.model.pub.rules.FieldSpec f :
+                io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.fields(e)) {
+            out.add(f);
+            if (!io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.isEmbedded(e, f)) continue;
+            for (io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.Part part :
+                    io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.parts(e, f)) {
+                out.add(part.field);
+            }
+        }
+        return out;
     }
 
     private void emitEnum(io.elasticore.base.model.pub.rules.EnumSpec spec,
@@ -3918,6 +4107,22 @@ public final class RulesGenRunner {
                         inherited.get(0).name(),
                         declaring == null ? spec.parentName() : declaring,
                         spec.getName()));
+    }
+
+    /**
+     * The entities of a domain with a description (desc:) and no label, which nothing else says: desc: is not the
+     * label, a screen's title (issue 569). One line for the domain; null when there are none.
+     */
+    static String describedWithoutLabel(String domain, List<EntitySpec> specs) {
+        List<String> names = new ArrayList<String>();
+        for (EntitySpec spec : specs) {
+            String label = spec.docLabel();
+            if (spec.describedAs() != null && (label == null || label.trim().isEmpty())) names.add(spec.getName());
+        }
+        if (names.isEmpty()) return null;
+        return "[elcore3] " + domain + ": " + String.join(", ", names) + " - a description (desc:) and no label. The"
+                + " label, the title on a screen, goes after -- on the meta line: " + names.get(0)
+                + ": meta: entity ... -- <label>";
     }
 
     /** What the root of a hierarchy cannot be generated as, said before its code is written. */
@@ -6508,6 +6713,7 @@ public final class RulesGenRunner {
             runner.checkStringLobs();
             runner.checkNewApiErrors();
             runner.checkServerSetWrites();
+            runner.checkPagedSearches();
         } else {
             // Said at the report's top, in the console's words, and the sections it did not reach say so (issue 481).
             preview.stopped(
@@ -6538,7 +6744,7 @@ public final class RulesGenRunner {
         MigrationPreview done = preview;
         preview = null;
         merging = null;
-        File report = new File(basePath, "build/elasticore/migration-check.md");
+        File report = new File(basePath, BuildDir.file("migration-check.md"));
         String text = done.report(basePath);
         System.out.println("[elcore3] migration check (nothing was written):");
         for (Map.Entry<String, Integer> en : done.counts().entrySet()) {
@@ -6630,11 +6836,14 @@ public final class RulesGenRunner {
         s.searchDtos.putAll(searchDtoChanges);
         Map<String, String> pairs = io.elasticore.base.model.pub.rules.UpgradeNotes.of(
                 io.elasticore.base.model.pub.rules.UpgradeNotes.Kind.CLEAN_PAIR);
-        if (!pairs.isEmpty()) {
+        Map<String, String> hooks = io.elasticore.base.model.pub.rules.UpgradeNotes.of(
+                io.elasticore.base.model.pub.rules.UpgradeNotes.Kind.SERVICE_HOOK);
+        if (!pairs.isEmpty() || !hooks.isEmpty()) {
             Map<String, String> sources = new java.util.TreeMap<String, String>();
             for (Map.Entry<File, String> en : projectSources().entrySet())
                 sources.put(relative(en.getKey()), en.getValue());
             s.cleanClashes.addAll(UpgradeSection.cleanClashes(pairs, sources));
+            s.hookClashes.addAll(UpgradeSection.hookClashes(hooks, sources));
         }
         java.util.Set<File> blueprints = new java.util.LinkedHashSet<File>();
         blueprints.add(canonical(new File(basePath, "src/main/resources/blueprint")));
@@ -6775,6 +6984,11 @@ public final class RulesGenRunner {
                 b.append("- ").append(f.replace("\n", " ")).append('\n');
             b.append('\n');
         }
+        if (!warned.isEmpty()) {
+            b.append("## DSL warnings\n\n");
+            for (String w : warned) b.append("- ").append(w.replace("\n", " ")).append('\n');
+            b.append('\n');
+        }
         validateSection(b, "Not up to date - run ./gradlew elcore3 and commit", changed);
         validateSection(b, "No longer produced by the DSL - run ./gradlew elcore3 and commit", removed);
         validateSection(b, "Migrations the build would write - run ./gradlew elcore3 and commit", runner.wouldMigrate);
@@ -6813,7 +7027,7 @@ public final class RulesGenRunner {
                 .append(warnings)
                 .append(strict ? " (fail with -Pstrict).\n" : " (they fail only with -Pstrict).\n");
 
-        File report = new File(basePath, "build/elasticore/validate.md");
+        File report = new File(basePath, BuildDir.file("validate.md"));
         String text = b.toString();
         System.out.println("[elcore3] validate (nothing was written): " + (reasons.isEmpty() ? "PASSED" : "FAILED"));
         for (String r : reasons) System.out.println("  - " + r);
@@ -6842,7 +7056,7 @@ public final class RulesGenRunner {
                 .count("upToDate", Math.max(upToDate, 0))
                 .count("notCounted", inTree ? 0 : missing.size())
                 .text(strict, generated, reasons);
-        MigrationPreview.write(new File(basePath, "build/elasticore/validate.json"), json);
+        MigrationPreview.write(new File(basePath, BuildDir.file("validate.json")), json);
         if (reasons.isEmpty()) return 0;
         // For the build that ran it: the first model check failure in its words, or the reasons (issue 481).
         writeFailure(
@@ -7038,25 +7252,56 @@ public final class RulesGenRunner {
      */
     private void checkServerSetWrites() {
         if (upgradeBases == null || serverSetFields.isEmpty()) return;
-        Map<String, String> sources = new java.util.TreeMap<String, String>();
         Map<String, String> bases = new java.util.TreeMap<String, String>();
+        Map<String, String> sources = sourcesAsTheyAre(bases);
+        for (String message : serverSetWrites(serverSetFields, sources, bases)) {
+            io.elasticore.base.util.ConsoleLog.printWarn(message);
+            notes.add(message);
+            preview.note(message);
+        }
+    }
+
+    /**
+     * A service or controller 2.x wrote whose search answers a List, which this build writes with a Page (issue
+     * 570): said with the lines of the developer's that call it.
+     */
+    private void checkPagedSearches() {
+        Map<String, String> disk = new java.util.TreeMap<String, String>();
+        Map<String, String> written = new java.util.TreeMap<String, String>();
+        for (Map.Entry<File, String> en : preview.written().entrySet()) {
+            String text = readLf(en.getKey());
+            if (text == null) continue;
+            disk.put(relative(en.getKey()), text);
+            written.put(relative(en.getKey()), en.getValue());
+        }
+        Map<String, String> bases = new java.util.TreeMap<String, String>();
+        Map<String, String> sources = sourcesAsTheyAre(bases);
+        for (String message : PagedSearches.of(disk, written, sources, bases)) {
+            io.elasticore.base.util.ConsoleLog.printWarn(message);
+            notes.add(message);
+            preview.note(message);
+        }
+    }
+
+    /**
+     * The project's sources by relative path, as they are on disk, for a check of the developer's code - and, put into
+     * bases, the code 2.x generates for those it generated, whose lines are not the developer's.
+     */
+    private Map<String, String> sourcesAsTheyAre(Map<String, String> bases) {
+        Map<String, String> sources = new java.util.TreeMap<String, String>();
         for (Map.Entry<File, String> en : projectSources().entrySet()) {
             File f = en.getKey();
             // The file as it is: for one the build would write, the sources hold what it would leave.
             String disk = preview.written().containsKey(f) ? readLf(f) : en.getValue();
             if (disk == null) continue;
             String rel = relative(f);
-            String base = upgradeBases.get(rel);
+            String base = upgradeBases == null ? null : upgradeBases.get(rel);
             // Stamped by 2.x, and not what its code of today generates: no base to tell its lines from.
             if (base == null && disk.startsWith("//ecd:")) continue;
             sources.put(rel, disk);
             if (base != null) bases.put(rel, base);
         }
-        for (String message : serverSetWrites(serverSetFields, sources, bases)) {
-            io.elasticore.base.util.ConsoleLog.printWarn(message);
-            notes.add(message);
-            preview.note(message);
-        }
+        return sources;
     }
 
     /**
@@ -7126,7 +7371,7 @@ public final class RulesGenRunner {
     }
 
     /** How a source declares a variable of a type: Java "Dto name" and var name = new Dto, Kotlin name: Dto and = Dto(. */
-    private static java.util.regex.Pattern[] declarationsOf(String type) {
+    static java.util.regex.Pattern[] declarationsOf(String type) {
         String t = java.util.regex.Pattern.quote(type);
         return new java.util.regex.Pattern[] {
             java.util.regex.Pattern.compile("\\b" + t + "(?:\\s*<[^<>]*>)?\\s+([A-Za-z_$][\\w$]*)\\s*[=;,):]"),
@@ -7137,7 +7382,7 @@ public final class RulesGenRunner {
     }
 
     /** The names a source declares by these patterns, quoted for a pattern. */
-    private static java.util.Set<String> variablesOf(java.util.regex.Pattern[] declarations, String text) {
+    static java.util.Set<String> variablesOf(java.util.regex.Pattern[] declarations, String text) {
         java.util.Set<String> names = new java.util.TreeSet<String>();
         for (java.util.regex.Pattern declaration : declarations) {
             java.util.regex.Matcher m = declaration.matcher(text);
@@ -7147,7 +7392,7 @@ public final class RulesGenRunner {
     }
 
     /** The lines of a text, trimmed - those of the code 2.x generates for a file; none for null. */
-    private static java.util.Set<String> linesOf(String text) {
+    static java.util.Set<String> linesOf(String text) {
         java.util.Set<String> lines = new java.util.HashSet<String>();
         if (text != null) {
             for (String l : text.replace("\r\n", "\n").split("\n", -1)) lines.add(l.trim());
@@ -7156,7 +7401,7 @@ public final class RulesGenRunner {
     }
 
     /** The source with its comments blanked, their line breaks kept: a line number stays the line's. */
-    private static String blankComments(String text) {
+    static String blankComments(String text) {
         java.util.regex.Matcher m = COMMENT.matcher(text);
         StringBuilder b = new StringBuilder();
         int last = 0;
@@ -7659,11 +7904,18 @@ public final class RulesGenRunner {
             "elasticore.ddl.databases",
             "elasticore.ddl.migration",
             "elasticore.ddl.only",
+            io.elasticore.base.model.pub.rules.schema.DdlConfig.ERD,
+            io.elasticore.base.model.pub.rules.schema.DdlConfig.SQUASH,
             "elasticore.rules.ts",
             "elasticore.rules.kt",
             "elasticore.rules.list",
             // the bases are what 2.x wrote, with its own package names
             RuntimePackages.PROPERTY,
+            // and with its own table and column names
+            io.elasticore.base.model.pub.rules.naming.PhysicalNames.DICTIONARY,
+            io.elasticore.base.model.pub.rules.naming.PhysicalNames.TABLE,
+            io.elasticore.base.model.pub.rules.naming.PhysicalNames.UNKNOWN_WORD,
+            io.elasticore.base.model.pub.rules.naming.PhysicalNames.LETTER_CASE,
             // a migration check's: the bases are the 2.x code, generated as the 2.x code
             PROP_MIGRATION_CHECK,
             PROP_VALIDATE,

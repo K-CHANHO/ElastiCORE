@@ -51,7 +51,7 @@ plugins {
     id 'java'
     id 'org.springframework.boot' version '4.0.10'     // 3.x 도 됩니다 - 버전을 읽어 맞춰 생성
     id 'io.spring.dependency-management' version '1.1.7'
-    id 'io.elasticore' version '3.1.0-rc4'
+    id 'io.elasticore' version '3.1.0-rc5'
 }
 
 repositories {
@@ -64,8 +64,8 @@ elasticore {
 }
 
 dependencies {
-    implementation 'io.elasticore:elasticore-base:3.1.0-rc4'
-    implementation 'io.elasticore.springboot4:elasticore-springboot4:3.1.0-rc4'
+    implementation 'io.elasticore:elasticore-base:3.1.0-rc5'
+    implementation 'io.elasticore.springboot4:elasticore-springboot4:3.1.0-rc5'
 
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
     implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
@@ -79,7 +79,8 @@ dependencies {
 
 플러그인도 Maven Central 에 있으니 `settings.gradle` 에 플러그인 저장소로 적습니다:
 `pluginManagement { repositories { mavenCentral(); gradlePluginPortal() } }`. Java 17 이상, Spring Boot 4 이면
-Gradle 8.14 이상입니다. Spring Initializr 로 시작했거나 Spring Boot 3 이면: [시작하기](docs/getting-started.ko.md).
+Gradle 8.14 이상입니다. Spring Initializr 로 시작했거나, Spring Boot 3 이거나, Maven 을 쓰면(`elasticore-maven-plugin`):
+[시작하기](docs/getting-started.ko.md).
 
 **② `src/main/resources/blueprint/shop/`** - 도메인 설정과 업무를 적습니다
 

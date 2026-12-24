@@ -128,7 +128,17 @@ port:
 #### Parameters
 - `@body` - sent as the request body
 - Path variable: if the URL has `{paramName}`, it is substituted automatically
+  - In the path it is one segment, encoded as Spring's `@PathVariable` encodes it: `a/b` is sent as `a%2Fb`, `C#` as `C%23`. Pass
+    the value as it is, not encoded by your own code. Some servers refuse `%2F` (Tomcat answers 400 unless it is set otherwise);
+    for a path of several segments write one `{paramName}` for each: `/files/{year}/{month}`
+  - A value that is no segment - null, an empty text, `.` or `..` - is refused with an `IllegalArgumentException` that names the
+    method and the parameter, and nothing is sent. Check a value a client sent before the call; if you do not, your API answers 500
+  - In the query (`@get("/search?type={type}")`) it is the value of that parameter, encoded too
 - Anything else: sent as a query parameter
+- An argument that is null: a simple value stays out of the query, and the object beside it is still sent
+- The object of a GET is sent as query parameters, each under its JSON name: a list is one parameter for each element
+  (`tags=a&tags=b`), and a date is the text the DTO's JSON has (`2026-12-12`). A null field is left out, and so is a
+  `@writeonly` field, because addresses are logged. An object inside the object has no query form: send it with `@post`
 - With `contentType="application/x-www-form-urlencoded"` an object parameter is sent as a form. Its names and values
   follow the JSON of the same object:
   - a field goes under its JSON name: `grantType: string @json("grant_type")` is sent as `grant_type`;
@@ -461,8 +471,8 @@ public interface CreditCheckPort {
 
 | Parameter | Where it is sent |
 |---|---|
-| Simple value (string, number, boolean) that is in the URL as `{name}` | Path |
-| Any other simple value | Query parameter |
+| Simple value (string, number, boolean) that is in the URL as `{name}` | Path, as one encoded segment (null, empty, `.` and `..` are refused) |
+| Any other simple value | Query parameter (none if null) |
 | Object, GET | The object's properties as query parameters (null excluded, collections repeated) |
 | Object, any other method | JSON body (no body if null) |
 | Object, `multipart/form-data` + `@contentType` | Part |
@@ -1000,6 +1010,69 @@ port:
   error. Mark such a DTO `@proto` to pass the protobuf message instead.
 - The server stub (`...Provider`) takes and returns the messages. The 3.0 client took and returned the messages for every
   type (elasticore-migration-guide.md, "3.0 → 3.1").
+
+### Server streaming
+
+A `return:` written as a `.proto` writes it - `stream` before the type - sends that message many times. One unary message
+carries up to gRPC's default 4 MB, so a file goes back in chunks.
+
+```yaml
+port:
+  FileServeGrpcService:
+    meta: proto @server @client
+    methods:
+      fetch:
+        meta: method -- sends the file in chunks
+        params:
+          input: FileFetchReq
+        return: stream FileChunk
+```
+
+```proto
+rpc fetch (FileFetchReq) returns (stream FileChunk);
+```
+
+```java
+// client - FileChunk a plain dto: class
+public Iterator<com.example.dto.FileChunk> fetch(com.example.dto.FileFetchReq input) {
+    ...
+    Iterator<FileChunk> response = stub().fetch(request);
+    return new Iterator<com.example.dto.FileChunk>() {
+        public boolean hasNext() {
+            return response.hasNext();
+        }
+        public com.example.dto.FileChunk next() {
+            com.example.dto.FileChunk output = new com.example.dto.FileChunk();
+            Mapper.of(response.next(), output).execute();
+            return output;
+        }
+    };
+}
+
+// client - FileChunk marked @proto
+public Iterator<FileChunk> fetch(FileFetchReq request) {
+    Iterator<FileChunk> response = stub().fetch(request);
+    return response;
+}
+
+// server stub
+@Override
+public void fetch(FileFetchReq request, StreamObserver<FileChunk> responseObserver) {
+    // TODO: implement for gRPC service - onNext for each message, then onCompleted
+}
+```
+
+- The `stream` is on the rpc, not on the type: the message collected is `FileChunk` itself.
+- The client returns an `Iterator`, read one message at a time. For a plain `dto:` type each `next()` converts the
+  message it reads with `Mapper.of`, as a unary call does; a type marked `@proto` returns the stub's own `Iterator` of
+  the message, with no copy per message.
+- The server stub keeps its signature - the observer already takes many messages - and calls `onNext` for each one
+  before `onCompleted`.
+- `grpc.<service>.deadline-ms` counts for the whole stream, from the call to its last message: messages that keep coming do not extend it. For a
+  large file leave it `0`, or give it the time the whole transfer may take. When other calls need a short one, put the stream on a port of its own.
+- Read the `Iterator` to its end. A stream left half-read stays open until the server ends it or the deadline passes.
+- Client streaming and bidirectional streaming are not read: `stream` is taken on the return type only.
+- `stream` on a port that is not a `proto` port is a warning, and the method returns the type without it.
 
 ### Build setup for gRPC
 
