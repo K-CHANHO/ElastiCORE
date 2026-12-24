@@ -116,6 +116,25 @@ entity:
       phone: string(20) @env:maskphone
       desk: string(20) @env:masklisttel
       floor: string(10)
+  # A value object whose phone and e-mail are kept encrypted in their columns (@encrypt: v1:... in the database, the
+  # value in the API), each of its own length; the city is plain. It is not searched: a value object has no blind index.
+  Party:
+    meta: entity @embeddable -- a party to a handover
+    fields:
+      phone: string(20) @encrypt(digits)
+      email: string(100) @encrypt
+      city: string(30)
+
+  # The party who gives and the party who takes, one value object embedded twice: the second one under the prefix
+  # taker_ (@embedded(taker)).
+  Handover:
+    meta: entity @expose(pageSize=20, methods="create,read,search,update,delete,export") @access(*=public) -- handover
+    fields:
+      handoverId: long @id @sequence
+      label: string(50)! @search(like)
+      giver: Party @Embedded
+      taker: Party @embedded(taker)
+
   # A quote and its lines, written together by the quote's service. In an update an entry with the key of a line the
   # quote has updates that row, any other inserts one, and a line no entry names is deleted.
   Quote:

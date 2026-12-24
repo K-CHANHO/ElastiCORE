@@ -462,6 +462,7 @@ public class EncryptFieldTest {
                 "    meta: entity @embeddable",
                 "    fields:",
                 "      street: string(50) @encrypt",
+                "      zip: string(10) @encrypt @s(eq)",
                 "");
         String[] log = new String[1];
         run("elcore-enc-member", "layered", "java", "jpa", model, false, 1, log);
@@ -470,7 +471,14 @@ public class EncryptFieldTest {
                         + " with its row, and EnCard is saved through EnMember"),
                 log[0]);
         assertFalse(log[0].contains("EnCard.holder:"), log[0]);
-        assertTrue(log[0].contains("EnAddress.street: @encrypt is for an entity's field"), log[0]);
+        // A value object's encrypted field is kept encrypted; searched, it has no index to be found by yet.
+        assertFalse(log[0].contains("EnAddress.street:"), log[0]);
+        assertTrue(
+                log[0].contains(
+                        "EnAddress.zip: a search (@s(eq)) of an encrypted field of a value object is not written"
+                                + " yet - its blind index is written with an entity's row only - do not search it, or put"
+                                + " the searched field on the entity"),
+                log[0]);
     }
 
     @Test
@@ -533,6 +541,727 @@ public class EncryptFieldTest {
                 log[0]);
     }
 
+    // ---- a value object's encrypted field (issue 554, step 1) -------------------------------------------------
+
+    /** A value object with two encrypted fields of different lengths and a plain one, embedded twice. */
+    private static final String VALUE_MODEL = String.join(
+            "\n",
+            "entity:",
+            "  EnContact:",
+            "    meta: entity @embeddable @dto",
+            "    fields:",
+            "      phone: string(20) @encrypt(digits)",
+            "      email: string(100) @encrypt",
+            "      city:  string(30)",
+            "  EnOrder:",
+            "    meta: entity @root @expose(20)",
+            "    fields:",
+            "      orderId:  long @id @sequence",
+            "      buyer:    EnContact @Embedded",
+            "      receiver: EnContact @embedded(rcv)",
+            "");
+
+    private static final String HANDLER = "typeHandler=io.elasticore.springboot3.crypto.EncryptTypeHandler";
+
+    /**
+     * An encrypted field of a value object is kept encrypted like an entity's own, under both of its embeddings, in
+     * every mode an entity's is: the converter or the type handler, the column as long as the ciphertext - also under
+     * the prefix of {@code @embedded(rcv)} - and no blind index, since nothing searches it. The value object's own
+     * search DTO leaves the field out, and so does the sort of the entity that embeds it.
+     */
+    @Test
+    public void aValueObjectsEncryptedFieldsAreKeptEncryptedWithoutAnIndex() throws Exception {
+        for (String mode : new String[] {"jpa", "mybatis"}) {
+            for (String language : new String[] {"java", "kotlin"}) {
+                for (String architecture : new String[] {"layered", "ddd", "hexagonal"}) {
+                    String at = mode + "-" + language + "-" + architecture;
+                    boolean kotlin = "kotlin".equals(language);
+                    String ext = kotlin ? ".kt" : ".java";
+                    File project = run(
+                            "elcore-enc-vo-" + at, architecture, language, mode, VALUE_MODEL, false, 0, new String[1]);
+                    String contact = found(project, "EnContact" + ext);
+                    String order = foundOne(project, "EnOrderBase" + ext, "EnOrder" + ext);
+
+                    if ("jpa".equals(mode)) {
+                        String convert = kotlin ? "EncryptConverter::class)" : "EncryptConverter.class)";
+                        assertEquals(2, occurrences(contact, convert), at + "\n" + contact);
+                        assertTrue(contact.contains("@Column(name = \"phone\", length = 147)"), at + "\n" + contact);
+                        assertTrue(contact.contains("@Column(name = \"email\", length = 575)"), at + "\n" + contact);
+                        assertTrue(contact.contains("@Column(name = \"city\", length = 30)"), at + "\n" + contact);
+                        // The prefixed value: the column's name as before, and the length of the ciphertext - an
+                        // override replaces the field's @Column, and Hibernate's 255 would cut a longer one.
+                        String at_ = kotlin ? "" : "@";
+                        assertTrue(
+                                order.contains("AttributeOverride(name = \"phone\", column = " + at_
+                                        + "Column(name = \"rcv_phone\", length = 147))"),
+                                at + "\n" + order);
+                        assertTrue(
+                                order.contains("AttributeOverride(name = \"email\", column = " + at_
+                                        + "Column(name = \"rcv_email\", length = 575))"),
+                                at + "\n" + order);
+                        assertTrue(
+                                order.contains("AttributeOverride(name = \"city\", column = " + at_
+                                        + "Column(name = \"rcv_city\"))"),
+                                at + "\n" + order);
+                        String mapper = found(project, "EnforumMapper" + ext);
+                        assertFalse(mapper.contains("get(\"phone\")"), at + "\n" + mapper);
+                        assertFalse(mapper.contains("get(\"email\")"), at + "\n" + mapper);
+                        assertFalse(mapper.contains("Bidx"), at + "\n" + mapper);
+                    } else {
+                        assertFalse(contact.contains("Convert"), at + "\n" + contact);
+                        String xml = found(project, "EnOrderRepository.xml");
+                        for (String part : new String[] {"phone", "email"}) {
+                            for (String holder : new String[] {"buyer", "receiver"}) {
+                                String column = ("buyer".equals(holder) ? "" : "rcv_") + part;
+                                assertTrue(xml.contains("#{" + holder + "." + part + "," + HANDLER), at + "\n" + xml);
+                                assertTrue(
+                                        xml.contains("<result property=\"" + part + "\" column=\"" + column + "\" "
+                                                + HANDLER.replace("=", "=\"") + "\"/>"),
+                                        at + "\n" + xml);
+                                assertTrue(
+                                        xml.contains(column + " = #{" + holder + "." + part + "," + HANDLER),
+                                        at + "\n" + xml);
+                                // A condition on the encrypted column would find nothing.
+                                assertFalse(xml.contains("t." + column + " = #{"), at + "\n" + xml);
+                            }
+                        }
+                    }
+
+                    // The DDL: the length of the ciphertext in both embeddings, the plain one as declared.
+                    String ddl = read(new File(project, "src/main/resources/db/schema-postgresql.sql"));
+                    for (String column : new String[] {"", "rcv_"}) {
+                        assertTrue(ddl.contains(column + "phone VARCHAR(147)"), at + "\n" + ddl);
+                        assertTrue(
+                                ddl.contains(column + "email VARCHAR(" + EncryptRules.columnLength(100) + ")"),
+                                at + "\n" + ddl);
+                        assertTrue(ddl.contains(column + "city VARCHAR(30)"), at + "\n" + ddl);
+                    }
+                    String schema = read(new File(project, "src/main/resources/blueprint/schema.yml"));
+                    assertTrue(
+                            schema.contains("phone: string(20) @Column(name = \"phone\", length = 147)"),
+                            at + "\n" + schema);
+
+                    // Nothing searches it, so there is no index: in no file the run wrote, nor the DDL.
+                    assertEquals(new ArrayList<String>(), filesNaming(project, "bidx"), at);
+                    assertEquals(new ArrayList<String>(), filesNaming(project, "indexEncrypted"), at);
+
+                    // The value object's own search DTO has no field that would be ignored, and no sort names one.
+                    String srch = found(project, "EnContactSrchDTO" + ext);
+                    assertFalse(srch.contains("phone"), at + "\n" + srch);
+                    assertFalse(srch.contains("email"), at + "\n" + srch);
+                    assertTrue(srch.contains("city"), at + "\n" + srch);
+                    List<String> listed = sortable(found(project, "EnOrderSrchDTO" + ext));
+                    java.util.Collections.sort(listed);
+                    assertEquals(
+                            "jpa".equals(mode) && "layered".equals(architecture)
+                                    ? Arrays.asList("orderId")
+                                    : Arrays.asList("buyer.city", "orderId", "receiver.city"),
+                            listed,
+                            at);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void theTypeScriptClientOfAValueObjectHasNoSearchOfItsEncryptedFields() throws Exception {
+        File project = run("elcore-enc-vo-ts", "layered", "typescript", "jpa", VALUE_MODEL, false, 0, new String[1]);
+        String search = found(project, "EnContactSrchDTO.ts");
+        assertFalse(search.contains("phone"), search);
+        assertFalse(search.contains("email"), search);
+        assertTrue(search.contains("city?: string;"), search);
+        String dto = found(project, "EnContactDTO.ts");
+        assertTrue(dto.contains("phone?: string;"), dto);
+        assertTrue(dto.contains("email?: string;"), dto);
+        assertEquals(new ArrayList<String>(), filesNaming(project, "bidx"));
+    }
+
+    /** The migration writes the columns as long as the ciphertext, the Ossie model neither them nor an index. */
+    @Test
+    public void theMigrationHasTheLongColumnsAndTheOssieModelLeavesThemOut() throws Exception {
+        File project = run(
+                "elcore-enc-vo-migration",
+                "hexagonal",
+                "java",
+                "jpa",
+                VALUE_MODEL,
+                false,
+                0,
+                new String[1],
+                new String[] {"migration"});
+        File[] migrations = new File(project, "src/main/resources/db/migration/postgresql").listFiles();
+        assertEquals(1, migrations.length, Arrays.toString(migrations));
+        String migration = read(migrations[0]);
+        for (String column : new String[] {"", "rcv_"}) {
+            assertTrue(migration.contains(column + "phone VARCHAR(147)"), migration);
+            assertTrue(migration.contains(column + "email VARCHAR(575)"), migration);
+            assertTrue(migration.contains(column + "city VARCHAR(30)"), migration);
+        }
+        assertFalse(migration.toLowerCase(java.util.Locale.ROOT).contains("bidx"), migration);
+
+        File export = run(
+                "elcore-enc-vo-ossie", "hexagonal", "java", "jpa", VALUE_MODEL, false, 0, new String[1], new String[] {
+                    "ossie"
+                });
+        String ossie = read(new File(export, "src/main/resources/blueprint/semantic_model.yml"));
+        for (String column : new String[] {"phone", "email", "rcv_phone", "rcv_email"}) {
+            assertFalse(ossie.contains("name: " + column + "\n"), column + "\n" + ossie);
+        }
+        assertTrue(ossie.contains("name: city\n"), ossie);
+        assertTrue(ossie.contains("name: rcv_city\n"), ossie);
+        assertFalse(ossie.toLowerCase(java.util.Locale.ROOT).contains("bidx"), ossie);
+    }
+
+    /**
+     * Under {@code @embedded(prefix)} the column's name is all an override said, and only an encrypted field's column
+     * says more: its length, or - for a long text, as the field's own column - its definition. Every other override
+     * is written as it was, with or without an encrypted field beside it.
+     */
+    @Test
+    public void onlyAnEncryptedFieldsOverrideSaysMoreThanItsName() throws Exception {
+        String model = String.join(
+                "\n",
+                "entity:",
+                "  EnContact:",
+                "    meta: entity @embeddable",
+                "    fields:",
+                "      phone: string(20) @encrypt",
+                "      note:  text @encrypt",
+                "      memo:  text @encrypt @columndef(MEDIUMTEXT)",
+                "      label: string(40) @db(lbl)",
+                "      city:  string(30)",
+                "      text:  text",
+                "  EnOrder:",
+                "    meta: entity @root @expose(20)",
+                "    fields:",
+                "      orderId:  long @id @sequence",
+                "      receiver: EnContact @embedded(rcv)",
+                "");
+        for (String architecture : new String[] {"layered", "hexagonal"}) {
+            File project = run(
+                    "elcore-enc-vo-text-" + architecture, architecture, "java", "jpa", model, false, 0, new String[1]);
+            String order = foundOne(project, "EnOrderBase.java", "EnOrder.java");
+            assertTrue(
+                    order.contains(
+                            "@AttributeOverride(name = \"phone\", column = @Column(name = \"rcv_phone\", length = 147))"),
+                    order);
+            assertTrue(
+                    order.contains(
+                            "@AttributeOverride(name = \"note\", column = @Column(name = \"rcv_note\", columnDefinition = \"TEXT\"))"),
+                    order);
+            assertTrue(
+                    order.contains(
+                            "@AttributeOverride(name = \"memo\", column = @Column(name = \"rcv_memo\", columnDefinition = \"MEDIUMTEXT\"))"),
+                    order);
+            assertTrue(
+                    order.contains("@AttributeOverride(name = \"label\", column = @Column(name = \"rcv_label\"))"),
+                    order);
+            assertTrue(
+                    order.contains("@AttributeOverride(name = \"city\", column = @Column(name = \"rcv_city\"))"),
+                    order);
+            assertTrue(
+                    order.contains("@AttributeOverride(name = \"text\", column = @Column(name = \"rcv_text\"))"),
+                    order);
+            String contact = found(project, "EnContact.java");
+            assertTrue(contact.contains("@Column(name = \"note\", columnDefinition = \"TEXT\")"), contact);
+        }
+
+        // No encrypted field: every override is written as before.
+        String plain = model.replace(" @encrypt", "");
+        File project = run("elcore-enc-vo-plain", "layered", "java", "jpa", plain, false, 0, new String[1]);
+        String order = found(project, "EnOrder.java");
+        assertEquals(6, occurrences(order, "@AttributeOverride(name = "), order);
+        assertEquals(6, occurrences(order, "\"))"), order);
+        assertFalse(order.contains("length"), order);
+        assertFalse(order.contains("columnDefinition"), order);
+    }
+
+    /** A value object that is exposed has a search DTO of its fields too: not of an encrypted one, which nothing could search. */
+    @Test
+    public void anExposedValueObjectsSearchDtoLeavesOutItsEncryptedFields() throws Exception {
+        String model =
+                VALUE_MODEL.replace("meta: entity @embeddable @dto", "meta: entity @embeddable @dto @expose(10)");
+        for (String mode : new String[] {"jpa", "mybatis"}) {
+            File project = run("elcore-enc-vo-expose-" + mode, "layered", "java", mode, model, false, 0, new String[1]);
+            String srch = found(project, "EnContactSrchDTO.java");
+            assertFalse(srch.contains("phone"), mode + "\n" + srch);
+            assertFalse(srch.contains("email"), mode + "\n" + srch);
+            assertTrue(srch.contains("private String city;"), mode + "\n" + srch);
+            if ("jpa".equals(mode)) {
+                String mapper = found(project, "EnforumMapper.java");
+                assertTrue(mapper.contains("setSpec(sp, \"city\", searchDTO.getCity());"), mapper);
+                assertFalse(mapper.contains("Bidx"), mapper);
+            }
+        }
+    }
+
+    /** A search the model writes on a value object's encrypted field stops the build, in whatever words it is written. */
+    @Test
+    public void aSearchWrittenOnAValueObjectsEncryptedFieldStopsTheBuild() throws Exception {
+        String[] searches = {
+            "@s(eq)",
+            "@search(eq)",
+            "@search",
+            "@s",
+            "@filter(eq)",
+            "@searchable(eq)",
+            "@srch(eq)",
+            "@search(like)",
+            "@s(%_%)"
+        };
+        for (String search : searches) {
+            for (String mode : new String[] {"jpa", "mybatis"}) {
+                String model = VALUE_MODEL.replace(
+                        "phone: string(20) @encrypt(digits)", "phone: string(20) @encrypt(digits) " + search);
+                String[] log = new String[1];
+                run(
+                        "elcore-enc-vo-search-" + mode + Math.abs(search.hashCode()),
+                        "layered",
+                        "java",
+                        mode,
+                        model,
+                        false,
+                        1,
+                        log);
+                assertTrue(
+                        log[0].contains(
+                                "EnContact.phone: a search (" + search + ") of an encrypted field of a value object"
+                                        + " is not written yet - its blind index is written with an entity's row only - do not"
+                                        + " search it, or put the searched field on the entity"),
+                        search + "\n" + log[0]);
+                // One field said it: the other, not searched, is not named.
+                assertFalse(log[0].contains("EnContact.email:"), search + "\n" + log[0]);
+            }
+        }
+        // A model that does not say @dto on the value object says the same.
+        String[] log = new String[1];
+        run(
+                "elcore-enc-vo-search-plain",
+                "hexagonal",
+                "kotlin",
+                "jpa",
+                VALUE_MODEL
+                        .replace(" @embeddable @dto", " @embeddable")
+                        .replace("email: string(100) @encrypt", "email: string(100) @encrypt @s(eq)"),
+                false,
+                1,
+                log);
+        assertTrue(log[0].contains("EnContact.email: a search (@s(eq)) of an encrypted field"), log[0]);
+        assertFalse(log[0].contains("EnContact.phone:"), log[0]);
+    }
+
+    /**
+     * The loader marks every field of an {@code @dto} entity that says no search as searched (autosearch). An entity's
+     * own encrypted string gets its blind index that way, as before; a value object's does not - nothing searches it.
+     */
+    @Test
+    public void anEntityDtoStillIndexesItsEncryptedFieldAndAValueObjectDoesNot() throws Exception {
+        String model = String.join(
+                "\n",
+                "entity:",
+                "  EnClient:",
+                "    meta: entity @root @expose(20) @dto",
+                "    fields:",
+                "      clientId: long @id @sequence",
+                "      phone:    string(20) @encrypt",
+                "      home:     EnContact @Embedded",
+                "  EnContact:",
+                "    meta: entity @embeddable @dto",
+                "    fields:",
+                "      phone: string(20) @encrypt",
+                "      city:  string(30)",
+                "");
+        for (String mode : new String[] {"jpa", "mybatis"}) {
+            File project =
+                    run("elcore-enc-autosearch-" + mode, "layered", "java", mode, model, false, 0, new String[1]);
+            String ddl = read(new File(project, "src/main/resources/db/schema-postgresql.sql"));
+            // The entity's own field: an index column, once; the value object's: none.
+            assertEquals(1, occurrences(ddl, "phone_bidx VARCHAR(22)"), mode + "\n" + ddl);
+            assertTrue(ddl.contains("phone VARCHAR(147)"), mode + "\n" + ddl);
+            assertEquals(1, occurrences(ddl, "CREATE INDEX"), mode + "\n" + ddl);
+            String entity = found(project, "EnClient.java");
+            assertTrue(entity.contains("private String phoneBidx;"), mode + "\n" + entity);
+            assertTrue(
+                    entity.contains("this.setPhoneBidx(io.elasticore.springboot3.crypto.Bidx.of(this.getPhone()));"),
+                    entity);
+            String contact = found(project, "EnContact.java");
+            assertFalse(contact.contains("Bidx"), mode + "\n" + contact);
+            if ("jpa".equals(mode)) {
+                String mapper = found(project, "EnforumMapper.java");
+                assertTrue(
+                        mapper.contains(
+                                "c.equal(r.get(\"phoneBidx\"),io.elasticore.springboot3.crypto.Bidx.of(phone))"),
+                        mapper);
+                assertEquals(1, occurrences(mapper, "Bidx.of("), mapper);
+            } else {
+                String xml = found(project, "EnClientRepository.xml");
+                assertTrue(xml.contains("t.phone_bidx = #{"), xml);
+                assertFalse(xml.contains("t.home_phone_bidx"), xml);
+            }
+        }
+    }
+
+    /**
+     * What a search could take of a value object's encrypted field is refused or left out: a path through the embedded
+     * value ({@code @ref(buyer.phone)}), words over it, and the value as a whole (its columns compared one by one,
+     * the encrypted ones with a ciphertext no other equals).
+     */
+    @Test
+    public void aSearchCannotTakeAValueObjectsEncryptedFieldOrTheWholeValue() throws Exception {
+        String ref = VALUE_MODEL
+                + String.join(
+                        "\n",
+                        "dto:",
+                        "  EnOrderFind:",
+                        "    meta: dto @searchable(entity=EnOrder)",
+                        "    fields:",
+                        "      buyerPhone: string @ref(buyer.phone) @search(eq)",
+                        "");
+        String words = VALUE_MODEL.replace(
+                "orderId:  long @id @sequence",
+                "orderId:  long @id @sequence\n      memo:     \"string(50) @search(words: memo, buyer.phone)\"");
+        for (String mode : new String[] {"jpa", "mybatis"}) {
+            String[] log = new String[1];
+            run("elcore-enc-vo-ref-" + mode, "layered", "java", mode, ref, false, 1, log);
+            assertTrue(
+                    log[0].contains("EnOrderFind.buyerPhone: the search through buyer.phone reaches EnContact.phone,"
+                            + " which is encrypted"),
+                    mode + "\n" + log[0]);
+            run("elcore-enc-vo-words-" + mode, "layered", "java", mode, words, false, 1, log);
+            assertTrue(
+                    log[0].contains(
+                            ".memo: the search through buyer.phone reaches EnContact.phone, which is encrypted"),
+                    mode + "\n" + log[0]);
+        }
+
+        // The whole value, carried into a declared search by the entity's @dto: left out, with the entity's own fields.
+        String carried = VALUE_MODEL.replace("meta: entity @root @expose(20)", "meta: entity @root @expose(20) @dto")
+                + String.join(
+                        "\n",
+                        "dto:",
+                        "  EnOrderFind:",
+                        "    meta: dto @searchable(entity=EnOrder)",
+                        "    fields:",
+                        "      orderId: long @search(eq)",
+                        "");
+        for (String architecture : new String[] {"layered", "hexagonal"}) {
+            File project = run(
+                    "elcore-enc-vo-whole-" + architecture,
+                    architecture,
+                    "java",
+                    "jpa",
+                    carried,
+                    false,
+                    0,
+                    new String[1]);
+            String find = found(project, "EnOrderFind.java");
+            assertFalse(find.contains("EnContact"), find);
+            String mapper = found(project, "EnforumMapper.java");
+            assertFalse(mapper.contains("r.get(\"buyer\")"), mapper);
+            assertFalse(mapper.contains("r.get(\"receiver\")"), mapper);
+            assertTrue(mapper.contains("r.get(\"orderId\")"), mapper);
+        }
+
+        // A value object with no encrypted field is carried in and compared as it was.
+        String plainValue = carried.replace("phone: string(20) @encrypt(digits)", "phone: string(20)")
+                .replace("email: string(100) @encrypt", "email: string(100)");
+        File plainProject =
+                run("elcore-enc-vo-whole-plain", "layered", "java", "jpa", plainValue, false, 0, new String[1]);
+        assertTrue(found(plainProject, "EnOrderFind.java").contains("EnContact buyer"));
+        assertTrue(found(plainProject, "EnforumMapper.java").contains("c.equal(r.get(\"buyer\"),buyer)"));
+
+        // The model that writes it - a search on the value, or a declared field of its type - is refused.
+        String onEntity = VALUE_MODEL.replace("buyer:    EnContact @Embedded", "buyer:    EnContact @Embedded @s(eq)")
+                + String.join(
+                        "\n",
+                        "dto:",
+                        "  EnOrderFind:",
+                        "    meta: dto @searchable(entity=EnOrder)",
+                        "    fields:",
+                        "      orderId: long @search(eq)",
+                        "");
+        String inDto = VALUE_MODEL
+                + String.join(
+                        "\n",
+                        "dto:",
+                        "  EnOrderFind:",
+                        "    meta: dto @searchable(entity=EnOrder)",
+                        "    fields:",
+                        "      buyer: EnContact @search(eq)",
+                        "");
+        for (String model : new String[] {onEntity, inDto}) {
+            String[] log = new String[1];
+            run("elcore-enc-vo-whole-said", "layered", "java", "jpa", model, false, 1, log);
+            assertTrue(
+                    log[0].contains("EnOrderFind.buyer: a search by the whole EnContact compares its encrypted"
+                            + " columns (phone, email), whose text differs each time, and finds nothing - search"
+                            + " another field"),
+                    log[0]);
+            // Only the field the model searches is refused: receiver says no search.
+            assertFalse(log[0].contains("EnOrderFind.receiver"), log[0]);
+        }
+    }
+
+    /**
+     * A declared search DTO of an entity that embeds an encrypted value object, and names none of it, builds as the
+     * same model without {@code @encrypt} does: the value is left out of the DTO, and nothing is said.
+     */
+    @Test
+    public void aDeclaredSearchThatDoesNotNameTheValueObjectBuildsAsThePlainModelDoes() throws Exception {
+        String base = VALUE_MODEL.replace(
+                "orderId:  long @id @sequence", "orderId:  long @id @sequence\n      memo:     string(50) @editable");
+        String plain = base.replace("phone: string(20) @encrypt(digits)", "phone: string(20)")
+                .replace("email: string(100) @encrypt", "email: string(100)");
+        String declared = String.join(
+                "\n",
+                "dto:",
+                "  EnOrderFind:",
+                "    meta: dto @searchable(entity=EnOrder)",
+                "    fields:",
+                "      memo: string @search(like)",
+                "");
+        String templated = String.join(
+                "\n",
+                "dto:",
+                "  EnOrderFind:",
+                "    meta: dto @searchable(entity=EnOrder) @template(EnOrder)",
+                "    fields:",
+                "      memo: string @search(like)",
+                "");
+        for (String dto : new String[] {declared, templated}) {
+            for (String mode : new String[] {"jpa", "mybatis"}) {
+                for (String language : new String[] {"java", "kotlin"}) {
+                    String name = "EnOrderFind." + ("java".equals(language) ? "java" : "kt");
+                    String said = mode + " " + language + " " + dto;
+                    File encrypted = run(
+                            "elcore-enc-vo-decl-" + mode,
+                            "layered",
+                            language,
+                            mode,
+                            base + dto,
+                            false,
+                            0,
+                            new String[1]);
+                    File twin = run(
+                            "elcore-enc-vo-decl-plain-" + mode,
+                            "layered",
+                            language,
+                            mode,
+                            plain + dto,
+                            false,
+                            0,
+                            new String[1]);
+                    String find = found(encrypted, name);
+                    // The one difference is the sort: an encrypted value is not sorted by (see its own test).
+                    String plainFind =
+                            found(twin, name).replaceAll("(?m)^\\s*\"(buyer|receiver)\\.(phone|email)\",?\\R", "");
+                    assertEquals(plainFind, find, said);
+                    assertTrue(find.contains("memo"), said + "\n" + find);
+                    assertFalse(find.contains("buyer;") || find.contains("receiver;"), said + "\n" + find);
+                }
+            }
+        }
+
+        // A search the entity says on the value, with no declared search DTO to carry it, builds as a plain value
+        // object's does: the generated search of the entity has the entity's own fields only.
+        String searchedOnEntity = base.replace("buyer:    EnContact @Embedded", "buyer:    EnContact @Embedded @s(eq)");
+        File project = run("elcore-enc-vo-nodto", "layered", "java", "jpa", searchedOnEntity, false, 0, new String[1]);
+        String generated = found(project, "EnOrderSrchDTO.java");
+        assertTrue(generated.contains("orderId") && generated.contains("memo"), generated);
+        assertFalse(generated.contains("EnContact buyer") || generated.contains("EnContact receiver"), generated);
+    }
+
+    // What a search DTO of an entity does with a value object that holds an encrypted field, row by row, in JPA and
+    // MyBatis, Java and Kotlin. Where the plain twin (the same model without @encrypt) searches nothing, the encrypted
+    // model is written as the twin is. Where the twin searches by the value - it compares the columns one by one, the
+    // encrypted ones with a ciphertext no other equals - the encrypted model leaves the value out, or stops the build
+    // when the model itself wrote the search.
+
+    private static final String[][] SEARCH_MODES = {{"jpa", "java"}, {"jpa", "kotlin"}, {"mybatis", "java"}};
+
+    private static final String ORDER_MEMO = VALUE_MODEL.replace(
+            "orderId:  long @id @sequence", "orderId:  long @id @sequence\n      memo:     string(50) @editable");
+
+    private static final String FIND_HEAD = "dto:\n  EnOrderFind:\n    meta: dto @searchable(entity=EnOrder)";
+
+    private static final String FIND_MEMO = "\n    fields:\n      memo: string @search(like)\n";
+
+    private static String withoutEncrypt(String model) {
+        return model.replace("phone: string(20) @encrypt(digits)", "phone: string(20)")
+                .replace("email: string(100) @encrypt", "email: string(100)");
+    }
+
+    /** The encrypted model's DTO and mapper are the twin's, but for the sort lines of the encrypted parts. */
+    private static void searchIsTheTwins(String row, String model) throws Exception {
+        for (String[] m : SEARCH_MODES) {
+            String ext = "java".equals(m[1]) ? "java" : "kt";
+            String said = row + " " + m[0] + " " + m[1];
+            String[] log = new String[1];
+            File encrypted = run("elcore-enc-vo-" + row, "layered", m[1], m[0], model, false, 0, log);
+            assertFalse(log[0].contains("EnOrderFind.buyer"), said + "\n" + log[0]);
+            assertFalse(log[0].contains("EnOrderFind.receiver"), said + "\n" + log[0]);
+            File twin = run(
+                    "elcore-enc-vo-" + row + "-plain",
+                    "layered",
+                    m[1],
+                    m[0],
+                    withoutEncrypt(model),
+                    false,
+                    0,
+                    new String[1]);
+            String sortLines = "(?m)^\\s*\"(buyer|receiver)\\.(phone|email)\",?\\R";
+            assertEquals(
+                    found(twin, "EnOrderFind." + ext).replaceAll(sortLines, ""),
+                    found(encrypted, "EnOrderFind." + ext),
+                    said);
+            // The value object's own search leaves its encrypted fields out (EnContactSrchDTO), which the twin has.
+            String ownSearch = "(?m)^.*setSpec\\(sp, \"(phone|email)\".*\\R";
+            assertEquals(
+                    found(twin, "EnforumMapper." + ext).replaceAll(ownSearch, ""),
+                    found(encrypted, "EnforumMapper." + ext).replaceAll(ownSearch, ""),
+                    said);
+        }
+    }
+
+    /** The twin searches by the value; the encrypted model has neither a property nor a condition for it, and says nothing. */
+    private static void searchLeavesTheValueOut(String row, String model) throws Exception {
+        for (String[] m : SEARCH_MODES) {
+            String ext = "java".equals(m[1]) ? "java" : "kt";
+            String said = row + " " + m[0] + " " + m[1];
+            String[] log = new String[1];
+            File encrypted = run("elcore-enc-vo-" + row, "layered", m[1], m[0], model, false, 0, log);
+            assertFalse(log[0].contains("EnOrderFind.buyer"), said + "\n" + log[0]);
+            assertFalse(log[0].contains("EnOrderFind.receiver"), said + "\n" + log[0]);
+            File twin = run(
+                    "elcore-enc-vo-" + row + "-plain",
+                    "layered",
+                    m[1],
+                    m[0],
+                    withoutEncrypt(model),
+                    false,
+                    0,
+                    new String[1]);
+            assertTrue(
+                    found(twin, "EnOrderFind." + ext).contains("EnContact buyer")
+                            || found(twin, "EnOrderFind." + ext).contains("buyer: EnContact"),
+                    said + ": the twin searches the value");
+            String find = found(encrypted, "EnOrderFind." + ext);
+            assertFalse(find.contains("EnContact"), said + "\n" + find);
+            assertFalse(
+                    java.util.regex.Pattern.compile("\\b(buyer|receiver)\\s*[;:=]")
+                            .matcher(find)
+                            .find(),
+                    said + "\n" + find);
+            String mapper = found(encrypted, "EnforumMapper." + ext);
+            for (String part : new String[] {"buyer", "receiver"}) {
+                String getter = part.substring(0, 1).toUpperCase() + part.substring(1);
+                assertFalse(
+                        mapper.contains("r.get(\"" + part + "\")")
+                                || mapper.contains("r.get<EnContact>(\"" + part + "\")")
+                                || mapper.contains("searchDTO.get" + getter + "()")
+                                || mapper.contains("searchDTO." + part),
+                        said + " " + part + "\n" + mapper);
+            }
+        }
+    }
+
+    private static void searchStopsTheBuild(String row, String model) throws Exception {
+        for (String[] m : SEARCH_MODES) {
+            String said = row + " " + m[0] + " " + m[1];
+            String[] log = new String[1];
+            run("elcore-enc-vo-" + row, "layered", m[1], m[0], model, false, 1, log);
+            assertTrue(
+                    log[0].contains("EnOrderFind.buyer: a search by the whole EnContact compares its encrypted"
+                            + " columns (phone, email), whose text differs each time, and finds nothing"),
+                    said + "\n" + log[0]);
+            // Only the field the model searches is refused: receiver says no search.
+            assertFalse(log[0].contains("EnOrderFind.receiver"), said + "\n" + log[0]);
+        }
+    }
+
+    /** Carried in by the loader (an {@code @dto} entity): left out, as it is for a search nobody wrote. */
+    @Test
+    public void aValueTheLoaderCarriedIntoASearchDtoIsLeftOut() throws Exception {
+        String loader = ORDER_MEMO.replace("meta: entity @root @expose(20)", "meta: entity @root @expose(20) @dto")
+                + FIND_HEAD + "\n    fields:\n      orderId: long @search(eq)\n";
+        searchLeavesTheValueOut("auto", loader);
+    }
+
+    /** Carried in from the entity, no mark, and the DTO is {@code @expose}: the twin derives an equality on it. */
+    @Test
+    public void aValueCarriedIntoAnExposedSearchDtoIsLeftOut() throws Exception {
+        searchLeavesTheValueOut("carried-expose", ORDER_MEMO + FIND_HEAD + " @expose" + FIND_MEMO);
+    }
+
+    /** Carried in from the entity, no mark, no {@code @expose}: the twin has no condition, and so has this. */
+    @Test
+    public void aValueCarriedIntoASearchDtoWithoutAMarkIsAsThePlainTwinHasIt() throws Exception {
+        searchIsTheTwins("carried", ORDER_MEMO + FIND_HEAD + FIND_MEMO);
+    }
+
+    /** Declared in the DTO, no mark, no {@code @expose}: a plain property of the DTO, no condition, no refusal. */
+    @Test
+    public void aValueDeclaredInASearchDtoWithoutAMarkIsAsThePlainTwinHasIt() throws Exception {
+        searchIsTheTwins("declared", ORDER_MEMO + FIND_HEAD + FIND_MEMO + "      buyer: EnContact\n");
+    }
+
+    /** Declared in an {@code @expose} DTO with no mark: the twin derives a search on it - the build stops. */
+    @Test
+    public void aValueDeclaredInAnExposedSearchDtoStopsTheBuild() throws Exception {
+        searchStopsTheBuild(
+                "declared-expose", ORDER_MEMO + FIND_HEAD + " @expose" + FIND_MEMO + "      buyer: EnContact\n");
+    }
+
+    /** A search mark the model wrote - on the DTO's field, or on the entity's, carried in - stops the build. */
+    @Test
+    public void aSearchMarkTheModelWroteOnAValueStopsTheBuildInEveryMode() throws Exception {
+        searchStopsTheBuild("marked", ORDER_MEMO + FIND_HEAD + FIND_MEMO + "      buyer: EnContact @search(eq)\n");
+        searchStopsTheBuild(
+                "marked-entity",
+                ORDER_MEMO.replace("buyer:    EnContact @Embedded", "buyer:    EnContact @Embedded @s(eq)")
+                        + FIND_HEAD
+                        + FIND_MEMO);
+    }
+
+    /** A sort by an encrypted field of a value object, in either embedding, is refused as an unknown property is. */
+    @Test
+    public void aSortByAValueObjectsEncryptedFieldIsNotListed() throws Exception {
+        for (String mode : new String[] {"jpa", "mybatis"}) {
+            File project =
+                    run("elcore-enc-vo-sort-" + mode, "hexagonal", "java", mode, VALUE_MODEL, false, 0, new String[1]);
+            List<String> listed = sortable(found(project, "EnOrderSrchDTO.java"));
+            for (String path : new String[] {
+                "buyer.phone",
+                "buyer.email",
+                "receiver.phone",
+                "receiver.email",
+                "buyer.phoneBidx",
+                "receiver.emailBidx",
+                "rcv_phone",
+                "phone",
+                "rcv_email"
+            }) {
+                assertFalse(listed.contains(path), mode + " " + path + " " + listed);
+            }
+            assertTrue(listed.contains("buyer.city"), listed.toString());
+            assertTrue(listed.contains("receiver.city"), listed.toString());
+        }
+    }
+
+    /** MongoDB and the 2.x-compatible output stop the build for a value object's encrypted field too. */
+    @Test
+    public void mongoAndTheTwoXCompatibleOutputStillStopForAValueObjectsEncryptedField() throws Exception {
+        String[] log = new String[1];
+        run("elcore-enc-vo-mongo", "layered", "java", "mongo", VALUE_MODEL, false, 1, log);
+        assertTrue(log[0].contains("EnContact.phone: @encrypt is not written for mode: mongodb yet"), log[0]);
+        run("elcore-enc-vo-v2", "layered", "java", "jpa", VALUE_MODEL, true, 1, log);
+        assertTrue(
+                log[0].contains("EnContact.phone: an @encrypt field is kept encrypted by the 3.0 code; the"
+                        + " 2.x-compatible output would store it as sent"),
+                log[0]);
+        assertFalse(log[0].contains("a value object's columns are written with whatever embeds it"), log[0]);
+    }
+
     // ------------------------------------------------------------------
 
     private static String field(String line) {
@@ -577,6 +1306,23 @@ public class EncryptFieldTest {
             Integer exit,
             String[] log)
             throws Exception {
+        return run(name, architecture, language, mode, model, v2, exit, log, new String[0]);
+    }
+
+    /** As above; "migration" also writes a Flyway migration, "ossie" writes the Ossie model alone. */
+    private static File run(
+            String name,
+            String architecture,
+            String language,
+            String mode,
+            String model,
+            boolean v2,
+            Integer exit,
+            String[] log,
+            String[] more)
+            throws Exception {
+        boolean migration = Arrays.asList(more).contains("migration");
+        boolean ossie = Arrays.asList(more).contains("ossie");
         File project = Files.createTempDirectory(name).toFile();
         projects.add(project);
         File dir = new File(project, "src/main/resources/blueprint/enforum");
@@ -592,6 +1338,7 @@ public class EncryptFieldTest {
                                 "    framework: springboot",
                                 "    mode: " + mode,
                                 "    j2ee: jakarta",
+                                ossie ? "    publisher:\n      rules: [ossie-export]" : "",
                                 "  namespace:",
                                 "    base: io.acme.enforum",
                                 "")
@@ -606,7 +1353,8 @@ public class EncryptFieldTest {
             "elasticore.rules.v3",
             "elasticore.rules.v2",
             "elasticore.rules.ts",
-            DdlConfig.DATABASES
+            DdlConfig.DATABASES,
+            DdlConfig.MIGRATION
         };
         String[] saved = new String[keys.length];
         for (int i = 0; i < keys.length; i++) saved[i] = System.getProperty(keys[i]);
@@ -623,6 +1371,7 @@ public class EncryptFieldTest {
             else if ("layered".equals(architecture)) System.setProperty("elasticore.rules.v3", "true");
             if ("typescript".equals(language)) System.setProperty("elasticore.rules.ts", "true");
             System.setProperty(DdlConfig.DATABASES, "postgresql");
+            if (migration) System.setProperty(DdlConfig.MIGRATION, "flyway");
             int code = RulesGenRunner.run(new String[0]);
             if (exit != null) assertEquals(exit.intValue(), code, "the run's exit: " + project);
         } finally {
@@ -636,6 +1385,40 @@ public class EncryptFieldTest {
         log[0] = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
         out.print(log[0]);
         return project;
+    }
+
+    /** The text of the first of these files the project has once. */
+    private static String foundOne(File project, String... fileNames) throws IOException {
+        for (String fileName : fileNames) {
+            List<File> hits = new ArrayList<File>();
+            collect(project, fileName, hits);
+            if (!hits.isEmpty()) return found(project, fileName);
+        }
+        throw new AssertionError(Arrays.toString(fileNames) + " in " + project);
+    }
+
+    /** The files a run wrote - not the guides it copied - whose text names the word, in any case. */
+    private static List<String> filesNaming(File project, String word) throws IOException {
+        List<String> out = new ArrayList<String>();
+        List<File> all = new ArrayList<File>();
+        collectAll(new File(project, "src"), all);
+        for (File f : all) {
+            if (f.getName().endsWith(".md") || f.getName().endsWith(".zip")) continue;
+            String text = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+            if (text.toLowerCase(java.util.Locale.ROOT).contains(word.toLowerCase(java.util.Locale.ROOT)))
+                out.add(f.getName());
+        }
+        java.util.Collections.sort(out);
+        return out;
+    }
+
+    private static void collectAll(File dir, List<File> out) {
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f.isDirectory()) collectAll(f, out);
+            else out.add(f);
+        }
     }
 
     private static String read(File file) throws IOException {

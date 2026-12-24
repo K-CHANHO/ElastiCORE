@@ -93,7 +93,7 @@ final class SortablePaths {
                 // Every search without a sort answers in this order already, so a sort may name it;
                 // on a value no response shows, or an encrypted one, that order is said - with a warning.
                 Field named = own == null ? null : own.get(t);
-                if (!out.contains(t) && named != null && encrypted(named)) {
+                if (!out.contains(t) && ((named != null && encrypted(named)) || encryptedPartOfValue(t, own, model))) {
                     io.elasticore.base.model.pub.rules.SourceCode.dslWarnOnce(String.format(
                             "[%s] @sort(%s) of %s orders by %s, which is kept encrypted: every search without a"
                                     + " sort answers in the order of its ciphertext, not of its value, and a sort may"
@@ -245,6 +245,43 @@ final class SortablePaths {
             return read != null && read.isPublic();
         }
         return ServiceAccessRules.readImplies(ServiceAccessRules.readLevelOf(holder), referenced);
+    }
+
+    /**
+     * Whether a path names an encrypted field of a value object the entity embeds (buyer.phone), or the whole value
+     * that holds one (buyer): ordering by the value orders by its columns, the encrypted ones by their ciphertext.
+     */
+    // An empty segment finds no field, and the path names no such value: split as it is.
+    @SuppressWarnings("StringSplitter")
+    private static boolean encryptedPartOfValue(String path, ListMap<String, Field> own, ECoreModel model) {
+        String[] parts = DOTS.split(path);
+        ListMap<String, Field> fields = own;
+        for (int i = 0; i < parts.length - 1; i++) {
+            Field f = fields == null ? null : fields.get(parts[i].trim());
+            Entity value = valueObjectOf(f, model);
+            // Only a value object is followed; a relation's path is not this rule's.
+            if (value == null) return false;
+            fields = value.getAllFieldListMap();
+        }
+        Field part = fields == null ? null : fields.get(parts[parts.length - 1].trim());
+        if (part == null) return false;
+        if (parts.length > 1) return encrypted(part);
+        Entity whole = valueObjectOf(part, model);
+        if (whole != null) {
+            ListMap<String, Field> inner = whole.getAllFieldListMap();
+            for (Field inside : inner.getList()) {
+                if (encrypted(inside)) return true;
+            }
+        }
+        return false;
+    }
+
+    /** The value object a field holds (an {@code @embeddable}, not a list), or null. */
+    private static Entity valueObjectOf(Field f, ECoreModel model) {
+        Entity value = f == null || f.getTypeInfo().isList()
+                ? null
+                : entityNamed(f.getTypeInfo().getDefaultTypeName(), model);
+        return value != null && value.getMetaInfo().hasMetaAnnotation("embeddable") ? value : null;
     }
 
     /** Whether a @ref path, followed through the entity's relations, ends at a @password or an encrypted value. */

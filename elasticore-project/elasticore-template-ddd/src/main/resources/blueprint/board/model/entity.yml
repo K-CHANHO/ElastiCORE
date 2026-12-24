@@ -35,6 +35,15 @@ enumeration:
       SENT:     SNT, Sent
       ACCEPTED: ACC, Accepted
 
+  HandoverStatus:
+    meta: enum @db(code) @json(code)
+    fields:
+      code:  string(3) @code
+      label: string(20)
+    enum:
+      PLANNED: PLN, Planned
+      DONE:    DON, Done
+
 entity:
   # Roots of their own, each pointing to the post by its id.
   Post:
@@ -231,3 +240,27 @@ entity:
       question: SurveyQuestion @ManyToOne
       text: string(100)!
       votes: long @default(0) @readonly
+
+  # A value object whose phone and e-mail are kept encrypted in their columns (@encrypt: v1:... in the database, the
+  # value in the API), each of its own length; the city is plain. It is not searched: a value object has no blind index.
+  Party:
+    meta: entity @embeddable
+    fields:
+      phone: string(20) @encrypt(digits)
+      email: string(100) @encrypt
+      city:  string(30)
+
+  # The party who gives and the party who takes, one value object embedded twice: the second one under the prefix
+  # taker_ (@embedded(taker)), whose columns are as long as the first one's (HandoverEncryptTest).
+  Handover:
+    meta: entity @root @expose(20, methods="create,read,search,update,delete,export")
+    fields:
+      handoverId: long @id @sequence
+      label: string(50)! @search(like) @editable
+      giver: Party @Embedded @editable
+      taker: Party @embedded(taker) @editable
+      status: HandoverStatus
+    states:
+      status:
+        initial: PLANNED
+        complete: PLANNED -> DONE

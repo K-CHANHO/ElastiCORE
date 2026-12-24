@@ -7,6 +7,8 @@ extend type Query {
   comments(search: CommentSrchInput!): CommentPage
   folder(folderId: Long!): Folder
   folders(search: FolderSrchInput!): FolderPage
+  handover(handoverId: Long!): Handover
+  handovers(search: HandoverSrchInput!): HandoverPage
   invite(inviteId: Long!): Invite
   invites(search: InviteSrchInput!): InvitePage
   meetup(meetupId: Long!): Meetup
@@ -25,9 +27,11 @@ extend type Query {
 
 extend type Mutation {
   acceptInvite(inviteId: Long!): Invite
+  completeHandover(handoverId: Long!): Handover
   createBookmark(input: BookmarkInput!): Bookmark
   createComment(input: CommentInput!): Comment
   createFolder(input: FolderInput!): Folder
+  createHandover(input: HandoverInput!): Handover
   createInvite(input: InviteInput!): Invite
   createMeetup(input: MeetupInput!): Meetup
   createPost(input: PostInput!): Post
@@ -38,6 +42,7 @@ extend type Mutation {
   deleteBookmark(bookmarkId: Long!): Boolean
   deleteComment(commentId: Long!): Boolean
   deleteFolder(folderId: Long!): Boolean
+  deleteHandover(handoverId: Long!): Boolean
   deleteInvite(inviteId: Long!): Boolean
   deleteMeetup(meetupId: Long!): Boolean
   deletePost(postId: Long!): Boolean
@@ -50,6 +55,7 @@ extend type Mutation {
   publishPost(postId: Long!, command: PostPublishCommandInput!): Post
   restoreComment(commentId: Long!): Comment
   updateFolder(input: FolderInput!): Folder
+  updateHandover(input: HandoverInput!): Handover
   updateInvite(input: InviteInput!): Invite
   updateMeetup(input: MeetupInput!): Meetup
   updatePost(input: PostInput!): Post
@@ -90,6 +96,14 @@ type Folder {
 type Guest {
   name: String
   phone: String
+}
+
+type Handover {
+  giver: Party
+  taker: Party
+  status: HandoverStatus
+  handoverId: Long
+  label: String
 }
 
 type Invite {
@@ -136,6 +150,12 @@ type MeetupTable {
   meetupMeetupId: Long
   tableNo: String
   spot: String
+}
+
+type Party {
+  phone: String
+  email: String
+  city: String
 }
 
 type Post {
@@ -267,6 +287,25 @@ input GuestInput {
   phone: String
 }
 
+input HandoverInput {
+  giver: PartyInput
+  taker: PartyInput
+  status: HandoverStatus
+  handoverId: Long
+  label: String
+}
+
+input HandoverSrchInput {
+  status: HandoverStatus
+  handoverId: Long
+  label: String
+  sortCode: String
+  pageNumber: Int
+  pageSize: Int
+  sortColumn: String
+  sortAscending: Boolean
+}
+
 input InviteInput {
   guest: GuestInput
   topics: [InviteTopicInput]
@@ -337,6 +376,12 @@ input MeetupTableInput {
   meetupMeetupId: Long
   tableNo: String
   spot: String
+}
+
+input PartyInput {
+  phone: String
+  email: String
+  city: String
 }
 
 input PostInput {
@@ -468,6 +513,11 @@ enum CommentStatus {
   HIDDEN
 }
 
+enum HandoverStatus {
+  PLANNED
+  DONE
+}
+
 enum InviteStatus {
   SENT
   ACCEPTED
@@ -501,6 +551,14 @@ type CommentPage {
 
 type FolderPage {
   content: [Folder]
+  totalElements: Long
+  totalPages: Int
+  number: Int
+  size: Int
+}
+
+type HandoverPage {
+  content: [Handover]
   totalElements: Long
   totalPages: Int
   number: Int

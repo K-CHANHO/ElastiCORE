@@ -160,6 +160,17 @@ entities:
       name: string(50) @Column(name = "name", length = 50)
       phone: string(20) @Column(name = "phone", length = 20)
 
+  Handover:
+    meta: entity @java(io.elasticore.sample.ddd.board.domain.model.Handover)
+    table: brd_handover
+    java: io.elasticore.sample.ddd.board.domain.model.Handover
+    fields:
+      handoverId: Long @Column(name = "handover_id") @Id @GeneratedValue
+      label: string(50) @Column(name = "label", length = 50)
+      giver: Party @Embedded
+      taker: Party @Embedded
+      status: string(3) @Column(name = "status", length = 3) -- 후보값( PLN=Planned, DON=Done)
+
   Invite:
     meta: entity @java(io.elasticore.sample.ddd.board.domain.model.Invite)
     table: brd_invite
@@ -283,6 +294,15 @@ entities:
       quantity: Integer @Column(name = "quantity")
       unitPrice: BigDecimal @Column(name = "unit_price")
       discount: BigDecimal @Column(name = "discount")
+
+  Party:
+    meta: entity @embeddable @java(io.elasticore.sample.ddd.board.domain.model.Party)
+    table: brd_party
+    java: io.elasticore.sample.ddd.board.domain.model.Party
+    fields:
+      phone: string(20) @Column(name = "phone", length = 147)
+      email: string(100) @Column(name = "email", length = 575)
+      city: string(30) @Column(name = "city", length = 30)
 
   Post:
     meta: entity @java(io.elasticore.sample.ddd.board.domain.model.Post)
@@ -539,6 +559,15 @@ enumeration:
       DUE: DUE,Due
       PAID: PAD,Paid
       REFUNDED: REF,Refunded
+
+  HandoverStatus:
+    meta: enum
+    fields:
+      code: string(3) @Column(name = "code", length = 3)
+      label: string(20) @Column(name = "label", length = 20)
+    enum:
+      PLANNED: PLN,Planned
+      DONE: DON,Done
 
   InviteStatus:
     meta: enum

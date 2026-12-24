@@ -304,7 +304,7 @@ public class SortablePathsTest {
 
     /**
      * Where the run puts value objects in DTOs, a part of the embedded value sorts - not a @writeonly one, nor an
-     * encrypted one (the build refuses @encrypt on a value object; the list leaves it out all the same).
+     * encrypted one (doorCode).
      */
     @Test
     public void anEmbeddedValueTheDtoCarriesSortsByItsShownParts() {
@@ -342,6 +342,45 @@ public class SortablePathsTest {
         assertTrue(
                 warned.get(0).contains("@sort(mobile-) of SpOrder orders by mobile, which is kept encrypted"),
                 warned.toString());
+    }
+
+    /**
+     * A default order by a part of a value object that is encrypted ({@code address.doorCode}), or by the whole value
+     * that holds one ({@code address}), is said as the entity's own encrypted value is; a part that is not
+     * (address.city) is not.
+     */
+    @Test
+    public void aDefaultOrderByAnEncryptedPartOfAValueObjectIsSaid() {
+        SpecFactory.valueObjectsInDto(true);
+        List<String> expected = new ArrayList<String>(AUTO_SHOWN);
+        expected.add("address.city");
+        expected.add("address.doorCode");
+        expected.add("nowhere.doorCode");
+        expected.add("address.nowhere");
+        expected.add("address");
+        expected.add("address.gateCode");
+        String order = "address.city+, address.doorCode-, nowhere.doorCode, address.nowhere, address, address.gateCode";
+        assertSame(expected, SortablePaths.of(entity(auto, "SpOrder"), auto, order));
+        List<String> warned = warnings();
+        assertEquals(2, warned.size(), warned.toString());
+        assertTrue(
+                warned.get(0)
+                        .contains(
+                                "@sort(" + order + ") of SpOrder orders by address.doorCode, which is kept encrypted"),
+                warned.toString());
+        assertTrue(
+                warned.get(1).contains("@sort(" + order + ") of SpOrder orders by address, which is kept encrypted"),
+                warned.toString());
+    }
+
+    /** A whole value object with no encrypted part (address) is no concern of the warning; the entity's own encrypted value is. */
+    @Test
+    public void aDefaultOrderByAValueObjectWithNoEncryptedPartIsNotSaid() {
+        SpecFactory.valueObjectsInDto(true);
+        SortablePaths.of(entity(declared, "SbOrder"), declared, "address, serialNo");
+        List<String> warned = warnings();
+        assertEquals(1, warned.size(), warned.toString());
+        assertTrue(warned.get(0).contains("orders by serialNo, which is kept encrypted"), warned.toString());
     }
 
     /** A row's own search: its key, its shown values and its relation's key. */

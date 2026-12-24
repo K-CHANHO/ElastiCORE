@@ -442,6 +442,39 @@ datasets:
     nonportable_extensions:
       - vendor_name: ELASTICORE
         data: {"entity": "SurveyOption", "domain": "board"}
+  - name: Handover
+    source: brd_handover
+    primary_key: [handover_id]
+    fields:
+      - name: handover_id
+        expression:
+          sql: "handover_id"
+        datatype: Integer
+      - name: label
+        expression:
+          sql: "label"
+        datatype: String
+      - name: city
+        expression:
+          sql: "city"
+        datatype: String
+        description: "giver.city"
+      - name: taker_city
+        expression:
+          sql: "taker_city"
+        datatype: String
+        description: "taker.city"
+      - name: status
+        expression:
+          sql: "status"
+        datatype: String
+        ai_context: "Codes: PLN = Planned, DON = Done"
+        nonportable_extensions:
+          - vendor_name: ELASTICORE
+            data: {"lifecycle": true, "enumeration": "HandoverStatus", "codes": {"PLN": "Planned", "DON": "Done"}}
+    nonportable_extensions:
+      - vendor_name: ELASTICORE
+        data: {"entity": "Handover", "domain": "board", "states": {"status": {"initial": "PLANNED", "complete": "PLANNED -> DONE"}}, "omitted_columns": ["phone", "email", "taker_phone", "taker_email"]}
   - name: StatusCode
     source: cat_status_code
     primary_key: [code]
