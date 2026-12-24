@@ -19,6 +19,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -1950,6 +1951,237 @@ public class ContractTestsTest {
         run(readOnly, "hexagonal", "java");
         assertTrue(method(read(readOnly, "src/test/java/com/acme/shop/DealContractTest.java"), "updateRefusesAVisitor")
                 .contains("readAsTheSystem(reading(DEAL, id))"));
+    }
+
+    /** The ACCESS model with the entity's meta line changed: what is left out of its API, and how. */
+    private static String accessServing(String meta) {
+        return ACCESS.replace(
+                "@expose(20) @owner(staffId) @access(read=owner|MANAGER",
+                meta + " @owner(staffId) @access(read=owner|MANAGER");
+    }
+
+    private static final String[] READ_TESTS = {
+        "readLetsInAUserOnTheirRow", "readLetsInAManager", "readRefusesAVisitor", "readRefusesAUserOnAnothersRow"
+    };
+
+    private static final String[] SEARCH_TESTS = {
+        "searchLetsInAUserOnTheirRow",
+        "searchLetsInAManager",
+        "searchHidesAnothersRowFromAUser",
+        "searchRefusesAVisitor"
+    };
+
+    private static void assertWritten(String t, boolean written, String... names) {
+        for (String name : names) {
+            assertEquals(
+                    written, t.contains("void " + name + "()") || t.contains("fun " + name + "()"), name + ":\n" + t);
+        }
+    }
+
+    /**
+     * The tests of @access send what the controller serves: a read that @restExclude leaves out is not sent, as one
+     * that @expose(methods) leaves out is not - a refused caller would meet 405, a caller let in would be skipped.
+     * The search and the other operations are written as before.
+     */
+    @Test
+    public void noReadIsTestedWhereRestExcludeLeavesTheReadOut() throws Exception {
+        for (String meta : new String[] {
+            "@expose(20) @restExclude(read)", "@expose(pageSize=20, methods=\"create,search,update,delete\")"
+        }) {
+            File project = project(accessServing(meta), "contract");
+            run(project, "hexagonal", "java");
+            String t = read(project, "src/test/java/com/acme/shop/DealContractTest.java");
+            assertWritten(t, false, READ_TESTS);
+            assertWritten(t, true, SEARCH_TESTS);
+            assertWritten(t, true, "createLetsInAUser", "updateRefusesAVisitor", "deleteRefusesAVisitor");
+            File kotlin = project(accessServing(meta), "contract");
+            run(kotlin, "hexagonal", "kotlin");
+            String k = read(kotlin, "src/test/kotlin/com/acme/shop/DealContractTest.kt");
+            assertWritten(k, false, READ_TESTS);
+            assertWritten(k, true, SEARCH_TESTS);
+        }
+    }
+
+    /** The same for the search: no search test is written, the read tests are. */
+    @Test
+    public void noSearchIsTestedWhereRestExcludeLeavesTheSearchOut() throws Exception {
+        for (String meta : new String[] {
+            "@expose(20) @restExclude(search)", "@expose(pageSize=20, methods=\"create,read,update,delete\")"
+        }) {
+            File project = project(accessServing(meta), "contract");
+            run(project, "hexagonal", "java");
+            String t = read(project, "src/test/java/com/acme/shop/DealContractTest.java");
+            assertWritten(t, false, SEARCH_TESTS);
+            assertWritten(t, true, READ_TESTS);
+            File kotlin = project(accessServing(meta), "contract");
+            run(kotlin, "hexagonal", "kotlin");
+            String k = read(kotlin, "src/test/kotlin/com/acme/shop/DealContractTest.kt");
+            assertWritten(k, false, SEARCH_TESTS);
+            assertWritten(k, true, READ_TESTS);
+        }
+    }
+
+    /** Neither read nor search left in: no test of either, and the writes are still tested. */
+    @Test
+    public void neitherReadNorSearchIsTestedWhereRestExcludeLeavesBothOut() throws Exception {
+        File project = project(accessServing("@expose(20) @restExclude(read, search)"), "contract");
+        run(project, "hexagonal", "java");
+        String t = read(project, "src/test/java/com/acme/shop/DealContractTest.java");
+        assertWritten(t, false, READ_TESTS);
+        assertWritten(t, false, SEARCH_TESTS);
+        assertWritten(t, true, "createLetsInAUser", "updateRefusesAVisitor", "deleteRefusesAVisitor");
+        File kotlin = project(accessServing("@expose(20) @restExclude(read, search)"), "contract");
+        run(kotlin, "hexagonal", "kotlin");
+        String k = read(kotlin, "src/test/kotlin/com/acme/shop/DealContractTest.kt");
+        assertWritten(k, false, READ_TESTS);
+        assertWritten(k, false, SEARCH_TESTS);
+        assertWritten(k, true, "createLetsInAUser", "updateRefusesAVisitor", "deleteRefusesAVisitor");
+    }
+
+    /**
+     * The checks of @Mask and @encrypt that read or search follow what the controller serves: no check reads
+     * the answer of a read @restExclude leaves out, none finds a row by a search it leaves out; each says so.
+     */
+    @Test
+    public void maskAndEncryptChecksSkipAReadOrSearchThatRestExcludeLeavesOut() throws Exception {
+        String noRead = PRIVATE.replace("@expose(20)", "@expose(20) @restExclude(read)");
+        File project = project(noRead, "contract", "jpa", MASKS);
+        String log = run(project, "hexagonal", "java");
+        String t = read(project, "src/test/java/com/acme/shop/MemberContractTest.java");
+        assertTrue(
+                log.contains("Member.email @Mask: its API takes no read (@restExclude), so no answer of a row is read"),
+                log);
+        assertFalse(t.contains("emailIsShownMasked"), t);
+        assertTrue(t.contains("void emailSentBackMaskedKeepsTheStoredValue()"), t);
+        // Encrypted, not masked: the column is checked, the read's answer is not.
+        assertTrue(method(t, "ssnIsStoredEncrypted").contains("assertEncrypted("), t);
+        assertFalse(method(t, "ssnIsStoredEncrypted").contains("read(MEMBER, id)"), t);
+        assertTrue(t.contains("void phoneIsFoundByItsValue()"), t);
+
+        String noSearch = PRIVATE.replace("@expose(20)", "@expose(20) @restExclude(search)");
+        File other = project(noSearch, "contract", "jpa", MASKS);
+        run(other, "hexagonal", "java");
+        String o = read(other, "src/test/java/com/acme/shop/MemberContractTest.java");
+        assertFalse(o.contains("phoneIsFoundByItsValue"), o);
+        assertFalse(method(o, "emailIsShownMasked").contains("search("), o);
+        assertTrue(method(o, "emailIsShownMasked").contains("assertMasked(read(MEMBER, id)"), o);
+        assertFalse(method(o, "phoneSentBackMaskedKeepsTheStoredValue").contains("search("), o);
+
+        // Kotlin: which tests are written.
+        File kotlinNoRead = project(noRead, "contract", "jpa", MASKS);
+        run(kotlinNoRead, "hexagonal", "kotlin");
+        String kr = read(kotlinNoRead, "src/test/kotlin/com/acme/shop/MemberContractTest.kt");
+        assertFalse(kr.contains("emailIsShownMasked"), kr);
+        assertTrue(kr.contains("fun emailSentBackMaskedKeepsTheStoredValue()"), kr);
+        assertFalse(method(kr, "ssnIsStoredEncrypted").contains("read(MEMBER, id)"), kr);
+        File kotlinNoSearch = project(noSearch, "contract", "jpa", MASKS);
+        run(kotlinNoSearch, "hexagonal", "kotlin");
+        String ks = read(kotlinNoSearch, "src/test/kotlin/com/acme/shop/MemberContractTest.kt");
+        assertFalse(ks.contains("phoneIsFoundByItsValue"), ks);
+        assertFalse(method(ks, "emailIsShownMasked").contains("search("), ks);
+    }
+
+    /**
+     * A field masked in lists only is checked in the export, which needs the create and the export alone: it is
+     * written where @restExclude (or @expose(methods)) leaves the read out, and the read check is skipped, saying why.
+     */
+    @Test
+    public void aListScopeMaskIsTestedInTheExportWhereTheReadIsLeftOut() throws Exception {
+        String restExcluded = MASKED_OPTIONS.replace("@root @editable", "@root @editable @restExclude(read)");
+        String methods = MASKED_OPTIONS.replace("methods=\"create,read,search", "methods=\"create,search");
+        assertNotEquals(MASKED_OPTIONS, restExcluded);
+        assertNotEquals(MASKED_OPTIONS, methods);
+        for (String model : new String[] {restExcluded, methods}) {
+            File project = project(model, "contract", "jpa", MASK_OPTIONS);
+            String log = run(project, "hexagonal", "java");
+            String t = read(project, "src/test/java/com/acme/shop/ContactContractTest.java");
+            assertFalse(t.contains("telIsMaskedInListsOnly"), t);
+            assertTrue(method(t, "telIsExportedMasked").contains("assertExportedMasked(exportOf(CONTACT, export)"), t);
+            assertTrue(read(project, "src/test/java/com/acme/shop/ShopContractSupport.java")
+                    .contains("assertExportedMasked"));
+            assertTrue(
+                    log.contains("Contact.tel @Mask: its API takes no read ("
+                            + (model.equals(restExcluded) ? "@restExclude" : "@expose methods")
+                            + "), so no answer of a row is read"),
+                    log);
+            File kotlin = project(model, "contract", "jpa", MASK_OPTIONS);
+            run(kotlin, "hexagonal", "kotlin");
+            String k = read(kotlin, "src/test/kotlin/com/acme/shop/ContactContractTest.kt");
+            assertFalse(k.contains("telIsMaskedInListsOnly"), k);
+            assertTrue(method(k, "telIsExportedMasked").contains("assertExportedMasked(exportOf(CONTACT, export)"), k);
+        }
+    }
+
+    /**
+     * A masked and encrypted field kept in a parent's table is not read past the application: the masked text sent
+     * back is checked by a search by its value - where the controller serves a search.
+     */
+    @Test
+    public void aMaskedTextSentBackIsFoundBySearchOnlyWhereTheControllerServesTheSearch() throws Exception {
+        String model = String.join(
+                "\n",
+                "entity:",
+                "  Vault:",
+                "    meta: entity @abstract",
+                "    fields:",
+                "      phone: string(20) @encrypt(digits) @s(eq) @env:maskphone",
+                "",
+                "  Member:",
+                "    meta: entity @root @editable @expose(20) @extend(Vault)",
+                "    fields:",
+                "      memberId: long @id @sequence",
+                "      name:     string(30)!",
+                "");
+        File served = project(model, "contract", "jpa", MASKS);
+        String log = run(served, "hexagonal", "java");
+        String t = read(served, "src/test/java/com/acme/shop/MemberContractTest.java");
+        assertTrue(t.contains("void phoneSentBackMaskedKeepsTheStoredValue()"), log + t);
+        File excluded =
+                project(model.replace("@expose(20)", "@expose(20) @restExclude(search)"), "contract", "jpa", MASKS);
+        String excludedLog = run(excluded, "hexagonal", "java");
+        String x = read(excluded, "src/test/java/com/acme/shop/MemberContractTest.java");
+        assertFalse(x.contains("phoneSentBackMasked"), x);
+        assertTrue(
+                excludedLog.contains(
+                        "Member.phone @Mask sent back: it is inherited, and the generator does not name the"
+                                + " table it is kept in, and no search finds the row by its value"),
+                excludedLog);
+        File kotlinServed = project(model, "contract", "jpa", MASKS);
+        run(kotlinServed, "hexagonal", "kotlin");
+        assertTrue(read(kotlinServed, "src/test/kotlin/com/acme/shop/MemberContractTest.kt")
+                .contains("fun phoneSentBackMaskedKeepsTheStoredValue()"));
+        File kotlinExcluded =
+                project(model.replace("@expose(20)", "@expose(20) @restExclude(search)"), "contract", "jpa", MASKS);
+        run(kotlinExcluded, "hexagonal", "kotlin");
+        assertFalse(read(kotlinExcluded, "src/test/kotlin/com/acme/shop/MemberContractTest.kt")
+                .contains("phoneSentBackMasked"));
+    }
+
+    /** The export is compared with the search only where the controller serves the search. */
+    @Test
+    public void theExportIsNotComparedWithASearchThatRestExcludeLeavesOut() throws Exception {
+        String model = EXPORT.replace(
+                "  Deal:\n    meta: entity @root @editable @expose(pageSize=20, methods=\"create,read,search,update,delete,export\")",
+                "  Deal:\n    meta: entity @root @editable @restExclude(search)"
+                        + " @expose(pageSize=20, methods=\"create,read,search,update,delete,export\")");
+        assertNotEquals(EXPORT, model);
+        File project = project(model, "contract");
+        String log = run(project, "hexagonal", "java");
+        String t = read(project, "src/test/java/com/acme/shop/DealContractTest.java");
+        assertFalse(t.contains("exportHoldsTheSearchsRowsInItsOrder"), t);
+        // The export takes the search's body whether or not POST .../search is served: it is narrowed to the rows.
+        assertTrue(
+                method(t, "exportAboveMaxRowsIsRefusedBeforeAnythingIsWritten").contains("\"search\""), t);
+        assertTrue(t.contains("void exportAboveMaxRowsIsRefusedBeforeAnythingIsWritten()"), t);
+        assertTrue(
+                log.contains("Deal export: its API takes no search (@restExclude), so the file is not"
+                        + " compared with one"),
+                log);
+        File kotlin = project(model, "contract");
+        run(kotlin, "hexagonal", "kotlin");
+        String k = read(kotlin, "src/test/kotlin/com/acme/shop/DealContractTest.kt");
+        assertFalse(k.contains("exportHoldsTheSearchsRowsInItsOrder"), k);
+        assertTrue(k.contains("fun exportAboveMaxRowsIsRefusedBeforeAnythingIsWritten()"), k);
     }
 
     /**
