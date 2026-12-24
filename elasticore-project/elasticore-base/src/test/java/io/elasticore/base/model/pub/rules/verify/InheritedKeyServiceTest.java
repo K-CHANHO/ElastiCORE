@@ -11,6 +11,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -153,10 +155,26 @@ public class InheritedKeyServiceTest {
 
     /**
      * Fields a request must not write as it likes - a password, a field of the administrator's, the owner - held by the
-     * parent, beside the key in Kid's parent and without it in Twin's (Twin has the key of its own).
+     * parent, beside the key in Kid's parent and without it in Twin's (Twin has the key of its own). A member signs
+     * in, so the contract tests hold the @access cases.
      */
     private static final String GUARDED = lines(
+            "enumeration:",
+            "  MemberRole:",
+            "    meta: enum @db(code) @json(code)",
+            "    fields:",
+            "      code: string(10) @code",
+            "    enum:",
+            "      USER: USER",
+            "      ADMIN: ADMIN",
             "entity:",
+            "  Member:",
+            "    meta: entity @expose(20) @signin @access(read=user, create=public, update=admin, delete=admin)",
+            "    fields:",
+            "      memberId: long @id @sequence",
+            "      email: string(100)! @login @unique",
+            "      secret: string(255)! @password",
+            "      role: MemberRole @default(MemberRole.USER) @access(admin)",
             "  Guard:",
             "    meta: entity @abstract",
             "    fields:",
@@ -182,7 +200,10 @@ public class InheritedKeyServiceTest {
             "    fields:",
             "      label: string(50) @search(like)");
 
-    /** The member of the sign-in: its key in the abstract parent (name = Kid) or of its own (name = Twin). */
+    /**
+     * The member of the sign-in: its key in the abstract parent (name = Kid) or of its own (name = Twin), declared
+     * last, where an inherited key comes. The key is a string the request gives, which the sign-in check warns of.
+     */
     private static String signIn(String name, boolean inherited) {
         return lines(
                 "enumeration:",
@@ -197,17 +218,17 @@ public class InheritedKeyServiceTest {
                 "  Frame:",
                 "    meta: entity @abstract",
                 "    fields:",
-                "      memberId: long @id @sequence",
+                "      memberId: string(20) @id",
                 "  " + name + ":",
-                "    meta: entity @expose(20) @signin(refresh=request) @owner(memberId)"
+                "    meta: entity @expose(20) @signin(refresh=request)"
                         + (inherited ? " @extend(Frame)" : "")
-                        + " @access(read=owner, create=public, update=owner, delete=owner)",
+                        + " @access(read=user, create=public, update=admin, delete=admin)",
                 "    fields:",
-                inherited ? "      # the key is Frame's" : "      memberId: long @id @sequence",
                 "      email: string(100)! @login @unique",
                 "      secret: string(255)! @password",
                 "      role: MemberRole @default(MemberRole.USER) @access(admin)",
-                "      nick: string(30) @search(like)");
+                "      nick: string(30) @search(like)",
+                inherited ? "      # the key is Frame's" : "      memberId: string(20) @id");
     }
 
     /** A Note that needs a Tag (served by the key it inherits) and a command that moves it to another Tag. */
@@ -384,6 +405,16 @@ public class InheritedKeyServiceTest {
         Run mybatis = run(REPOSITORY_ONLY, "java", "layered", "mybatis", "");
         assertContains(mybatis.log, "[Memo] @repository is not written under mode: mybatis yet");
         assertFalse(mybatis.log.contains("[Memo] @repository gives it"), mybatis.log);
+        // Its advice, @service, gives such a child no repository over MyBatis either.
+        assertContains(
+                run(
+                                REPOSITORY_ONLY.replace("@repository @extend", "@service @extend"),
+                                "java",
+                                "layered",
+                                "mybatis",
+                                "")
+                        .log,
+                "[Memo] @service gives it no repository, service or controller over mode: mybatis");
         assertTrue(run(REPOSITORY_ONLY, "java", "layered", "jpa", "")
                 .file("CrmRepositoryHelper.java")
                 .contains("MemoRepository"));
@@ -419,7 +450,7 @@ public class InheritedKeyServiceTest {
                 Run run = run(TWINS, language, architecture, "jpa", "");
                 String twinService = run.file("TwinCoreService" + extension);
                 for (String check : checks) assertContains(twinService, check);
-                sameButForTheName(mode, run, run, extension, architecture, false);
+                sameButForTheName(mode, run, run, extension, architecture);
             }
         }
     }
@@ -453,14 +484,19 @@ public class InheritedKeyServiceTest {
                 for (String guard : "java".equals(language) ? javaGuards : kotlinGuards) {
                     assertContains(twinService, guard);
                 }
-                sameButForTheName(mode, run, run, extension, architecture, true);
+                // The member signs in, so the contract tests hold the @access cases, not only the length tests.
+                assertContains(
+                        run.file("TwinContractTest" + extension), "read=owner: a USER is let in on a row of theirs");
+                sameButForTheName(mode, run, run, extension, architecture, "ContractTest");
             }
         }
     }
 
     /**
-     * The sign-in of a member whose key is its parent's is the sign-in of a member with a key of its own: its check
-     * (the warning about a key of 'me') and its endpoint, with the session refreshed by each request.
+     * The sign-in of a member whose key is its parent's is the sign-in of a member with a key of its own. The key is a
+     * string the request gives, so the check has something to say. Compared, Kid's as Twin's but for the name: the
+     * CoreService, the service, the controller (the sign-in endpoint), the session refresh of @signin(refresh=request),
+     * the architecture's parts, the contract tests, and the warning of the check about a row keyed 'me'.
      */
     @Test
     public void aSignInChildWorksAsATwinOfItsOwnKeyDoes() throws Exception {
@@ -473,23 +509,25 @@ public class InheritedKeyServiceTest {
                 Run kid = run(signIn("Kid", true), language, architecture, "jpa", config);
                 assertContains(twin.file("TwinController" + extension), "signIn");
                 assertContains(twin.file("TwinSessionRefresh" + extension), "Refresh");
-                sameButForTheName(mode, twin, kid, extension, architecture, true);
-                assertEquals(
-                        said(twin.log, "Twin"), said(kid.log, "Kid").replace("Kid", "Twin"), mode + ": what they said");
+                assertContains(twin.file("TwinContractTest" + extension), "delete=admin: a visitor is refused");
+                sameButForTheName(mode, twin, kid, extension, architecture, "ContractTest", "SessionRefresh");
+                String twinSaid = said(twin.log, "Twin");
+                assertContains(twinSaid, "a row keyed 'me'");
+                assertEquals(twinSaid, said(kid.log, "Kid").replace("Kid", "Twin"), mode + ": what they said");
             }
         }
     }
 
-    /** The warnings a generation printed about the entity. */
+    /** The warnings a generation printed about the entity: the lines with "] Name:", as "[Crm] Name: ...". */
     private static String said(String log, String name) {
         return Stream.of(log.split("\n"))
-                .filter(line -> line.contains("[" + name))
+                .filter(line -> line.contains("] " + name + ":"))
                 .collect(Collectors.joining("\n"));
     }
 
     /** What serves the entity: Kid's is Twin's but for the entity's name (the twin's run, the child's run). */
     private static void sameButForTheName(
-            String mode, Run twinRun, Run kidRun, String extension, String architecture, boolean contractTest)
+            String mode, Run twinRun, Run kidRun, String extension, String architecture, String... moreParts)
             throws IOException {
         List<String> served = new ArrayList<String>();
         served.add("CoreService");
@@ -501,24 +539,42 @@ public class InheritedKeyServiceTest {
             served.add("RepositoryPort");
         }
         if ("hexagonal".equals(architecture)) served.add("UseCase");
-        if (contractTest) served.add("ContractTest");
+        served.addAll(Arrays.asList(moreParts));
         for (String part : served) {
             String twinText = twinRun.file("Twin" + part + extension);
             String kidText = kidRun.file("Kid" + part + extension)
                     .replace("Kid", "Twin")
                     .replace("kid", "twin")
                     .replace("KID", "TWIN");
-            // The contract tests follow the order of the fields, and an inherited key comes after the entity's own.
+            String message = mode + ": Kid" + part + " is not Twin" + part + " with the name changed";
             if (part.equals("ContractTest")) {
-                twinText = sortedLines(twinText);
-                kidText = sortedLines(kidText);
+                assertSameTestMethods(twinText, kidText, message);
+            } else {
+                assertEquals(twinText, kidText, message);
             }
-            assertEquals(twinText, kidText, mode + ": Kid" + part + " is not Twin" + part + " with the name changed");
         }
     }
 
-    private static String sortedLines(String text) {
-        return Stream.of(text.split("\n")).sorted().collect(Collectors.joining("\n"));
+    /**
+     * The contract tests of the two are the same, each test method whole, but for the order of the methods: they
+     * follow the order of the fields, and an inherited key comes after the entity's own. A case that moved from one
+     * method into another, or that one has twice, is found. What comes before the first test is the same text.
+     */
+    private static void assertSameTestMethods(String twinText, String kidText, String message) {
+        List<String> twinMethods = testMethods(twinText);
+        List<String> kidMethods = testMethods(kidText);
+        assertEquals(twinMethods.remove(0), kidMethods.remove(0), message + " (before the first test)");
+        Collections.sort(twinMethods);
+        Collections.sort(kidMethods);
+        assertEquals(twinMethods, kidMethods, message);
+    }
+
+    /** The text before the first @Test, then each @Test method as it is written (the class's closing brace left out). */
+    private static List<String> testMethods(String text) {
+        String withoutClosingBrace = text.replaceFirst("\\}\\s*$", "");
+        List<String> methods = new ArrayList<String>();
+        for (String method : withoutClosingBrace.split("(?m)^(?=    @Test$)")) methods.add(method.trim());
+        return methods;
     }
 
     /** The generated service test of the child (testCode: "true", Kotlin) addresses its rows by the key it inherits. */
@@ -530,8 +586,6 @@ public class InheritedKeyServiceTest {
         assertContains(test, "val memoId = \"SampleMemo\"");
         assertContains(test, "service.findById(memoId)");
         assertContains(test, "Sort.by(Sort.Direction.ASC, \"MemoId\")");
-        // The 2.x-compatible output serves no such child, so it has no test of one.
-        assertFalse(run(PLAIN, "kotlin", "layered", "jpa", config, true).has("MemoServiceTest.kt"), "compatible");
     }
 
     /**
@@ -565,6 +619,30 @@ public class InheritedKeyServiceTest {
                 lines("    testCode: contract"));
         assertContains(run.log, "Note: tag: it needs a Tag, which the API does not create");
         assertFalse(run.has("NoteContractTest.java"), "NoteContractTest.java");
+    }
+
+    /**
+     * A child whose search answers with a @searchResult DTO that shows no key: the rows of its export cannot be told
+     * apart, and the contract tests say so by the key the child inherits, without a test of the export.
+     */
+    @Test
+    public void aSearchAnswerWithoutTheInheritedKeyIsSaidByTheContractTests() throws Exception {
+        String model = PLAIN.replace(
+                        "meta: entity @expose @extend(Keyed)",
+                        "meta: entity @expose(20, methods=\"create,read,search,update,delete,export\") @extend(Keyed)")
+                + lines(
+                        "dto:",
+                        "  MemoRow:",
+                        "    meta: dto @searchResult(entity=Memo)",
+                        "    fields:",
+                        "      memoId: --");
+        Run run = run(model, "java", "layered", "jpa", lines("    testCode: contract"));
+        assertEquals(0, run.exit, run.log);
+        assertContains(run.file("MemoController.java"), "/export");
+        assertFalse(run.file("MemoContractTest.java").contains("export"), "the export is not tested");
+        assertContains(
+                run.file("CrmContractSupport.java"),
+                "Memo export: its search answers with MemoRow, which shows no memoId to tell the rows of the file by");
     }
 
     // ------------------------------------------------------------------
@@ -611,13 +689,6 @@ public class InheritedKeyServiceTest {
 
     private static Run run(String model, String language, String architecture, String mode, String config)
             throws Exception {
-        return run(model, language, architecture, mode, config, false);
-    }
-
-    /** As above; compatible = the 2.x-compatible output instead of the 3.0 code. */
-    private static Run run(
-            String model, String language, String architecture, String mode, String config, boolean compatible)
-            throws Exception {
         Path project = Files.createTempDirectory("elcore-inherited-key-service");
         projects.add(project);
         Path domain = project.resolve("src/main/resources/blueprint/crm");
@@ -648,7 +719,7 @@ public class InheritedKeyServiceTest {
                 System.setProperty("elasticore.rules.ts", "true");
             } else {
                 System.setProperty("elasticore.language", language);
-                System.setProperty(compatible ? "elasticore.rules.v2" : "elasticore.rules.v3", "true");
+                System.setProperty("elasticore.rules.v3", "true");
             }
             System.setOut(new PrintStream(log, true, "UTF-8"));
             exit = RulesGenRunner.run(new String[0]);

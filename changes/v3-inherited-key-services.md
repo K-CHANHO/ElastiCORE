@@ -14,25 +14,26 @@
 - MyBatis and MongoDB read and write a row by a key of the entity's own, and still serve no such child. A DSL warning
   now names it: `[Memo] @expose gives it no repository, service or controller over mode: mongo: its key memoId is
   Keyed's - declare the key in Memo itself, or keep this domain on JPA.` With `@repository` alone the same line names
-  it over MongoDB, and over MyBatis the warning that `@repository` is not written there yet does. MyBatis goes on
-  refusing a child whose parent has a table of its own. A subclass of an `@abstract(entity)` is served through its
-  root, as before.
+  it over MongoDB, and over MyBatis the warning that `@repository` is not written there yet does (a child with
+  `@repository` alone has no repository over MyBatis, and `@service` does not give it one). MyBatis goes on refusing a
+  child whose parent has a table of its own. A subclass of an `@abstract(entity)` is served through its root, as
+  before.
 - What stays: an entity with a key of its own generates what it did, in every mode.
 - Not covered: under `ddd` and `hexagonal` a child of a root that has a class of its own (`CompanyBase`) did not
   compile before and does not now - the mapper calls the root's protected setters. A child of an `@abstract` parent
   or of a composite-key entity does.
-- Checked: `InheritedKeyServiceTest` (twelve tests, all fail without the fix). Three of them compare the child with a
+- Checked: `InheritedKeyServiceTest` (thirteen tests, all fail without the fix). Three of them compare the child with a
   twin that has the key of its own, in Java and Kotlin, `layered`, `ddd` and `hexagonal`: its CoreService, service,
   controller, use case, ports and adapter, and its contract tests, are the twin's but for the name - with `@access`,
   `@owner` and a state command; with a password, a field of the administrator's and the owner held by the parent; and
-  with a sign-in whose key is the parent's. A service test and the contract tests of a row that needs the child are
-  checked for the key the child inherits. Five models - an `@extend` child over JOINED tables, a `@rollup` child, a
-  child of a composite key, of an `@abstract` parent with `@deleted`, and one with `@access` and `states:` - were
-  generated before and after, in Java and Kotlin, `layered`, `ddd` and `hexagonal`, over JPA, MyBatis and MongoDB, and
-  as the client: no file of another entity changes, only the domain's own that list what is served (the repository
-  helper; the contract tests' support class, the schema and message files where asked for). The pet store sample with
-  such a child and its twin added (hexagonal, Spring Boot 4, H2) passes its 243 tests, the 17 contract tests of each
-  included.
+  with a sign-in whose key is the parent's. A service test, the contract tests of a row that needs the child and those
+  of a search that answers without the key are checked for the key the child inherits. Five models - an `@extend`
+  child over JOINED tables, a `@rollup` child, a child of a composite key, of an `@abstract` parent with `@deleted`,
+  and one with `@access` and `states:` - were generated before and after, in Java and Kotlin, `layered`, `ddd` and
+  `hexagonal`, over JPA, MyBatis and MongoDB, and as the client: no file of another entity changes, only the domain's
+  own that list what is served (the repository helper; the contract tests' support class, the schema and message files
+  where asked for). The pet store sample with such a child and its twin added (hexagonal, Spring Boot 4, H2) passes
+  its 247 tests, the 19 contract tests of each included (the export too).
 - Files: `EntitySpec` (`servedKey`), `RulesGenRunner`, the service, repository, controller, port, GraphQL, client,
   contract-test and schema rules; annotation and rule guides; tests `InheritedKeyServiceTest`, `InheritedKeyTest`,
   `RepositoryHelperTest`.
