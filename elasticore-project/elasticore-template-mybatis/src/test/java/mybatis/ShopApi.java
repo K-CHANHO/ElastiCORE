@@ -53,6 +53,9 @@ public abstract class ShopApi {
     @Autowired
     MyBatisSampleApp.StatementCounter statements;
 
+    @Autowired
+    io.elasticore.sample.mybatis.shop.application.HandoverService handovers;
+
     // ---- one row and the rows it points at -----------------------------------
 
     @Test
@@ -420,6 +423,162 @@ public abstract class ShopApi {
                 .content("[{\"gadgetId\":" + id + ",\"name\":\"Sealed\",\"serialNo\":\"" + serial + "8\"}]"), 200);
         assertEquals(0, total("gadget", "{\"serialNo\":\"" + dashed + "\"}"));
         assertEquals(1, total("gadget", "{\"serialNo\":\"" + serial + "8\"}"));
+    }
+
+    /**
+     * Issue 554: Handover.giver and Handover.taker are one value object, Party, embedded twice - the second under the
+     * prefix @embedded(taker) - whose phone and e-mail are @encrypt. Each write there is - a create, a PUT, PUT /batch
+     * and an update by condition - leaves v1: ciphertext in all four columns, the plain city as it is, and the API
+     * answers the values; the columns are as long as the ciphertext of the declared length; neither a search, the
+     * export nor a sort takes an encrypted field of the value.
+     */
+    @Test
+    public void anEncryptedFieldOfAValueObjectIsKeptEncryptedInBothColumns() throws Exception {
+        String tag = unique();
+        // The same values in both: the stored texts still differ.
+        String giver = party("010-1000-0001", "giver@example.com", "Seoul");
+        String taker = party("010-1000-0001", "giver@example.com", "Busan");
+        long id = id(create("handover", "{\"label\":\"" + tag + "\",\"giver\":" + giver + ",\"taker\":" + taker + "}"),
+                "handoverId");
+        assertPartiesHold(id, "010-1000-0001", "giver@example.com", "Seoul", "010-1000-0001", "giver@example.com", "Busan");
+        assertPartiesShown(id, "010-1000-0001", "giver@example.com", "Seoul", "010-1000-0001", "giver@example.com", "Busan");
+        java.util.Set<String> stored = new java.util.HashSet<String>();
+        for (String column : new String[] {"phone", "email", "taker_phone", "taker_email"}) {
+            assertTrue(stored.add(storedColumn(id, column)), column + " is the ciphertext of no other column");
+        }
+        long again = id(create("handover", "{\"label\":\"" + tag + " again\",\"giver\":" + giver + ",\"taker\":" + taker + "}"),
+                "handoverId");
+        for (String column : new String[] {"phone", "email", "taker_phone", "taker_email"}) {
+            assertNotEquals(storedColumn(id, column), storedColumn(again, column), column);
+        }
+
+        // PUT: a new taker, the giver left out - its columns change, the giver's stay as they were.
+        String phone = storedColumn(id, "phone");
+        String takerPhone = storedColumn(id, "taker_phone");
+        update("handover", "{\"handoverId\":" + id + ",\"label\":\"" + tag + " 2\",\"taker\":"
+                + party("010-1000-0002", "taker@example.com", "Daegu") + "}");
+        assertPartiesHold(id, "010-1000-0001", "giver@example.com", "Seoul", "010-1000-0002", "taker@example.com", "Daegu");
+        assertPartiesShown(id, "010-1000-0001", "giver@example.com", "Seoul", "010-1000-0002", "taker@example.com", "Daegu");
+        assertNotEquals(takerPhone, storedColumn(id, "taker_phone"));
+
+        // PUT /batch writes each row through update(), both values new.
+        perform(put(API + "/handover/batch").contentType(MediaType.APPLICATION_JSON)
+                .content("[{\"handoverId\":" + id + ",\"label\":\"" + tag + " 3\",\"giver\":"
+                        + party("010-1000-0003", "g3@example.com", "Gwangju") + ",\"taker\":"
+                        + party("010-1000-0004", "t3@example.com", "Incheon") + "}]"), 200);
+        assertPartiesHold(id, "010-1000-0003", "g3@example.com", "Gwangju", "010-1000-0004", "t3@example.com", "Incheon");
+        assertPartiesShown(id, "010-1000-0003", "g3@example.com", "Gwangju", "010-1000-0004", "t3@example.com", "Incheon");
+
+        // An update by condition applies the DTO's values to each row the search finds.
+        io.elasticore.sample.mybatis.shop.application.dto.HandoverDTO change =
+                json.readValue("{\"giver\":" + party("010-1000-0005", "g5@example.com", "Ulsan") + ",\"taker\":"
+                        + party("010-1000-0006", "t5@example.com", "Jeju") + "}",
+                        io.elasticore.sample.mybatis.shop.application.dto.HandoverDTO.class);
+        io.elasticore.sample.mybatis.shop.application.dto.HandoverSrchDTO where =
+                new io.elasticore.sample.mybatis.shop.application.dto.HandoverSrchDTO();
+        where.setHandoverId(id);
+        assertEquals(1, handovers.updateBySpecification(change, where));
+        assertPartiesHold(id, "010-1000-0005", "g5@example.com", "Ulsan", "010-1000-0006", "t5@example.com", "Jeju");
+        assertPartiesShown(id, "010-1000-0005", "g5@example.com", "Ulsan", "010-1000-0006", "t5@example.com", "Jeju");
+        assertNotEquals(phone, storedColumn(id, "phone"));
+
+        // The search answers the values, and so does the export; a search takes no encrypted field of the value.
+        JsonNode found = first("handover", "{\"handoverId\":" + id + "}");
+        assertEquals("010-1000-0005", found.get("giver").get("phone").asText(), found.toString());
+        assertEquals("t5@example.com", found.get("taker").get("email").asText(), found.toString());
+        assertFalse(found.toString().contains("v1:"), found.toString());
+        String csv = new String(perform(post(API + "/handover/export").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"search\":{\"handoverId\":" + id + "}}"), 200).getResponse().getContentAsByteArray(),
+                java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(csv.contains("010-1000-0005") && csv.contains("t5@example.com") && !csv.contains("v1:"), csv);
+        assertEquals(1, total("handover", "{\"handoverId\":" + id + ",\"phone\":\"010-1000-0005\",\"city\":\"x\"}"),
+                "an unknown property of a request is not a condition");
+
+        // The columns are as long as the ciphertext of the declared length, under the prefix too.
+        assertEquals(147, columnSize("handover", "phone"));
+        assertEquals(575, columnSize("handover", "email"));
+        assertEquals(30, columnSize("handover", "city"));
+        assertEquals(147, columnSize("handover", "taker_phone"));
+        assertEquals(575, columnSize("handover", "taker_email"));
+        assertEquals(30, columnSize("handover", "taker_city"));
+
+        // A sort by an encrypted field of either value is refused as an unknown property is; the plain city sorts.
+        MvcResult unknown = perform(post(API + "/handover/search").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"sortCode\":\"nosuch+\"}"), 400);
+        JsonNode unknownBody = body(unknown);
+        assertEquals("no-such-property", unknownBody.path("code").asText(), unknownBody.toString());
+        for (String path : new String[] {"giver.phone", "giver.email", "taker.phone", "taker.email", "phone", "taker_phone",
+            "giver.phoneBidx"}) {
+            JsonNode refused = body(perform(post(API + "/handover/search").contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"sortCode\":\"" + path + "+\"}"), 400));
+            assertEquals(unknownBody.path("code").asText(), refused.path("code").asText(), path + " " + refused);
+            assertEquals(unknownBody.path("detail").asText().replace("'nosuch'", "'" + path + "'"),
+                    refused.path("detail").asText(), path);
+        }
+        assertFalse(unknownBody.path("detail").asText().contains("phone"), unknownBody.toString());
+        // The export sorts through the same search: it refuses them the same.
+        String exportOfUnknown = body(perform(post(API + "/handover/export").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"search\":{},\"sortCode\":\"nosuch+\"}"), 400)).path("detail").asText();
+        for (String path : new String[] {"giver.phone", "taker.email"}) {
+            assertEquals(exportOfUnknown.replace("'nosuch'", "'" + path + "'"),
+                    body(perform(post(API + "/handover/export").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"search\":{},\"sortCode\":\"" + path + "+\"}"), 400)).path("detail").asText(), path);
+        }
+        perform(post(API + "/handover/search").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"sortCode\":\"giver.city+\"}"), 200);
+        perform(post(API + "/handover/search").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"sortCode\":\"taker.city-\"}"), 200);
+    }
+
+    private static String party(String phone, String email, String city) {
+        return "{\"phone\":\"" + phone + "\",\"email\":\"" + email + "\",\"city\":\"" + city + "\"}";
+    }
+
+    private String storedColumn(long id, String column) {
+        return jdbc.queryForObject("SELECT " + column + " FROM handover WHERE handover_id = ?", String.class, id);
+    }
+
+    /** All four columns hold ciphertext of the values, the plain ones the values. */
+    private void assertPartiesHold(long id, String giverPhone, String giverEmail, String giverCity, String takerPhone,
+            String takerEmail, String takerCity) {
+        io.elasticore.springboot3.crypto.FieldCrypto crypto = io.elasticore.springboot3.crypto.FieldCrypto.current();
+        String[][] columns = {
+            {"phone", giverPhone}, {"email", giverEmail}, {"taker_phone", takerPhone}, {"taker_email", takerEmail}
+        };
+        for (String[] column : columns) {
+            String stored = storedColumn(id, column[0]);
+            assertTrue(stored.startsWith("v1:"), column[0] + ": " + stored);
+            assertFalse(stored.contains(column[1]), column[0] + ": " + stored);
+            assertEquals(column[1], crypto.decrypt(stored), column[0]);
+        }
+        assertEquals(giverCity, storedColumn(id, "city"));
+        assertEquals(takerCity, storedColumn(id, "taker_city"));
+    }
+
+    private void assertPartiesShown(long id, String giverPhone, String giverEmail, String giverCity, String takerPhone,
+            String takerEmail, String takerCity) throws Exception {
+        JsonNode read = body(perform(get(API + "/handover/" + id), 200));
+        assertEquals(giverPhone, read.get("giver").get("phone").asText(), read.toString());
+        assertEquals(giverEmail, read.get("giver").get("email").asText(), read.toString());
+        assertEquals(giverCity, read.get("giver").get("city").asText(), read.toString());
+        assertEquals(takerPhone, read.get("taker").get("phone").asText(), read.toString());
+        assertEquals(takerEmail, read.get("taker").get("email").asText(), read.toString());
+        assertEquals(takerCity, read.get("taker").get("city").asText(), read.toString());
+        assertFalse(read.toString().contains("v1:") || read.toString().contains("Bidx"), read.toString());
+    }
+
+    /** The size the database says a column has, from its metadata: the table and the column in any case. */
+    private int columnSize(String table, String column) {
+        return jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Integer>) con -> {
+            try (java.sql.ResultSet rs = con.getMetaData().getColumns(null, con.getSchema(), null, null)) {
+                while (rs.next()) {
+                    if (table.equalsIgnoreCase(rs.getString("TABLE_NAME")) && column.equalsIgnoreCase(rs.getString("COLUMN_NAME"))) {
+                        return rs.getInt("COLUMN_SIZE");
+                    }
+                }
+            }
+            throw new AssertionError(table + "." + column + " is not a column of the schema");
+        });
     }
 
     /**

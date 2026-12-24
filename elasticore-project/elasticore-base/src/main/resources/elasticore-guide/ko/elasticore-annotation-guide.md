@@ -1514,7 +1514,8 @@ entity:
 - 응답에 보여도 정렬하지 않는 것: `@encrypt` 값(행 자신의 값, 조인 행의 값, 그 값을 읽는 `@ref`)과 그 블라인드 인덱스
   (`phoneBidx`). 컬럼에는 IV 가 매번 다른 암호문이 들어 있어 순서가 값의 순서가 아니므로, 같은 400 `no-such-property`
   (`The search cannot be sorted by 'phone'; ...`)로 거절합니다. 암호화 값으로 정한 `@sort` 기본 정렬은 그대로 두고
-  (정렬을 적지 않은 검색은 이미 그 순서로 답합니다) DSL 경고를 냅니다.
+  (정렬을 적지 않은 검색은 이미 그 순서로 답합니다) DSL 경고를 냅니다 - 값 객체의 암호화 필드로 정한
+  `@sort(buyer.phone)` 와 그것을 가진 값 객체로 정한 `@sort(buyer)` 도 같습니다.
 - 엔티티에 없는 속성도 같은 답을 받으므로, 거절만으로는 숨긴 속성과 없는 속성을 구별할 수 없습니다. JPA 는 전에도 그 경우
   `no-such-property` 로 답했고, MyBatis 와 MongoDB 는 `bad-request` 와 `X cannot be sorted by ...` 로 답했습니다.
 - 응답이 보여 주지 않는 조인 값으로 정렬하려면 보여 주십시오: DTO 에 `customerEmail: string @ref(customer.email)` 를 두면
@@ -2962,6 +2963,20 @@ Customer:
 - 컬럼 길이는 선언한 길이의 암호문이 될 수 있는 만큼입니다: `ceil((n * 4 + 28) / 3) * 4 + 3` - `string(20)` 은 147,
   `string(100)` 은 575, 길이가 없으면(255) 1403 - 엔티티에도 DDL / Flyway 출력에도. DTO 는 여전히 선언한 길이로
   검사합니다. `text` 필드는 긴 문자열 컬럼 그대로입니다. 키 버전은 v1 ~ v9 입니다: 접두어는 한 자리에 맞춰져 있습니다.
+- 값 객체(`@embeddable`)의 필드도 같은 방식으로, 값이 박히는 자리마다 암호화해 저장합니다
+  (`buyer: Contact @Embedded`, `receiver: Contact @embedded(rcv)`): 필드에 컨버터나 타입 핸들러가 붙고 컬럼은 암호문만큼 깁니다 -
+  `string(20)` 과 `string(100)` 은 147 과 575, `rcv_phone`, `rcv_email` 도 같습니다: `@embedded(접두어)` 의 `@AttributeOverride` 가
+  컬럼 이름과, 암호화 필드는 길이(`text` 필드는 `columnDefinition`)도 적습니다. 오버라이드는 필드 자신의 `@Column` 을 대체하므로
+  적지 않으면 Hibernate 가 컬럼을 255자로 만듭니다. 값 객체에는 아직 블라인드 인덱스가 없어 그 필드는 검색하지 않습니다:
+  `phoneBidx` 도 `indexEncrypted()` 도 없고, 값 객체 자신의 검색 DTO, TypeScript 클라이언트의 검색 타입, 그것을 담은
+  엔티티의 정렬이 그 필드를 뺍니다. 로더가 `@dto` 값 객체의 필드에 붙이는 것(`autosearch`)은 검색이 아닙니다:
+  인덱스도 오류도 없습니다. 모델이 그 필드에 적은 검색(`@s(eq)`, `@search`, ...)은 빌드를 멈춥니다.
+  선언한 검색 DTO(`@searchable(entity=...)`)가 값 객체를 통째로 검색하는 것도 멈춥니다. 그 암호화 컬럼을 암호문으로
+  비교하게 되기 때문입니다: DTO 에 적은 `buyer: Contact @search(eq)`, DTO 가 담은 엔티티 필드의 `@s(eq)`, `@expose` DTO 에
+  선언한 `buyer: Contact` (검색을 만들어 냅니다). 모델이 검색하지 않는 값 객체는 `@encrypt` 가 없을 때처럼 씁니다 - 조건은 없고,
+  DTO 가 선언했으면 일반 속성입니다. 다만 그대로 두면 값 객체를 검색하게 되는 경우(`@expose` DTO 가 담은 엔티티 필드,
+  로더의 `autosearch`)는 값 객체를 빼며 아무 말도 하지 않습니다. 선언한 검색 DTO 가 없으면 엔티티 필드의 `@s(eq)` 는
+  빌드되고, 엔티티가 만드는 검색에는 엔티티 자신의 필드만 있습니다.
 - `@search(eq)`, `@s(eq)` 또는 값 없는 `@search` (대소문자 무관) 는 필드 옆에 블라인드 인덱스를 더합니다: `phoneBidx`, 컬럼
   `phone_bidx` (필드 컬럼 이름 + `_bidx`), 22자, 인덱스 있음 - 일반 `@abstract` 부모를 확장한 엔티티의 테이블에도.
   별도 키의 HMAC-SHA256 을 앞뒤 공백만 뺀 값에 계산해 16바이트로 잘라 base64url 로 씁니다: 다른 두 값은
@@ -2980,7 +2995,7 @@ Customer:
 - **지원하지 않음** (빌드 중단): 같음 외의 검색 - `like`, 앞부분·뒷부분, `>`, `between`, `in`, `!=`, 대소문자 무시
   조건, `words:` - 매번 글자가 다른 컬럼에서는 일부, 범위, 대소문자를 찾을 수 없기 때문; 관계를 거쳐
   암호화 필드에 닿는 검색 (`@ref(customer.phone)`, `words: customer.phone`); 단일 문자열이 아닌 필드,
-  키, `@unique` 와 함께, `@formula` 와 함께, 값 객체(`@embeddable`)의 `@encrypt`, 또는 `digits` 외의 값;
+  키, `@unique` 와 함께, `@formula` 와 함께, 또는 `digits` 외의 값; 값 객체의 암호화 필드를 찾는 검색 (`a search (@s(eq)) of an encrypted field of a value object is not written yet`);
   애그리거트 멤버의 검색되는 암호화 필드; Kotlin 에서 클래스와 그 부모 양쪽에 둔 검색되는 암호화 필드
   (`... searched encrypted fields both here and in Person - in Kotlin keep them in one class of the hierarchy`); 암호화 필드를 같음 외로 찾거나
   엔티티의 `@search(eq)` 없이 찾는 선언한 검색 DTO; MongoDB; 값을 보낸 그대로 저장할 2.x 호환 출력과
@@ -2997,8 +3012,9 @@ Customer:
 - 생성기 없이 쓸 때는 env.yml 에 컨버터를 이름으로 둡니다 (env 가이드, `@entity:`): 암호화만 하고 인덱스는 쓰지 않습니다.
 - HTTP 로, DB 는 JDBC 로 읽어 검증: `elasticore-template-ddd` `BoardEncryptTest` (command 가 인덱스를 다시 씀),
   `elasticore-template-mybatis` `ShopApi.anEncryptedColumnHoldsCiphertextAndIsFoundByItsIndex`; Kotlin 은 `elasticore-template-kt`
-  `CommentEncryptTest` (부분 수정, PUT /batch, 조건 수정); Hibernate 아래의 리스너는 런타임의
-  `EncryptConverterHibernateTest`.
+  `CommentEncryptTest` (부분 수정, PUT /batch, 조건 수정); 두 번 박은 값 객체는 `elasticore-template-ddd`
+  `HandoverEncryptTest` 와 `elasticore-template-mybatis` `ShopApi.anEncryptedFieldOfAValueObjectIsKeptEncryptedInBothColumns`;
+  Hibernate 아래의 리스너는 런타임의 `EncryptConverterHibernateTest`.
 
 ## @deleted — 삭제해도 행을 남김 (v3)
 > **동작:** v3 (JPA, MyBatis), Kotlin · **안 됨:** 2.x-compatible output (output = 'v2') - 삭제가 행을 지움 (경고); 2.x generator (생성 안 됨); mapping: xml + Spring Boot 3 (빌드 중단)

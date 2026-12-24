@@ -2120,6 +2120,26 @@ public final class EntitySpec {
         return embeddables.containsKey(typeName);
     }
 
+    /** The encrypted fields of the @embeddable types, by type and by field name. */
+    private final java.util.Map<String, java.util.Map<String, FieldSpec>> encryptedParts =
+            new java.util.HashMap<String, java.util.Map<String, FieldSpec>>();
+
+    /** Registers an encrypted field of an @embeddable type, which an @AttributeOverride must size the column of. */
+    public void knownEncryptedPart(String typeName, Field part) {
+        java.util.Map<String, FieldSpec> parts = encryptedParts.get(typeName);
+        if (parts == null) {
+            parts = new java.util.HashMap<String, FieldSpec>();
+            encryptedParts.put(typeName, parts);
+        }
+        parts.put(part.getName(), new FieldSpec(part, this));
+    }
+
+    /** The encrypted field of that name in an @embeddable type, or null when it is not one. */
+    public FieldSpec encryptedPart(String typeName, String fieldName) {
+        java.util.Map<String, FieldSpec> parts = encryptedParts.get(typeName);
+        return parts == null ? null : parts.get(fieldName);
+    }
+
     /** The DTOs some DTO field holds as a list, mapped through to&lt;X&gt;List (ListMappedDtos). */
     private final java.util.Set<String> listMappedDtos = new java.util.HashSet<String>();
 

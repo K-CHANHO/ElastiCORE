@@ -40,6 +40,19 @@ CREATE TABLE brd_folder (
     PRIMARY KEY (folder_id)
 );
 
+CREATE TABLE brd_handover (
+    handover_id BIGINT IDENTITY(1,1) NOT NULL,
+    label NVARCHAR(50) NOT NULL,
+    phone NVARCHAR(147),
+    email NVARCHAR(575),
+    city NVARCHAR(30),
+    taker_phone NVARCHAR(147),
+    taker_email NVARCHAR(575),
+    taker_city NVARCHAR(30),
+    status NVARCHAR(3),
+    PRIMARY KEY (handover_id)
+);
+
 CREATE TABLE brd_invite (
     invite_id BIGINT IDENTITY(1,1) NOT NULL,
     code NVARCHAR(20) NOT NULL,

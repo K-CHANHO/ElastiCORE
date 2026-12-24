@@ -99,6 +99,20 @@ public class EncryptRules implements CodeRules {
         return (comma < 0 ? trimmed : trimmed.substring(0, comma)).trim();
     }
 
+    /**
+     * The search the model says on a field, as it is written - {@code @s(eq)}, {@code @search} - or null when it says
+     * none. What the loader adds to a field of an {@code @dto} entity (autosearch) is no search the model says.
+     */
+    public static String searchMark(Field f) {
+        if (f.hasAnnotation(io.elasticore.base.model.entity.EntityAnnotation.AUTOSEARCH)) return null;
+        for (String s : SEARCH) {
+            if (!f.hasAnnotation(s)) continue;
+            String value = f.getAnnotationValue(s);
+            return "@" + s + (value == null || value.trim().isEmpty() ? "" : "(" + value.trim() + ")");
+        }
+        return null;
+    }
+
     /** Whether a condition is the equality an encrypted column is searched by: eq, = or none said. */
     public static boolean equality(String condition) {
         String c = condition == null ? "" : condition.trim().toLowerCase(java.util.Locale.ROOT);

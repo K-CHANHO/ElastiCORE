@@ -883,6 +883,12 @@ public final class SpecFactory {
             for (Field f : fieldSource) {
                 // An encrypted field's blind index is the model's own: no request sends it, no response shows it.
                 if (f.hasAnnotation(io.elasticore.base.model.pub.rules.base.EncryptRules.INDEX_OF)) continue;
+                if (searchable && searchesEncryptedValue(f, dto, model)) continue;
+                // A value object's encrypted field has no blind index to be searched by: its search DTO has none of it.
+                if (searchable
+                        && entity != null
+                        && f.hasAnnotation(io.elasticore.base.model.pub.rules.base.EncryptRules.ENCRYPT)
+                        && entity.getMetaInfo().hasMetaAnnotation("embeddable")) continue;
                 if (keyRequired && flattensRequiredReference(f, entity, model)) {
                     f = requiredCopyOf(f, dto);
                 }
@@ -2493,10 +2499,11 @@ public final class SpecFactory {
      * {@code @search(eq)}, {@code @s(eq)} or a bare {@code @search} - gets a companion field the model writes, its
      * blind index ({@code phoneBidx}, column {@code phone_bidx}), which the search compares instead: the encrypted
      * column holds a different text for the same value each time. No DTO carries the companion. A misuse stops the
-     * build: a field that is no single string, a key or a unique column, a value object's field, a member's field that
-     * is searched (the root's service writes the index), and any other search condition - a part of the value, a
-     * range, a list, ignoring case - which an encrypted column cannot answer. Said once, before any spec is built, so
-     * every artifact sees the same fields; a second call finds the companions already there.
+     * build: a field that is no single string, a key or a unique column, a value object's field that is searched (it
+     * has no blind index yet), a member's field that is searched (the root's service writes the index), and any other
+     * search condition - a part of the value, a range, a list, ignoring case - which an encrypted column cannot
+     * answer. Said once, before any spec is built, so every artifact sees the same fields; a second call finds the
+     * companions already there.
      */
     static void prepareEncrypt(ECoreModel model) {
         if (model.getEntityModels() == null) return;
@@ -2515,6 +2522,10 @@ public final class SpecFactory {
                 String refused = encryptRefused(f, entity);
                 if (refused != null) {
                     io.elasticore.base.model.pub.rules.ModelCheck.fail(at + ": " + refused);
+                    continue;
+                }
+                if (entity.getMetaInfo().hasMetaAnnotation("embeddable")) {
+                    valueObjectFieldChecked(f, at);
                     continue;
                 }
                 String condition = io.elasticore.base.model.pub.rules.base.EncryptRules.searchCondition(f);
@@ -2565,6 +2576,22 @@ public final class SpecFactory {
         }
     }
 
+    /**
+     * An encrypted field of a value object is kept encrypted, in the column of each place the value is embedded, and
+     * is not searched: its blind index would be the value object's own field, written with the row of whatever embeds
+     * it, which nothing does yet. The search the model says stops the build; what the loader says for an {@code @dto}
+     * entity's field (autosearch) is no search, so no index is made and nothing is said. No search DTO carries the
+     * field (the DTO's fields, below).
+     */
+    private static void valueObjectFieldChecked(Field f, String at) {
+        String said = io.elasticore.base.model.pub.rules.base.EncryptRules.searchMark(f);
+        if (said != null) {
+            io.elasticore.base.model.pub.rules.ModelCheck.fail(at + ": a search (" + said + ") of an encrypted field of"
+                    + " a value object is not written yet - its blind index is written with an entity's row only - do"
+                    + " not search it, or put the searched field on the entity");
+        }
+    }
+
     /** Why a field cannot be encrypted, or null. */
     private static String encryptRefused(Field f, Entity entity) {
         boolean string = f.getTypeInfo() != null
@@ -2583,10 +2610,6 @@ public final class SpecFactory {
                         .equals(String.valueOf(f.getAnnotationValue("unique")).trim())) {
             return "@unique on an encrypted column holds nothing back - the same value is stored differently each time"
                     + "; drop @unique (a unique index on the blind index is the application's own migration)";
-        }
-        if (entity.getMetaInfo().hasMetaAnnotation("embeddable")) {
-            return "@encrypt is for an entity's field, and a value object's columns are written with whatever embeds"
-                    + " it - put the field on the entity";
         }
         if (f.hasAnnotation("formula"))
             return "a @formula is computed by the database, not stored - nothing to encrypt";
@@ -2651,6 +2674,58 @@ public final class SpecFactory {
             if (at == null) return null;
         }
         return null;
+    }
+
+    /**
+     * Whether a field of a declared search DTO is a value object that holds an encrypted field and is left out of it.
+     * The search by the value compares its columns one by one, the encrypted ones with a ciphertext no other equals,
+     * and finds nothing. As the same model without {@code @encrypt} does it:
+     * <ul>
+     * <li>a search mark the model wrote (the DTO's {@code @search}, or the entity's {@code @s} carried in), or a field
+     *     the DTO declares itself in an {@code @expose} DTO, which derives the search: the build stops;
+     * <li>a field the loader carried in (autosearch), or the entity's own carried into an {@code @expose} DTO: left
+     *     out, with no message;
+     * <li>any other: false - no condition is made of it, and the loop below treats it as it treats the plain value
+     *     (dropped when carried in, a plain property when declared).
+     * </ul>
+     */
+    private static boolean searchesEncryptedValue(
+            Field f, io.elasticore.base.model.dto.DataTransfer dto, ECoreModel model) {
+        if (dto.getMetaInfo().hasMetaAnnotation(EntityAnnotation.AUTOGENERATED)
+                || f.getTypeInfo().isList()) return false;
+        String type = f.getTypeInfo().getDefaultTypeName();
+        if (!isEmbeddable(type, model)) return false;
+        Entity value = model.getEntityModels().findByName(type);
+        if (value == null) value = globalEntity(type);
+        java.util.List<String> encrypted = new java.util.ArrayList<String>();
+        for (int i = 0; value.getItems() != null && i < value.getItems().size(); i++) {
+            Field part = value.getItems().get(i);
+            if (part.hasAnnotation(io.elasticore.base.model.pub.rules.base.EncryptRules.ENCRYPT)) {
+                encrypted.add(part.getName());
+            }
+        }
+        if (encrypted.isEmpty()) return false;
+        boolean exposed = dto.getMetaInfo().hasMetaAnnotation(EntityAnnotation.META_EXPOSE);
+        if (io.elasticore.base.model.pub.rules.base.EncryptRules.searchMark(f) != null
+                || (exposed && declaredBy(dto, f))) {
+            io.elasticore.base.model.pub.rules.ModelCheck.fail(String.format(
+                    "[%s] %s.%s: a search by the whole %s compares its encrypted columns (%s), whose text differs each"
+                            + " time, and finds nothing - search another field",
+                    dto.getIdentity().getDomainId(),
+                    dto.getIdentity().getName(),
+                    f.getName(),
+                    type,
+                    String.join(", ", encrypted)));
+        }
+        return exposed || f.hasAnnotation(EntityAnnotation.AUTOSEARCH);
+    }
+
+    /** Whether the DTO's own body declares the field (the fields it carried in from its entity are not). */
+    private static boolean declaredBy(io.elasticore.base.model.dto.DataTransfer dto, Field f) {
+        for (int i = 0; dto.getItems() != null && i < dto.getItems().size(); i++) {
+            if (f.getName().equals(dto.getItems().get(i).getName())) return true;
+        }
+        return false;
     }
 
     /** A search field of a search DTO that reaches an encrypted field through a relation: @ref(a.b) or words. */
@@ -4001,6 +4076,9 @@ public final class SpecFactory {
             ModelComponentItems<Field> fields = candidate.getItems();
             for (int j = 0; j < fields.size(); j++) {
                 names.add(fields.get(j).getName());
+                if (fields.get(j).hasAnnotation(io.elasticore.base.model.pub.rules.base.EncryptRules.ENCRYPT)) {
+                    spec.knownEncryptedPart(candidate.getIdentity().getName(), fields.get(j));
+                }
             }
             spec.knownEmbeddable(candidate.getIdentity().getName(), names);
         }

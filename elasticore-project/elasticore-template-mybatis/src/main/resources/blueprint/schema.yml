@@ -63,6 +63,25 @@ entities:
       stampedAt: java.time.Instant @Column(name = "stamped_at")
       serialNoBidx: string(22) @Column(name = "serial_no_bidx", length = 22)
 
+  Handover:
+    meta: entity @java(io.elasticore.sample.mybatis.shop.domain.model.Handover) -- handover
+    table: handover
+    java: io.elasticore.sample.mybatis.shop.domain.model.Handover
+    fields:
+      handoverId: Long @Column(name = "handover_id") @Id @GeneratedValue
+      label: string(50) @Column(name = "label", length = 50)
+      giver: Party @Embedded
+      taker: Party @Embedded
+
+  Party:
+    meta: entity @embeddable @java(io.elasticore.sample.mybatis.shop.domain.model.Party) -- a party to a handover
+    table: party
+    java: io.elasticore.sample.mybatis.shop.domain.model.Party
+    fields:
+      phone: string(20) @Column(name = "phone", length = 147)
+      email: string(100) @Column(name = "email", length = 575)
+      city: string(30) @Column(name = "city", length = 30)
+
   Pickup:
     meta: entity @java(io.elasticore.sample.mybatis.shop.domain.model.Pickup) -- pickup
     table: pickup

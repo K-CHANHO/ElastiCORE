@@ -143,3 +143,6 @@ line above falls where it does.
 (`elasticore.crypto.key`, `elasticore.crypto.index-key`) are made fresh for each test run by `src/test/java/ddd/TestCryptoKeys`
 (registered in `src/test/resources/META-INF/spring.factories`); none is in the repository. The module has no
 application of its own to start (`DddSampleApp` is the tests') - an application sets both keys itself, or does not start.
+
+`board`'s `Party.phone` and `Party.email` (a value object embedded twice in `Handover`, once under `@embedded(taker)`) are `@encrypt` too, with the
+same keys; they are kept encrypted in their columns and not searched.

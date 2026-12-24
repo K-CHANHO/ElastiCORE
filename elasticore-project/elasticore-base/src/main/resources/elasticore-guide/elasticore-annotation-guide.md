@@ -1514,7 +1514,8 @@ with **400**, code `no-such-property`, before the query is built:
 - Shown but never sorted by: an `@encrypt` value - the row's own, a joined row's, a `@ref` to one - and its blind index
   (`phoneBidx`). Its column holds ciphertext with a random IV, whose order is not the value's, so a sort by it is refused
   with the same 400 `no-such-property` (`The search cannot be sorted by 'phone'; ...`). A `@sort` default order by an
-  encrypted value stays (every search without a sort answers in it already) and gets a DSL warning.
+  encrypted value stays (every search without a sort answers in it already) and gets a DSL warning - so does one by an encrypted field of
+  a value object (`@sort(buyer.phone)`) or by a value object that holds one (`@sort(buyer)`).
 - A property the entity does not have gets the same answer, so the refusal does not tell a hidden property from a missing one.
   JPA answered `no-such-property` for it before; MyBatis and MongoDB answered `bad-request` with `X cannot be sorted by ...`.
 - To sort by a joined value the response does not show, show it: `customerEmail: string @ref(customer.email)` in the DTO - then
@@ -2962,6 +2963,20 @@ Customer:
 - The column is as long as the ciphertext of the declared length can be: `ceil((n * 4 + 28) / 3) * 4 + 3` - 147 for `string(20)`,
   575 for `string(100)`, 1403 without a length (255) - in the entity and in the DDL / Flyway output. The DTO still checks the
   declared length. A `text` field keeps its long-text column. A key version is v1 to v9: the prefix is sized for one digit.
+- A field of a value object (`@embeddable`) is kept encrypted the same way, in every place the value is embedded
+  (`buyer: Contact @Embedded`, `receiver: Contact @embedded(rcv)`): the converter or the type handler on the field, and the columns as
+  long as the ciphertext - 147 and 575 for a `string(20)` and a `string(100)`, `rcv_phone` and `rcv_email` too: the `@AttributeOverride`
+  of `@embedded(prefix)` names the column and, for an encrypted field, its length (a `text` field its `columnDefinition`), since an
+  override replaces the field's own `@Column` and Hibernate would make the column 255 characters. A value object has no blind index yet,
+  so its field is not searched: no `phoneBidx`, no `indexEncrypted()`, and the value object's own search DTO, the TypeScript
+  client's search type and the sort of what embeds it leave the field out. What the loader gives the fields of an `@dto` value
+  object (`autosearch`) is no search: no index, no error. A search the model writes on it (`@s(eq)`, `@search`, ...) stops the build.
+  So does one by the whole value object in a declared search DTO (`@searchable(entity=...)`), since its encrypted columns would be
+  compared as ciphertext: `buyer: Contact @search(eq)` written in the DTO, `@s(eq)` on the entity's field that the DTO carries, or
+  `buyer: Contact` declared in an `@expose` DTO, which derives the search. A value object the model does not search is written as it
+  is without `@encrypt` - no condition, a plain property where the DTO declares it - except where that would search it (the entity's
+  field carried into an `@expose` DTO, or the loader's `autosearch`): there it is left out, and nothing is said. With no declared
+  search DTO, `@s(eq)` on the entity's field builds, and the entity's generated search has its own fields only.
 - `@search(eq)`, `@s(eq)` or a bare `@search` (any case) adds a blind index beside the field: `phoneBidx`, column `phone_bidx`
   (the field's column name with `_bidx`), 22 characters, indexed - on the table of the entity that extends a plain `@abstract`
   parent too. It is HMAC-SHA256 with a separate key over the value trimmed, cut to 16 bytes, in base64url: two values that differ
@@ -2980,8 +2995,8 @@ Customer:
 - **Not supported** (the build stops): a search other than equality - `like`, a prefix or a suffix, `>`, `between`, `in`, `!=`, the
   ignore-case conditions, `words:` - since a part, a range or a case cannot be found in a column whose text differs each time; a
   search through a relation that reaches an encrypted field (`@ref(customer.phone)`, `words: customer.phone`); `@encrypt` on a field
-  that is not a single string, on a key, with `@unique`, with `@formula`, on a value object (`@embeddable`), or with a value other
-  than `digits`; a searched encrypted field on a member of an aggregate; in Kotlin, searched encrypted fields both in a class and in
+  that is not a single string, on a key, with `@unique`, with `@formula`, or with a value other
+  than `digits`; a search of a value object's encrypted field (`a search (@s(eq)) of an encrypted field of a value object is not written yet`); a searched encrypted field on a member of an aggregate; in Kotlin, searched encrypted fields both in a class and in
   its parent (`... searched encrypted fields both here and in Person - in Kotlin keep them in one class of the hierarchy`); a declared search DTO that searches an encrypted field other
   than by equality, or one without the entity's `@search(eq)`; MongoDB; the 2.x-compatible output and the 2.x generator, which
   would store the value as sent.
@@ -2997,8 +3012,9 @@ Customer:
 - Without the generator, name the converter in env.yml (env guide, `@entity:`): that encrypts, and writes no index.
 - Verified over HTTP with the database read by JDBC: `elasticore-template-ddd` `BoardEncryptTest` (a command re-indexes),
   `elasticore-template-mybatis` `ShopApi.anEncryptedColumnHoldsCiphertextAndIsFoundByItsIndex`; Kotlin by `elasticore-template-kt`
-  `CommentEncryptTest` (a partial update, PUT /batch, an update by condition); the listener under Hibernate by the runtime's
-  `EncryptConverterHibernateTest`.
+  `CommentEncryptTest` (a partial update, PUT /batch, an update by condition); a value object embedded twice by `elasticore-template-ddd`
+  `HandoverEncryptTest` and `elasticore-template-mybatis` `ShopApi.anEncryptedFieldOfAValueObjectIsKeptEncryptedInBothColumns`; the
+  listener under Hibernate by the runtime's `EncryptConverterHibernateTest`.
 
 ## @deleted - a delete keeps the row (v3)
 > **Works in:** v3 (JPA, MyBatis), Kotlin · **Not in:** 2.x-compatible output (output = 'v2') - a delete removes the row (warning); 2.x generator (not generated); mapping: xml on Spring Boot 3 (stops the build)
