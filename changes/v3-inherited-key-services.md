@@ -19,7 +19,8 @@
 - Not covered: under `ddd` and `hexagonal` a child of a root that has a class of its own (`CompanyBase`) did not
   compile before and does not now - the mapper calls the root's protected setters. A child of an `@abstract` parent
   or of a composite-key entity does.
-- Checked: `InheritedKeyServiceTest` (six tests, all fail without the fix). Five models - an `@extend` child
+- Checked: `InheritedKeyServiceTest` (seven tests, all fail without the fix; one compares the child's service, controller,
+  use case and ports with a twin that has the key of its own, and finds them the same but for the name). Five models - an `@extend` child
   over JOINED tables, a `@rollup` child, a child of a composite key, of an `@abstract` parent with `@deleted`, and one
   with `@access` and `states:` - generated before and after, in Java and Kotlin, `layered`, `ddd` and `hexagonal`, over
   JPA, MyBatis and MongoDB, and as the client: no file of another entity changes, only the domain's own that list what

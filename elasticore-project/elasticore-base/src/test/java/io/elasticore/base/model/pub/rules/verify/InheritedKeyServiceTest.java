@@ -97,6 +97,44 @@ public class InheritedKeyServiceTest {
             "    fields:",
             "      otherId: string(10) @id");
 
+    private static final String TWINS = lines(
+            "enumeration:",
+            "  CaseStatus:",
+            "    meta: enum @db(code) @json(code)",
+            "    fields:",
+            "      code: string(10) @code",
+            "    enum:",
+            "      OPEN: OPEN",
+            "      DONE: DONE",
+            "entity:",
+            "  Frame:",
+            "    meta: entity @abstract",
+            "    fields:",
+            "      code: string(15) @id",
+            "  Twin:",
+            "    meta: entity @expose @owner(ownerId)"
+                    + " @access(read=owner, create=user, update=owner, delete=admin, finish=admin)",
+            "    fields:",
+            "      code: string(15) @id",
+            "      ownerId: string(20)",
+            "      title: string(50) @search(like)",
+            "      status: CaseStatus!",
+            "    states:",
+            "      status:",
+            "        initial: OPEN",
+            "        finish: OPEN -> DONE",
+            "  Kid:",
+            "    meta: entity @expose @extend(Frame) @owner(ownerId)"
+                    + " @access(read=owner, create=user, update=owner, delete=admin, finish=admin)",
+            "    fields:",
+            "      ownerId: string(20)",
+            "      title: string(50) @search(like)",
+            "      status: CaseStatus!",
+            "    states:",
+            "      status:",
+            "        initial: OPEN",
+            "        finish: OPEN -> DONE");
+
     private static final List<Path> projects = new ArrayList<Path>();
 
     @AfterAll
@@ -218,6 +256,58 @@ public class InheritedKeyServiceTest {
         assertFalse(refused.log.contains("[Supplier] @expose gives it"), refused.log);
         // Over JPA it is served, and nothing is said.
         assertFalse(run(PLAIN, "java", "layered", "jpa", "").log.contains("gives it no repository"), "JPA");
+    }
+
+    /**
+     * A child served by the key it inherits gets the access checks of an entity with a key of its own (issue 475,
+     * point 4). Twin has its key; Kid has the same fields, the same @access and @owner, and the key of its @abstract
+     * parent. What is written to serve them - the CoreService, the service, the controller, the use case, the query
+     * port and the adapter - is the same text but for the entity's name, in each language and architecture over JPA.
+     */
+    @Test
+    public void aChildOfAnInheritedKeyChecksAccessAsATwinOfItsOwnKeyDoes() throws Exception {
+        String[] checks = {
+            "accessAll(\"read\")",
+            "accessAll(\"delete\")",
+            "accessAll(\"update\")",
+            "accessSearch(searchDTO)",
+            "ownedOnly(",
+            "accessCreate(",
+            "accessUpdate(",
+            "accessWrite(",
+            "\"finish\"",
+            "searchCondition(",
+            "shown(",
+            "shownInList(",
+            "create=user, delete=admin, finish=admin, read=owner, update=owner"
+        };
+        for (String language : new String[] {"java", "kotlin"}) {
+            String extension = "java".equals(language) ? ".java" : ".kt";
+            for (String architecture : new String[] {"layered", "ddd", "hexagonal"}) {
+                String mode = language + " " + architecture;
+                Run run = run(TWINS, language, architecture, "jpa", "");
+                String twinService = run.file("TwinCoreService" + extension);
+                for (String check : checks) assertContains(twinService, check);
+                List<String> served = new ArrayList<String>();
+                served.add("CoreService");
+                served.add("Service");
+                served.add("Controller");
+                if (!"layered".equals(architecture)) {
+                    served.add("QueryPort");
+                    served.add("RepositoryAdapter");
+                    served.add("RepositoryPort");
+                }
+                if ("hexagonal".equals(architecture)) served.add("UseCase");
+                for (String part : served) {
+                    assertEquals(
+                            run.file("Twin" + part + extension),
+                            run.file("Kid" + part + extension)
+                                    .replace("Kid", "Twin")
+                                    .replace("kid", "twin"),
+                            mode + ": Kid" + part + " is not Twin" + part + " with the name changed");
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------
