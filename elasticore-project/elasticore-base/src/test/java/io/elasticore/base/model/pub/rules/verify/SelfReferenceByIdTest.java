@@ -229,7 +229,7 @@ public class SelfReferenceByIdTest {
         // Read-only on the same column, and written through the id.
         assertTrue(
                 entity.contains("@JoinColumn(name = \"parent_comment_id\" , insertable = false, updatable = false)\n"
-                        + "    final var parent: SfComment? = null"),
+                        + "    open var parent: SfComment? = null"),
                 entity);
         String mapper = found(kotlin, "ForumMapper.kt");
         assertTrue(
@@ -364,7 +364,7 @@ public class SelfReferenceByIdTest {
         assertTrue(entity.contains("\"reference.SfNode.parent\""), entity);
         String service = found(hexagonal, "SfNodeCoreService.java");
         assertTrue(service.contains("entity.requireReferences("), service);
-        assertTrue(service.contains("private SfNode readBack(SfNode saved)"), service);
+        assertTrue(service.contains("SfNode result = io.elasticore.springboot3.entity.WrittenRow.of("), service);
     }
 
     @Test

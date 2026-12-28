@@ -508,7 +508,9 @@ category: string @default('GENERAL')     # converted to double quotes
 isActive: boolean @default(true)
 processType: ProcessType @default(ProcessType.HANG)
 createdAt: datetime @default(now)        # LocalDateTime.now() - date, time and timestamp(Instant) also take now
+openedOn: "date @default(java.time.LocalDate.of(2026, 1, 31))"   # an expression of the language is written as it is
 ```
+A value the field cannot hold - a constant its enumeration does not have, a word where a number goes, `2026-01-31` for a date - stops the build at its line (3.1.0).
 
 **Given to a new row, never to an update** (3.0 code). The entity starts with the value, so a create that leaves the field out stores it,
 also where it is required (`stock: int! @default(0)` may be left out), and its answer shows it. The DTO starts empty: an update that
@@ -914,7 +916,8 @@ address: Address @Embedded
 # mappedBy is written on the relation itself: @OneToMany(mappedBy="board") above. schema.yml
 # shows it as @relation(mappedBy="board"), but @relation is not an annotation the DSL reads.
 ```
-cascade types: `ALL`, `PERSIST`, `MERGE`, `REMOVE`
+cascade types: `ALL`, `PERSIST`, `MERGE`, `REMOVE`. To one row it counts on `@OneToOne` only. On `@ManyToOne` nothing is cascaded, and the build warns: a request sends
+the key of a stored row, and one without the key is a 400 (`reference-incomplete`). A member of the same aggregate is saved with its row (ddd, hexagonal).
 
 `@OneToOne(mappedBy="...")` marks the side of a one-to-one that does not hold the key. `mappedBy` names the field of the
 other entity that holds it (`vipProfile: VipProfile @OneToOne` on `Customer`), so the pair has one column: `vip_profile_profile_id`.
@@ -1176,8 +1179,8 @@ lastModifiedBy: string(20) @jpa:org.springframework.data.annotation.LastModified
 ```
 
 In v3 bundles, the mapper does not write these four fields and `@jpa:Version` from the DTO to the entity, and the DTO's `@NotNull` is
-dropped too (`jpa-write-guard`). They still go out in the response. To also mark them read-only in the DTO and OpenAPI, add
-`@readonly` (§2.2 `@readonly / @noinput`):
+dropped too (`jpa-write-guard`). They still go out in the response. The OpenAPI document calls the four read-only, and says of the
+version that an update sends it back as it was read. To leave them out of what a request is read into as well, add `@readonly` (§2.2):
 
 ```yaml
 createdBy: string(20) @jpa:org.springframework.data.annotation.CreatedBy @readonly
@@ -1298,6 +1301,10 @@ customName: string @search(like,comName)   # like search on the comName field
 A search request has names of its own for the order and the page: `sortCode`, `sortColumn`, `sortAscending`, `sort`, `pageNumber`, `pageSize`, `maxPageSize`,
 `pageable`. An entity's field called so is not searched by that name (a DSL warning; with a `@search` the build stops, 3.1.0): declare it in the search DTO under
 another, `sheetSize: int @ref(pageSize) @search(eq)`.
+
+A range has two properties, `boughtAt @search(between)` those called `boughtAtFrom` and `boughtAtTo`. A field called so in the same search DTO stops the build
+(3.1.0; before, the class did not compile), and an entity's field that would be carried in is left out with a DSL warning. Leave it out, or give its condition
+another name: `since: datetime @ref(boughtAt) @search(>=)`.
 
 In an `@expose` entity, a field without `@search` gets a type-based automatic assignment:
 - **String** -> `auto` (at runtime, like if the value contains `%`, otherwise eq)
@@ -1511,18 +1518,18 @@ Calls:
 
 When you apply `@search(eq)` to a `List<Entity>` type field:
 - The SearchDTO gets a `fieldNameItem` field (the list element type)
-- JPA `root.join("field")` + `equal(join, value)` are generated automatically
+- JPA asks with `EXISTS` whether an element equals the value: a row comes once however many of its elements match (Java; up to 3.1.0-rc5 a join)
 
 ```yaml
 drivers: List<RentDriver> @search(eq)
 # -> SearchDTO: driversItem (RentDriver type)
-# -> Join<Entity, RentDriver> join = root.join("drivers");
-#    return criteriaBuilder.equal(join, driversItem);
+# -> sp = sp.and((r, q, c) -> io.elasticore.springboot3.mapper.Members.equal(r, q, c, "drivers", driversItem));
+#    (Kotlin and 2.x: Join<Entity, RentDriver> join = root.join("drivers"), a row once for each match)
 ```
 
 A search DTO's list of values for one column of the entity - `status: List<OrderStatus> @search(eq)` where the entity's `status` is one enum - also gets `statusItem`, and compares the column with it, no join: `c.equal(r.get("status"),statusItem)` (up to 3.0.261119 it was joined, so the query failed).
 
-Through a relation's field - `productName: List<String> @ref(lines.productName) @search(eq)` - the relation is joined and the value compared with that field of it: `return criteriaBuilder.equal(join.get("productName"), productNameItem);` (before, the joined row itself was compared with the value, so the search failed).
+Through a relation's field - `productName: List<String> @ref(lines.productName) @search(eq)` - the value is compared with that field of the related rows: `Members.equal(r, q, c, "lines.productName", productNameItem)` (before, the joined row itself was compared with the value, so the search failed).
 
 ### 3.6 The in operator and List fields
 
@@ -1537,8 +1544,8 @@ before the query is built.
 
 **List<Entity> field:**
 ```java
-Join<Entity, ItemType> join = root.join("items");
-return join.in(items);
+sp.and((r,q,c) -> io.elasticore.springboot3.mapper.Members.in(r, q, c, "items", items));
+// Kotlin and 2.x: Join<Entity, ItemType> join = root.join("items"), a row once for each match
 ```
 
 ### 3.7 @ref combined with a search condition
@@ -1551,6 +1558,8 @@ companyName: string @search(like) @ref(company.name)
 pinTel: string @search(eq) @ref(box.pin.tel)          # a value object inside a value object (JPA, MongoDB)
 # -> r.get("box").get("pin").get("tel")
 ```
+Where a list stands on the way (`sku: string @search(like) @ref(lines.sku)`; JPA alone, the other two stores stop the build), the condition asks with `EXISTS` whether a row of the list meets it: `Members.<Order, String>and(sp, "lines.sku", (c, member) -> c.like(member, ...))`. The entity comes once and is counted once, however many rows match; `!=` asks for a row that differs. Up to 3.1.0-rc5, and in Kotlin and 2.x, it comes once for each match. What a search asks of one list is asked of one row of it: `sku` and `minQty: int @search(>=) @ref(lines.qty)` find an order with a line that meets both.
+
 A part a value object inherits is reached as its own is (`@ref(home.auto)`). Since 3.1.0 the path may have more than two parts over JPA and MongoDB, and a bare `@search` compares the field the path ends at. What a constant of an enumeration says (`@ref(member.grade.label)`) is no column: search by the constant, `grade: Grade @search(eq) @ref(member.grade)`.
 
 ### 3.8 Practical example
@@ -1653,7 +1662,7 @@ entity:
 Generated: `@Builder.Default private String sortCode="name+";` (Kotlin `override var sortCode: String? = "name+"`).
 If the request sends `sortCode`, that wins. `ShopFlowTest` checks that the Pet Store product search comes out in name order.
 - If you write a property that the entity does not have, a DSL warning (`@sort(...): x is not a field of Product`) is printed and only that property is dropped (this prevents a sort 400).
-- Without `@sort`, the query runs with no ordering, as before.
+- Without `@sort`, the query runs with no ordering, as before. A page of a sorted search ends its order with the entity's key, ascending, so rows that are equal in the sort come once over the pages (Java; from 3.1.0-rc6).
 - It is a 3.0 rule engine (`elcore3`) feature. The 2.x generator does not read `@sort`.
 
 #### What a search may sort by - only what its response shows
@@ -1835,7 +1844,7 @@ fields:
 - A DTO field declared over the entity's, a relation's nested DTO and its key (`teamTeamId`) follow the `@view` of the entity's field, unless they say their own
 - The key and the version (`@jpa:Version`) are read by an update whatever they say, since it finds and checks the row by them: `@view(read)` is right for both
 - On a field of a value object (`@embeddable`) with `@jsonview` only `read` counts where the DTO holds the value itself (ddd, hexagonal, MyBatis, MongoDB): it is sent whole. Its DTO, in layered JPA (`AddressDTO`) or where a `@dtype` names one, follows all three. A part no answer shows keeps its stored value when an update leaves it out (`@writeonly` too, see `@embeddable`), and so does one of such a DTO an update does not read
-- The TypeScript client and `GET /schema/info` (`schemaInfo: model`) say the same: a field no request reads is `readOnly`, and one a create does not read is not `required`
+- The TypeScript client and `GET /schema/info` (`schemaInfo: model`) say the same: a field no request reads is `readOnly`, one no answer shows is `writeOnly`, and one a create does not read is not `required`
 
 ### Automatic inference rules (@jsonview(auto))
 

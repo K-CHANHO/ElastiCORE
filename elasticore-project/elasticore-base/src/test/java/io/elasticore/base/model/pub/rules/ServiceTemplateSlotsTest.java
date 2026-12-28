@@ -90,6 +90,8 @@ public class ServiceTemplateSlotsTest {
         only(slots("accessUpdateBySearch"), JPA, JPA_KT);
         // And it tells by the predicate whether the request asks for anything; the others ask hasCondition.
         only(slots("asksNothing"), JPA, JPA_KT);
+        // The rows of a batch are read in one statement before they are found one by one.
+        only(slots("readAhead"), JPA, JPA_KT);
         // Its merge goes on to the row that has a new member's key: the member is inserted first (DddCollectionRules).
         only(slots("insertMembers", "insertMembersUpdate", "insertMembersEach"), JPA, JPA_KT);
         // The others hand the owner to the store as an argument instead of a Specification.
@@ -128,7 +130,10 @@ public class ServiceTemplateSlotsTest {
                 MYBATIS,
                 MYBATIS_KT);
         // A document: its members are in it, and a deleted one is told apart by the service.
-        only(slots("deleteBody", "deleteNote", "liveFilter", "membersPrepare", "notThere", "pkName"), MONGO, MONGO_KT);
+        only(
+                slots("deleteBody", "deleteNote", "liveFilter", "membersPrepare", "notThere", "pkName", "pkWritten"),
+                MONGO,
+                MONGO_KT);
         // MongoDB writes in a transaction only where the domain has an outbox: the other stores always do.
         only(slots("transactional"), MONGO_PORTS, MONGO_PORTS_KT);
 

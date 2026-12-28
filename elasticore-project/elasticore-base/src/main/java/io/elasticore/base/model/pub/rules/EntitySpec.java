@@ -455,6 +455,19 @@ public final class EntitySpec {
         return namingFiltered.contains(entityName);
     }
 
+    private final java.util.Map<String, ValueReference> rowReferences = new java.util.HashMap<String, ValueReference>();
+
+    /** Registers the row that field refers to as an object, none of it written with the entity. */
+    public EntitySpec rowReference(String fieldName, ValueReference reference) {
+        if (reference != null) rowReferences.put(fieldName, reference);
+        return this;
+    }
+
+    /** The row that field refers to as an object, none of it written with the entity; null for any other field. */
+    public ValueReference rowReference(String fieldName) {
+        return rowReferences.get(fieldName);
+    }
+
     /**
      * A reference that says what becomes of it when the row it points to is deleted:
      * {@code post: Post @onDelete(cascade)} on Comment.
@@ -1811,6 +1824,19 @@ public final class EntitySpec {
     /** The first class above with rows of its own, or null. */
     public String rowsAbove() {
         return classesWithRowsAbove.isEmpty() ? null : classesWithRowsAbove.get(0);
+    }
+
+    private boolean ofNoEntity;
+
+    /** Says that the spec is a DTO's that shows no entity: a request or an answer of its own, or a command's parameters. */
+    public EntitySpec ofNoEntity(boolean none) {
+        this.ofNoEntity = none;
+        return this;
+    }
+
+    /** Whether the spec is that of a DTO that shows no entity. */
+    public boolean ofNoEntity() {
+        return ofNoEntity;
     }
 
     /**

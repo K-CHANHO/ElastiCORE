@@ -203,9 +203,22 @@ public class LayeredLifecycleTest {
                                         : "helper.getDevice().findById(entity.getDeviceId()).orElse(entity)));")),
                         what + "\n" + service);
             } else if ("mongo".equals(mode[0])) {
-                assertTrue(service.contains("return PetMapper.toDTO(write(entity))" + end), what + "\n" + service);
+                // The document as stored, as the next read has it: of a command, and of a create by the key it was
+                // given.
+                String repo = kt ? "helper.device" : "helper.getDevice()";
+                assertTrue(
+                        service.contains("write(entity)" + end + "\nreturn PetMapper.toDTO(" + repo
+                                + ".findById(deviceId).orElse(entity))" + end),
+                        what + "\n" + service);
+                assertTrue(
+                        service.contains("return PetMapper.toDTO(" + repo + ".findById("
+                                + (kt ? "written.deviceId!!" : "written.getDeviceId()") + ").orElse(written))" + end),
+                        what + "\n" + service);
             } else {
-                assertTrue(service.contains("return PetMapper.toDTO(helper"), what + "\n" + service);
+                assertTrue(
+                        service.contains(
+                                "return PetMapper.toDTO(io.elasticore.springboot3.entity.WrittenRow.of(helper"),
+                        what + "\n" + service);
             }
             // A move commands: gives parameters is not written, and said.
             assertFalse(service.contains("onReject"), what + "\n" + service);
@@ -366,7 +379,8 @@ public class LayeredLifecycleTest {
             generate(project, mode[1]);
             String service = read(find(project, "PlainCoreService." + (kt ? "kt" : "java")));
             assertFalse(service.contains("checkDeletable"), service);
-            assertFalse(service.contains("require"), service);
+            // No check of a state: RowKey.required, which every update calls, is none.
+            assertFalse(service.matches("(?s).*\\brequire[A-Z].*"), service);
             assertFalse(service.contains("${deleteFound}"), service);
             assertFalse(read(find(project, "PlainController." + (kt ? "kt" : "java")))
                     .contains("/{plainId}/"));
@@ -537,7 +551,7 @@ public class LayeredLifecycleTest {
             "entity.setStatus(DeviceStatus.APPROVED);",
             "entity.setApprovedAt(java.time.Instant.now());",
             "onApprove(entity);",
-            "return PetMapper.toDTO(helper.getDevice().save(entity));",
+            "return PetMapper.toDTO(io.elasticore.springboot3.entity.WrittenRow.of(helper.getEntityManager(), this, helper.getDevice().save(entity), \"approve\"));",
             "} catch (RuntimeException refused) {",
             "throw io.elasticore.springboot3.entity.RefusedWrite.discard(helper.getEntityManager(), entity, refused);",
             "}",
@@ -728,7 +742,8 @@ public class LayeredLifecycleTest {
                         "entity.setStatus(DeviceStatus.APPROVED);",
                         "entity.setApprovedAt(java.time.Instant.now());",
                         "onApprove(entity);",
-                        "return PetMapper.toDTO(write(entity));",
+                        "write(entity);",
+                        "return PetMapper.toDTO(helper.getDevice().findById(deviceId).orElse(entity));",
                         "}")),
                 service);
         assertTrue(
@@ -760,7 +775,7 @@ public class LayeredLifecycleTest {
                         "entity.status = DeviceStatus.APPROVED",
                         "entity.approvedAt = java.time.Instant.now()",
                         "onApprove(entity)",
-                        "return PetMapper.toDTO(helper.device.save(entity))",
+                        "return PetMapper.toDTO(io.elasticore.springboot3.entity.WrittenRow.of(helper.entityManager, this, helper.device.save(entity), \"approve\"))",
                         "} catch (refused: RuntimeException) {",
                         "throw io.elasticore.springboot3.entity.RefusedWrite.discard(helper.entityManager, entity, refused)",
                         "}",
@@ -825,7 +840,8 @@ public class LayeredLifecycleTest {
                         "entity.status = DeviceStatus.APPROVED",
                         "entity.approvedAt = java.time.Instant.now()",
                         "onApprove(entity)",
-                        "return PetMapper.toDTO(write(entity))",
+                        "write(entity)",
+                        "return PetMapper.toDTO(helper.device.findById(deviceId).orElse(entity))",
                         "}")),
                 service);
     }

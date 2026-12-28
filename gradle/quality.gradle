@@ -379,9 +379,9 @@ mutatedModules.each { path ->
             // two on a workstation that runs other things (-PmutationThreads=).
             threads = (rootProject.findProperty('mutationThreads') ?: (System.getenv('CI') ? 4 : 2)) as int
             // PIT's default margin (1.25 x the test time + 4 s) timed out mutants that cannot loop, on a
-            // minion JVM just restarted or a loaded machine; a workstation is slower and noisier than CI.
+            // minion JVM just restarted or a loaded machine: with 10 s on CI, about one in each group of mutations.
             timeoutFactor = new BigDecimal(System.getenv('CI') ? '1.5' : '2.0')
-            timeoutConstInMillis = System.getenv('CI') ? 10000 : 20000
+            timeoutConstInMillis = System.getenv('CI') ? 30000 : 20000
             // Without the guides in each generated project, as the module's test task.
             // The coverage run leaves the names of the tests of each class here for the JVMs that try mutations
             // (KnownTestsFinder), which ran every one of those classes to learn them.

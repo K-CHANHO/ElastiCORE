@@ -100,6 +100,10 @@ the anchors (`&name`) of a file. Nor is a setting in a project that adds rule se
   Linux says it as well. The same for a DTO `OrderDto` beside the `OrderDTO` that `Order` is generated with.
   Two domains with an `Order` each in one package are said once, with every file they both write (a TypeScript client has one folder for all):
   `.../shop/a.yml:12: [shop] entity Order here and [crm] entity Order in .../crm/a.yml:2 are written as one file, com.acme.domain.model.Order, and only one of them is left; the same goes for OrderService, OrderDTO; rename one - elcoreValidate does not pass with both`
+- **A type may be called as one of Java's** (`Currency`, `Record`, `Locale`, `Module`; the 3.0 Java code, since 3.1.0): the code
+  imports yours. The names the code uses itself give a DSL warning for an entity with a repository (`Page`, `List`, `Function`,
+  `Sort`, `Optional`), and one that is a word of Java with a small first letter stops the build (`Return`, `Case`, `Package`):
+  the code calls the repository by it. Name the entity otherwise and keep its table: `ReturnOrder` with `@table(returns)`.
 - **So are two fields of one generated class that differ in case only** (`itemNo`, `itemno`; the 3.0 code): the Java class has one
   getter for the two, so a value is lost or the code does not compile. The constants of an enum may differ in case only.
 - Build command: `./gradlew build` or `./gradlew elcore`
@@ -310,7 +314,7 @@ YAML read each of them differently. The annotation guide explains the reasons in
 | `@readonly` / `@noinput` | Field decided by the server: it goes out in the response and is not accepted from the request. v3 bundles also do not write it from DTO -> entity in the mapper and drop `@NotNull`/`@NotBlank` from the DTO (annotation-guide §2.2) |
 | `@ref(path)` | Refers to a field of a related entity. The path starts with a relation field of this entity (`model.id`, `customer.name`), not with an entity's name. The 3.0 code reads `@ref(Customer.name)` through `customer`, and copies `modelId @ref(Model.id)` as its own column when the entity has it, each with a warning; the 2.x code leaves such a field out of the mapper. A column that holds another entity's key without a relation is `@fk(Model.id)` |
 | `@dtype(type)` | Sets the DTO conversion type |
-| `@cascade(ALL\|PERSIST\|MERGE\|REMOVE)` | Relation cascade |
+| `@cascade(ALL\|PERSIST\|MERGE\|REMOVE)` | Relation cascade; not on `@ManyToOne` |
 | `@OneToMany(mappedBy="field")` | The other side's field that holds the key. schema.yml shows it as `@relation(mappedBy="field")`, which the DSL does not read |
 | `@fetchjoin` | Applies JOIN FETCH automatically (prevents N+1) |
 | `@notaudited` | Excluded from auditing |
@@ -1006,15 +1010,15 @@ stock.setOnHand(stock.getOnHand().minus(qty));   // 422 if it runs short
 - It is only for the 3.0 rule engine (elcore3). The 2.x generator does not attach the converters.
 
 ### Collection/array types
-> **Works in:** JPA, MyBatis (mode: mybatis) · **Not in:** MyBatis (mode: mybatis) for a collection of values (`List<String>`, `int[]`, `string[]`), `Map` and `HashMap` - only an entity collection with `mappedBy` (stops the build)
+> **Works in:** JPA, MyBatis (mode: mybatis) · **Not in:** MyBatis (mode: mybatis) for a collection of values (`List<String>`, `int[]`, `string[]`) and `HashMap` - only an entity collection with `mappedBy` (stops the build); Kotlin for `HashMap` (stops the build)
 
 | DSL type | Java type | Note |
 |---------|----------|------|
 | `List<T>` | `List<T>` | Collection |
-| `Set<T>` | `Set<T>` | Collection |
-| `Map<K,V>` | `Map<K,V>` | Map |
-| `HashMap` | `java.util.HashMap` | Use HashMap directly |
+| `HashMap` | `java.util.HashMap` | Java only, without its types; over JPA the generated DDL has no column for it, and the build says so |
 | `int[]` / `string[]` | Array | Array type (`Integer[]`, `String[]`); `long[]`, `double[]`, `boolean[]` from 3.0.261117-rc17 (3.0 rule engine) |
+
+The DSL has no `Set` and no `Map`. The build stops at such a field of an entity and says what to write: `List<T>` for a set, a list of a value object that has the key and the value for a map. A DTO leaves the field out, with a warning; it takes a Java class by its full name (`model: java.util.Map`).
 
 A DTO field that is a list of values - `List<Long>`, `List<String>`, or with the DSL's words `List<long>`, `List<string>` - is a `List` of the value's type in the 3.0 code (Java, Kotlin; `number[]`, `string[]` in TypeScript), from 3.0.261117-rc17. 2.x and the 2.x-compatible output leave it out of the DTO, and the build says so; a list of a type nobody knows (`List<Strng>`) is a warning too.
 

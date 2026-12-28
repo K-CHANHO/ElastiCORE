@@ -9,6 +9,7 @@ import io.elasticore.base.model.pub.rules.SourceCode;
 import io.elasticore.base.model.pub.rules.Syntax;
 import io.elasticore.base.model.pub.rules.ValueReference;
 import io.elasticore.base.model.pub.rules.base.RuleText;
+import io.elasticore.base.model.pub.rules.lang.kotlin.KotlinOpen;
 
 import static io.elasticore.base.model.pub.rules.Ctx.ctx;
 
@@ -212,7 +213,9 @@ public class DddReferenceRules implements CodeRules, io.elasticore.base.model.pu
     /** No setter: nothing writes the object, only its id. */
     private void readOnly(SourceCode c, EntitySpec e, FieldSpec f) {
         if (c.syntax() == Syntax.KOTLIN) {
-            c.field(f).modifier("final var").accessor("    private set");
+            // Of a class with a final getter Hibernate makes no proxy, and an open property has no private setter.
+            boolean open = KotlinOpen.opensReferences(c.getEntity());
+            c.field(f).modifier(open ? "var" : "final var").accessor(open ? "    protected set" : "    private set");
         } else if (c.syntax() == Syntax.JAVA) {
             c.addImport("lombok.AccessLevel");
             c.field(f).ensure(withheldSetter(e));
@@ -228,95 +231,6 @@ public class DddReferenceRules implements CodeRules, io.elasticore.base.model.pu
                 "lombok.Setter",
                 "@Setter(AccessLevel.%s)",
                 e.hasMeta("abstract") && e.isAboveValue() ? "PROTECTED" : "NONE");
-    }
-
-    /**
-     * A reference by identity is joined read-only, so a row just saved holds
-     * the id and not yet the other aggregate: the reply would show no partner
-     * name until the next read. The service reads the row back first - one
-     * query, only for entities that reference another by id. After the
-     * service's variables (10) and ports (15).
-     */
-    @Rule(value = "ddd-reference-read-back", target = "service", order = 16)
-    void readBackAfterSave(EntitySpec e) {
-        if (!readsBack(e)) return;
-        // A MyBatis or MongoDB service reads every write back through its port (mybatis-ddd-service,
-        // mongo-ddd-service).
-        if (io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.applies(e)
-                || io.elasticore.base.model.pub.rules.mongo.MongoDocs.applies(e)) return;
-        SourceCode c = ctx(e);
-        String em = c.varValue("emRef") == null ? "entityManager" : c.varValue("emRef");
-        c.var("readBackOpen", "readBack(").var("readBackClose", ")");
-        // A request may hide the row itself (gone: 1): it is written, and there is nothing to read back.
-        String shown = e.mayBeHidden(e.getName())
-                ? String.format("if (io.elasticore.springboot3.entity.HiddenRows.isShown(%s, saved)) ", em)
-                : "";
-        if (c.syntax() == Syntax.KOTLIN) {
-            c.addMethod(String.format(
-                            "    /** Read back after a save: the reference by id is joined read-only, and the reply shows what it points at. */%n"
-                                    + "    private fun readBack(saved: %1$s): %1$s {%n"
-                                    + "        try {%n"
-                                    + "            %2$s.flush()%n"
-                                    + "        } catch (ex: RuntimeException) {%n"
-                                    + "            throw org.springframework.orm.jpa.vendor.HibernateJpaDialect().translateExceptionIfPossible(ex) ?: ex%n"
-                                    + "        }%n"
-                                    + "        %3$s%2$s.refresh(saved)%n"
-                                    + "        return saved%n"
-                                    + "    }",
-                            e.getName(), em, shown)
-                    .replace("\r\n", "\n"));
-        } else {
-            c.addMethod(String.format(
-                            "    /** Read back after a save: the reference by id is joined read-only, and the reply shows what it points at. */%n"
-                                    + "    private %1$s readBack(%1$s saved) {%n"
-                                    + "        try {%n"
-                                    + "            %2$s.flush();%n"
-                                    + "        } catch (RuntimeException ex) {%n"
-                                    + "            // As the commit would have said it: a duplicate key is a 409, not a 500.%n"
-                                    + "            RuntimeException translated = new org.springframework.orm.jpa.vendor.HibernateJpaDialect().translateExceptionIfPossible(ex);%n"
-                                    + "            throw translated != null ? translated : ex;%n"
-                                    + "        }%n"
-                                    + "        %3$s%2$s.refresh(saved);%n"
-                                    + "        return saved;%n"
-                                    + "    }",
-                            e.getName(), em, shown)
-                    .replace("\r\n", "\n"));
-        }
-    }
-
-    /**
-     * The service test, when the service reads back through the repository
-     * helper: the mocked helper answers null for its entity manager, so it is
-     * handed a mocked one. Lenient, because only the tests that save touch it.
-     * Tests given ports already mock the entity manager. After the ports (15).
-     */
-    @Rule(value = "ddd-reference-read-back-test", target = "service_test", order = 16)
-    void readBackInTheServiceTest(EntitySpec e) {
-        if (!readsBack(e)) return;
-        SourceCode c = ctx(e);
-        if (c.syntax() != Syntax.KOTLIN || !"repository".equals(c.varValue("queryMock"))) return;
-        c.varLine("mockDeclarationList", "")
-         .varLine("mockDeclarationList", "    @Mock")
-         .varLine("mockDeclarationList", "    private lateinit var entityManager: jakarta.persistence.EntityManager");
-        c.var("entityManagerMock", "true");
-        String setUp = c.varValue("mockSetUp");
-        c.var("mockSetUp", "%s\n        org.mockito.Mockito.lenient().`when`(helper.entityManager).thenReturn(entityManager)",
-                setUp == null ? "" : setUp);
-    }
-
-    /**
-     * An entity that holds another by id, itself or through a member, and is
-     * saved through its own service: a read-only one has no save to follow.
-     * One that joins it on a field of its own (@joinBy) holds the row before
-     * until it is read again, too.
-     */
-    private boolean readsBack(EntitySpec e) {
-        if (e.hasMeta("readonly")) return false;
-        if (e.aggregateReferencesById(e.getName())) return true;
-        for (FieldSpec f : e.allFields()) {
-            if (f.dslValue("idref") != null || (f.hasDslAny("joinby", "joinfield") && !f.isList())) return true;
-        }
-        return false;
     }
 
     /**
@@ -401,7 +315,8 @@ public class DddReferenceRules implements CodeRules, io.elasticore.base.model.pu
      * a missing source with; the generated API answers both with 404.
      *
      * A reference in a value object is there as an object, with the key the request
-     * gave it: reference.&lt;Entity&gt;.home.cell.
+     * gave it: reference.&lt;Entity&gt;.home.cell. So is one to another aggregate that
+     * says @cascade, which a @ManyToOne does not read.
      *
      * <p>What the entity takes over from an @abstract class is checked here with its own, by its own name; that class
      * has no rows.
@@ -452,7 +367,10 @@ public class DddReferenceRules implements CodeRules, io.elasticore.base.model.pu
         }
         for (FieldSpec f : e.rowFields()) {
             for (ValueReference reference : e.valueReferences(f.name()))
-                body.addAll(inAValue(e, reference, c.syntax()));
+                body.addAll(asAnObject(e, reference, c.syntax()));
+            ValueReference own = saysCascade(f) ? e.rowReference(f.name()) : null;
+            if (own == null || savedWithTheHolder(e, f)) continue;
+            body.addAll(foundByItsClass(e) ? asAnObject(e, own, c.syntax()) : withItsKey(own, e, c.syntax()));
         }
         for (FieldSpec f : e.rowFields()) {
             // The same members SpecFactory.registerReferencing counted: owned, or cascaded to.
@@ -500,8 +418,49 @@ public class DddReferenceRules implements CodeRules, io.elasticore.base.model.pu
                 RuleText.quote(code), syntax.javaClassLiteral(type), read, RuleText.quote(path)));
     }
 
-    /** The lookup of the row a value object of the entity refers to, by the key of the object there (ReferencedRows). */
-    private static java.util.List<String> inAValue(EntitySpec e, ValueReference reference, Syntax syntax) {
+    private static boolean saysCascade(FieldSpec f) {
+        String said = f.dslProperty("manytoone", "cascade");
+        return f.hasDsl("cascade") || (said != null && !said.trim().isEmpty());
+    }
+
+    /** The EntityManager finds a row of any class; MyBatis and MongoDB one that has a repository, which not each has. */
+    private static boolean foundByItsClass(EntitySpec e) {
+        return !io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.applies(e)
+                && !io.elasticore.base.model.pub.rules.mongo.MongoDocs.applies(e);
+    }
+
+    /** The key alone is asked for, of the object there: whether the row is there is the store's to say. */
+    public static java.util.List<String> withItsKey(ValueReference reference, String from, Syntax syntax) {
+        return reference.read(syntax, from, askedForItsKey(reference, syntax));
+    }
+
+    private static java.util.List<String> withItsKey(ValueReference reference, EntitySpec e, Syntax syntax) {
+        return reference.read(syntax, askedForItsKey(reference, syntax), e);
+    }
+
+    private static String askedForItsKey(ValueReference reference, Syntax syntax) {
+        java.util.List<String> names = new java.util.ArrayList<String>();
+        for (String name : reference.keys()) names.add(RuleText.quote(name));
+        return syntax.statement(String.format(
+                "io.elasticore.springboot3.domain.ReferencedRows.requireKey(%s, %s, %%s, %s, %s)",
+                RuleText.quote(reference.path()),
+                syntax.javaClassLiteral(reference.type()),
+                syntax.lambdaSpaced("row", reference.keyOf(syntax, "row")),
+                String.join(", ", names)));
+    }
+
+    /**
+     * A member of the same aggregate goes with the row that holds it (DddCollectionRules), and a member's way back is
+     * the root being saved. A root that refers to its own kind refers to another row.
+     */
+    private static boolean savedWithTheHolder(EntitySpec e, FieldSpec f) {
+        String type = f.coreItemType();
+        if (type.equals(e.ownAggregate())) return !type.equals(e.getName());
+        return e.knowsAggregateOf(type) && e.sameAggregate(type);
+    }
+
+    /** The lookup of the row a reference held as an object names, by the key of the object there (ReferencedRows). */
+    private static java.util.List<String> asAnObject(EntitySpec e, ValueReference reference, Syntax syntax) {
         String code = missingCode(e, reference.path());
         recordMissing(e, reference.path(), reference.simpleType());
         if (reference.joined())

@@ -508,7 +508,9 @@ category: string @default('GENERAL')     # 큰따옴표로 변환
 isActive: boolean @default(true)
 processType: ProcessType @default(ProcessType.HANG)
 createdAt: datetime @default(now)        # LocalDateTime.now() - date, time, timestamp(Instant) 도 now
+openedOn: "date @default(java.time.LocalDate.of(2026, 1, 31))"   # 언어의 식은 그대로 씁니다
 ```
+필드에 담을 수 없는 값(열거형에 없는 상수, 숫자 자리의 단어, 날짜에 적은 `2026-01-31`)을 적으면 그 줄을 알리고 빌드가 멈춥니다(3.1.0).
 
 **새 행에만 들어가고, 수정에는 들어가지 않습니다** (3.0 코드). 엔티티가 그 값으로 시작하므로, 필드를 보내지 않은 생성은 기본값을 저장하고
 응답에도 보여 줍니다. 필수 필드도 같습니다(`stock: int! @default(0)` 은 보내지 않아도 됩니다). DTO 는 빈 채로 시작하므로, 필드를 보내지 않은
@@ -914,7 +916,8 @@ address: Address @Embedded
 # mappedBy 는 관계 어노테이션에 직접 씁니다: 위의 @OneToMany(mappedBy="board"). schema.yml 은
 # 이를 @relation(mappedBy="board") 로 보여 주지만, @relation 은 DSL 이 읽는 어노테이션이 아닙니다.
 ```
-cascade 타입: `ALL`, `PERSIST`, `MERGE`, `REMOVE`
+cascade 타입: `ALL`, `PERSIST`, `MERGE`, `REMOVE`. 한 행을 가리키는 관계에서는 `@OneToOne` 에만 적용됩니다. `@ManyToOne` 에서는 아무것도 cascade 되지 않고 빌드가 경고합니다:
+요청에는 저장된 행의 키를 보내고, 키가 없으면 400(`reference-incomplete`)입니다. 같은 애그리거트의 멤버는 그 행과 함께 저장됩니다(ddd, hexagonal).
 
 `@OneToOne(mappedBy="...")` 는 1:1 관계에서 키를 갖지 않는 쪽을 표시합니다. `mappedBy` 는 키를 가진 상대 엔티티의 필드
 (`Customer` 의 `vipProfile: VipProfile @OneToOne`)를 가리키므로, 두 쪽을 합쳐 컬럼은 하나입니다: `vip_profile_profile_id`.
@@ -1176,8 +1179,8 @@ lastModifiedBy: string(20) @jpa:org.springframework.data.annotation.LastModified
 ```
 
 v3 번들에서는 이 네 필드와 `@jpa:Version` 을 매퍼가 DTO 에서 엔티티로 쓰지 않고, DTO 의 `@NotNull` 도
-빠집니다 (`jpa-write-guard`). 응답에는 그대로 나갑니다. DTO 와 OpenAPI 에도 읽기 전용으로 적으려면
-`@readonly` 를 함께 붙입니다 (§2.2 `@readonly / @noinput`):
+빠집니다 (`jpa-write-guard`). 응답에는 그대로 나갑니다. OpenAPI 문서에는 네 필드가 읽기 전용으로, 버전은 수정이 읽은 그대로
+돌려보내는 값으로 적힙니다. 요청에서 아예 읽지 않게 하려면 `@readonly` 를 함께 붙입니다 (§2.2):
 
 ```yaml
 createdBy: string(20) @jpa:org.springframework.data.annotation.CreatedBy @readonly
@@ -1298,6 +1301,10 @@ customName: string @search(like,comName)   # comName 필드에 like 검색
 검색 요청에는 정렬과 페이지를 위한 이름이 있습니다: `sortCode`, `sortColumn`, `sortAscending`, `sort`, `pageNumber`, `pageSize`, `maxPageSize`,
 `pageable`. 엔티티 필드의 이름이 이와 같으면 그 이름으로는 검색하지 않습니다(DSL 경고. `@search` 를 적었으면 빌드가 멈춤, 3.1.0). 검색 DTO 에
 다른 이름으로 선언하세요: `sheetSize: int @ref(pageSize) @search(eq)`.
+
+범위 검색은 속성을 두 개 만듭니다. `boughtAt @search(between)` 이면 `boughtAtFrom` 과 `boughtAtTo` 입니다. 같은 검색 DTO 에 이 이름의 필드를 적으면 빌드가 멈추고
+(3.1.0. 이전에는 클래스가 컴파일되지 않았음), 엔티티에서 자동으로 들어올 필드이면 DSL 경고와 함께 검색에서 빠집니다. 그 필드를 빼거나, 조건에 다른 이름을
+주세요: `since: datetime @ref(boughtAt) @search(>=)`.
 
 `@expose` 엔티티에서 개별 필드에 `@search` 미지정시 타입 기반 자동 할당:
 - **String** -> `auto` (런타임에 값에 `%` 포함시 like, 아니면 eq)
@@ -1511,18 +1518,18 @@ Kotlin 은 `var notReturned: Boolean? = null` 과 같은 `toSpec` (`c.isEmpty(r.
 
 `List<Entity>` 타입 필드에 `@search(eq)` 적용시:
 - SearchDTO에 `fieldNameItem` 필드 생성 (리스트 요소 타입)
-- JPA `root.join("field")` + `equal(join, value)` 자동 생성
+- JPA 는 값과 같은 요소가 있는지 `EXISTS` 로 조회: 일치하는 요소가 여럿이어도 행은 한 번만 나옴 (Java. 3.1.0-rc5 까지는 join)
 
 ```yaml
 drivers: List<RentDriver> @search(eq)
 # -> SearchDTO: driversItem (RentDriver 타입)
-# -> Join<Entity, RentDriver> join = root.join("drivers");
-#    return criteriaBuilder.equal(join, driversItem);
+# -> sp = sp.and((r, q, c) -> io.elasticore.springboot3.mapper.Members.equal(r, q, c, "drivers", driversItem));
+#    (Kotlin and 2.x: Join<Entity, RentDriver> join = root.join("drivers"), a row once for each match)
 ```
 
 엔티티의 한 컬럼을 값 목록으로 찾는 검색 DTO 필드 - 엔티티의 `status` 가 enum 하나일 때의 `status: List<OrderStatus> @search(eq)` - 도 `statusItem` 을 받고, join 없이 그 컬럼과 비교합니다: `c.equal(r.get("status"),statusItem)` (3.0.261119 까지는 join 으로 만들어져 쿼리가 실패했습니다).
 
-관계의 필드를 통한 검색 - `productName: List<String> @ref(lines.productName) @search(eq)` - 은 관계를 join 하고 값을 그 필드와 비교합니다: `return criteriaBuilder.equal(join.get("productName"), productNameItem);` (이전에는 join 한 행 자체를 값과 비교해, 검색이 실패했습니다).
+관계의 필드를 통한 검색 - `productName: List<String> @ref(lines.productName) @search(eq)` - 은 관련 행의 그 필드와 값을 비교합니다: `Members.equal(r, q, c, "lines.productName", productNameItem)` (이전에는 join 한 행 자체를 값과 비교해, 검색이 실패했습니다).
 
 ### 3.6 in 연산자와 List 필드
 
@@ -1537,8 +1544,8 @@ sp.and((r,q,c) -> r.get("status").in(status));
 
 **List<Entity> 필드:**
 ```java
-Join<Entity, ItemType> join = root.join("items");
-return join.in(items);
+sp.and((r,q,c) -> io.elasticore.springboot3.mapper.Members.in(r, q, c, "items", items));
+// Kotlin, 2.x: Join<Entity, ItemType> join = root.join("items"), 일치하는 수만큼 행이 나옴
 ```
 
 ### 3.7 @ref와 검색 조건 조합
@@ -1551,6 +1558,8 @@ companyName: string @search(like) @ref(company.name)
 pinTel: string @search(eq) @ref(box.pin.tel)          # 값 객체 안의 값 객체 (JPA, MongoDB)
 # -> r.get("box").get("pin").get("tel")
 ```
+경로 중간에 목록이 있으면(`sku: string @search(like) @ref(lines.sku)`. JPA 만 되고, 다른 두 저장소에서는 빌드가 멈춥니다) 조건에 맞는 행이 목록에 있는지 `EXISTS` 로 묻습니다: `Members.<Order, String>and(sp, "lines.sku", (c, member) -> c.like(member, ...))`. 몇 행이 맞든 엔티티는 한 번만 나오고 한 번만 셉니다. `!=` 는 값이 다른 행이 하나라도 있는지 묻습니다. 3.1.0-rc5 까지, 그리고 Kotlin 과 2.x 에서는 맞는 행의 수만큼 나옵니다. 한 검색이 같은 목록에 거는 조건은 목록의 한 행이 모두 만족해야 합니다. `sku`와 `minQty: int @search(>=) @ref(lines.qty)`를 함께 보내면 두 조건을 다 만족하는 줄이 있는 주문을 찾습니다.
+
 값 객체가 물려받은 필드도 자기 필드처럼 적습니다(`@ref(home.auto)`). 3.1.0 부터 JPA 와 MongoDB 에서는 경로가 두 마디보다 길어도 되고, 조건 없는 `@search` 는 경로 끝의 필드와 비교합니다. enum 상수에 딸린 값(`@ref(member.grade.label)`)은 컬럼이 아닙니다: 상수로 검색하세요, `grade: Grade @search(eq) @ref(member.grade)`.
 
 ### 3.8 실용 예시
@@ -1653,7 +1662,7 @@ entity:
 생성: `@Builder.Default private String sortCode="name+";` (Kotlin `override var sortCode: String? = "name+"`).
 요청이 `sortCode` 를 보내면 그것이 이깁니다. Pet Store 상품 검색이 이름순으로 나오는 것을 `ShopFlowTest` 가 확인합니다.
 - 엔티티에 없는 속성을 적으면 DSL 경고(`@sort(...): x is not a field of Product`) 후 그 속성만 빠집니다 (정렬 400 방지).
-- `@sort` 가 없으면 예전처럼 정렬 없이 조회합니다.
+- `@sort` 가 없으면 예전처럼 정렬 없이 조회합니다. 정렬한 검색의 페이지는 항상 엔티티의 키 오름차순으로 끝나므로, 정렬 값이 같은 행도 여러 페이지에 걸쳐 한 번만 나옵니다 (Java, 3.1.0-rc6 부터).
 - 3.0 규칙 엔진(`elcore3`) 기능입니다. 2.x 생성기는 `@sort` 를 읽지 않습니다.
 
 #### 검색이 정렬할 수 있는 것 - 응답이 보여 주는 것만
@@ -1835,7 +1844,7 @@ fields:
 - Entity 필드를 다시 선언한 DTO 필드, 관계의 중첩 DTO와 그 키(`teamTeamId`)는 따로 쓰지 않으면 Entity 필드의 `@view`를 따름
 - 키와 버전(`@jpa:Version`)은 `@view`와 상관없이 수정이 읽음. 수정할 행을 찾고 확인하는 값이기 때문이며, 둘 다 `@view(read)`로 쓰면 됨
 - `@jsonview`를 쓴 값 객체(`@embeddable`)를 DTO가 그대로 담는 곳(ddd, hexagonal, MyBatis, MongoDB)에서는 그 필드의 `read`만 의미가 있음(값 객체는 통째로 보내므로). 값 객체의 DTO(레이어드 JPA의 `AddressDTO`, 또는 `@dtype`으로 지정한 것)는 셋 모두를 따름. 응답에 나오지 않는 필드(`@writeonly` 포함, `@embeddable` 항목 참고)를 수정 요청이 빠뜨리면 저장된 값을 유지하고, 그런 DTO에서 수정이 읽지 않는 필드도 같음
-- TypeScript 클라이언트와 `GET /schema/info`(`schemaInfo: model`)도 같게 알려 줌: 어떤 요청도 읽지 않는 필드는 `readOnly`이고, 생성이 읽지 않는 필드는 `required`가 아님
+- TypeScript 클라이언트와 `GET /schema/info`(`schemaInfo: model`)도 같게 알려 줌: 어떤 요청도 읽지 않는 필드는 `readOnly`, 응답에 나오지 않는 필드는 `writeOnly`이고, 생성이 읽지 않는 필드는 `required`가 아님
 
 ### 자동 추론 규칙 (@jsonview(auto))
 

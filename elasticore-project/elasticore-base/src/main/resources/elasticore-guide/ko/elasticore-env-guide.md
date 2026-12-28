@@ -923,9 +923,9 @@ config:
   (`@Audited`) 등은 클래스에 남기고 경고합니다.
 - **남는 의존**(메타데이터 수준): Spring Data 의 감사 어노테이션(`@CreatedDate` 등)과 도메인 이벤트 발행
   (`@DomainEvents`), enum 의 JSON 코드 변환(Jackson). 도메인 패키지에 `jakarta.persistence`, `org.hibernate` 는 없습니다.
-- **Kotlin**: 클래스를 열어 주는 all-open/no-arg 플러그인은 `@Entity` 를 보고 동작하므로, 이 모드에서는 도메인
-  클래스에 대신 붙는 `@io.elasticore.springboot3.entity.PersistentModel` 을 등록해야 합니다 (안 하면 클래스가
-  final 이 되어 지연 로딩 프록시가 동작하지 않습니다).
+- **Kotlin**: all-open/no-arg 플러그인은 `@Entity` 를 보고 동작하므로, 이 모드에서는 도메인 클래스에 대신 붙는
+  `@io.elasticore.springboot3.entity.PersistentModel` 을 적습니다. 생성된 클래스는 `open` 을 직접 쓰므로(3.1.0-rc6 부터),
+  두 플러그인은 그 안에 직접 더한 프로퍼티와 생성자에 필요합니다.
   ```groovy
   allOpen { annotation 'io.elasticore.springboot3.entity.PersistentModel' }
   noArg   { annotation 'io.elasticore.springboot3.entity.PersistentModel' }
@@ -1352,16 +1352,17 @@ config:
 - `entity` - `name`, `domain`, `label`(요청 언어), `labels`(DSL 이 적은 다른 모든 언어), `path`,
   `key`(키 필드; 복합 키는 이름 목록), `dto`, `searchDto`.
 - `fields` - DTO 클래스의 모든 필드에 늘 있던 키(`type`, `description`, `maxSize`, `enums` - 값도 전과 같음)가 있고,
-  DSL 이 선언한 필드에는 모델이 말하는 것이 더해집니다 - TypeScript 클라이언트의 `XxxFields` 를 쓰는 것과 같은 사실입니다:
+  DSL 이 선언한 필드에는 모델이 말하는 것이 더해집니다 - TypeScript 클라이언트의 `XxxFields`, OpenAPI 문서와 같은 내용입니다:
 
 | 키 | 뜻 |
 |---|---|
 | `kind` | 모델이 보는 값의 종류, Ossie 내보내기의 낱말로: `String`, `Integer`, `Decimal`, `Float`, `Boolean`, `Date`, `Time`, `DateTime`, `DateTimeTz`, `Opaque`; 그리고 `Enum`, `Ref`(다른 엔티티의 키를 담음), `Money`, `Html`, `List`, `Object`(값 객체나 그대로 실리는 DTO) |
 | `label`, `labels` | 요청 언어의 라벨; DSL 이 적은 다른 모든 언어의 라벨(`@label(en=...)`) |
-| `required` | 요청에 반드시 있어야 함(`!`) |
+| `required` | 생성 요청에 반드시 있어야 함(`!`, `@notblank`). `@default` 가 있는 필드와 생성이 읽지 않는 필드(`@view`)는 아님 |
 | `maxLength`, `minLength` | 문자열 길이(`string(30)`, `@length(min=2)`), 있을 때만 |
 | `min`, `max` | 숫자의 한계(`@min(0.01)`, `@max(999)`), 있을 때만 |
-| `readOnly` | 어떤 요청도 쓰지 않음(`@readonly`, `@ref(...)`, 생명주기의 상태, `@compute` ...). 읽기 전용 필드에는 `required`·길이·한계가 없음 |
+| `readOnly` | 어떤 요청도 쓰지 않음(`@readonly`, `@ref(...)`, 생명주기의 상태, ddd 와 hexagonal 의 `@compute` ...). 읽기 전용 필드에는 `required`·길이·한계가 없음. 관련 행의 값(`@ref(product.name)`)은 그 행에서 고치는 값이라 여기서는 항상 읽기 전용. OpenAPI 문서는 보낸 값을 저장하지 않는 경우(layered JPA 외 전부)에만 읽기 전용으로 적음 |
+| `writeOnly`, `version` | 해당할 때만 `true` 로 나옴(3.1.0-rc6 부터). `writeOnly`: 요청은 쓰지만 응답에는 나오지 않는 필드(`@writeonly`, `@password`, `read` 가 없는 `@view`). `version`: 수정이 읽은 그대로 돌려보내는 `@jpa:Version`. 요청에도 응답에도 없는 필드(`@jsonignore`)는 목록에 없음 |
 | `html` | 서버가 정리하는 마크업(`@html`) |
 | `options` | enum 의 값: `value`(JSON 이 보내는 값), `name`(상수), `label`(요청 언어), `labels`(`label_ko` ... 컬럼) |
 | `ref` | 키가 가리키는 것: `entity`, `domain`, `key`, `search`(그 엔티티의 컨트롤러가 제공할 때 `POST .../search` - 다른 도메인의 엔티티는 그 `@expose` 대로), `display`(`{field, of}`) 는 DTO 에 그 행을 보여 주는 필드가 있을 때만(`productName @ref(product.name)`) - 모델에는 다른 표시 필드가 없습니다 |
@@ -1940,6 +1941,7 @@ spring:
 | 관계·`@unique`·`@Index` 추가/삭제 | 외래키·인덱스 추가/삭제 |
 | enum 필드의 `@column` 이 마이그레이션 이력에 처음 나올 때(3.1.0 으로 올릴 때, 또는 그 뒤) | 그 컬럼들의 이름을 한 번 바꾸고 값은 그대로 둡니다. 그 뒤에는 다른 필드의 `@column` 을 바꿀 때와 같습니다: 새 컬럼이 생기고 옛 컬럼은 **검토** - 값을 옮기거나, 이름 변경을 직접 적습니다. 두 필드가 이름을 서로 바꾸면 컬럼은 그대로라서 아무것도 쓰지 않고, 각 필드가 상대의 값을 읽습니다 |
 | 다른 테이블이 이제 가져가는 `@Index` 이름 (테이블 이름 변경, `table.prefix` 추가, 인덱스 이동) | 그 이름의 옛 테이블 인덱스를 먼저 지우고(`drop index uk_coverage_product_code of coverage - jp_coverage takes its name`) 새 테이블에 만듦: PostgreSQL·Oracle·H2 는 한 스키마에 인덱스 이름을 한 번만 둠. 지우는 것은 인덱스이지 행이 아니며, 옛 테이블의 `DROP TABLE` 은 여전히 검토를 기다림 (3.0.261125 부터) |
+| `@joinBy` 관계의 키를 담는 필드가 그 키와 타입이 다름 (키가 `string(12)` 인데 `noted: string(20)`, 3.1) | SQL Server 에는 외래키를 만들지 않습니다. 타입과 길이가 같은 컬럼 사이에만 만들 수 있기 때문입니다. 한쪽이 글자이고 다른 쪽이 숫자이면 PostgreSQL 과 Oracle 에도 만들지 않습니다. 스키마 파일의 그 자리에 이유가 적힙니다. 필드의 타입을 키와 같게 하면 외래키가 **검토**로 나옵니다 |
 | 필드·엔티티 삭제, 타입 변경·줄임, 선택 → 필수, 키 변경 | **검토**: 파일 끝에 주석으로 - 데이터를 잃거나 기존 행에서 실패할 수 있는 것 |
 | Oracle 테이블이 있는 데서 `oracleVersion` 을 23 이상으로 (또는 다시 해제) | Oracle 만, **검토**: boolean 컬럼마다 다른 타입의 새 컬럼으로 옮겨, 그 컬럼이 자리를 잇습니다 (위) |
 

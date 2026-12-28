@@ -110,6 +110,7 @@ public class MapperBaseRules implements CodeRules {
             // A path through no field of the entity has nothing to read through (issue 479): left
             // out, either way - or, in the 3.0 code, copied as the entity's column of the same name.
             sayRefStart(code, e, f, e.dtoClassName());
+            sayRefWithoutPath(code, e, f);
             boolean ownColumn = refIgnoredForOwnColumn(e, f, code.compatible());
             if (ref != null && ref.contains(".") && !ownColumn) {
                 String relation = refRelation(e, f, code.compatible());
@@ -531,14 +532,15 @@ public class MapperBaseRules implements CodeRules {
                 emitSetter(code, REV_BODY, f, keeping(code, e, f, read, plain), code.mapperTarget(f.name()), once);
 
             Conversion managed = pointing(code, e, f, conversion(e, read, false, true));
-            if (!managed.skip)
-                emitSetter(
-                        code,
-                        REV_BODY_EM,
-                        f,
-                        existing(code, e, f, keeping(code, e, f, read, managed)),
-                        code.mapperTarget(f.name()),
-                        once);
+            if (managed.skip) continue;
+            String created = onlyOfANewRow(code, e, f);
+            emitSetter(
+                    code,
+                    REV_BODY_EM,
+                    f,
+                    existing(code, e, f, keeping(code, e, f, read, managed)),
+                    code.mapperTarget(f.name()),
+                    created == null ? once : once == null ? created : created + " && " + once);
         }
     }
 
@@ -602,6 +604,22 @@ public class MapperBaseRules implements CodeRules {
             if (whole || JsonViews.in(JsonViews.CREATE, own.getEntity(), part)) out.add(part);
         }
         return out;
+    }
+
+    /**
+     * The condition of a field an update leaves as it is in the table (@updatable(false), JPA): written into a new row, and
+     * not into one that is stored - the entity would say what the table does not, and the answer is made from it. Null for
+     * any other field.
+     */
+    private static String onlyOfANewRow(SourceCode code, EntitySpec e, FieldSpec f) {
+        if (code.compatible()
+                || !"false".equals(f.dslValue("updatable"))
+                || e.isEmbeddableType(e.getName())
+                // Not read on a value object: its columns are written as its parts say (WordPlaces).
+                || e.isEmbeddableType(f.coreItemType())
+                || io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.applies(e)
+                || io.elasticore.base.model.pub.rules.mongo.MongoDocs.applies(e)) return null;
+        return "(em == null || !em.contains(to))";
     }
 
     /**
@@ -1025,6 +1043,7 @@ public class MapperBaseRules implements CodeRules {
                 // Neither the relation nor the field it is joined on is a request's to set.
                 if (code.isWrittenByRoot(relField) && code.isSystemManaged(owningField)) continue;
                 if (!owningField.equals(f.name())) {
+                    if (ofAnotherType(e, f, relField, relType, owningField)) continue;
                     String write = code.syntax().setterRef(code.mapperTarget(owningField), owningField);
                     FieldSpec owning = entityField(e, owningField);
                     String call = code.compatible() || SpecFactory.domainModel() || owning == null
@@ -1483,8 +1502,28 @@ public class MapperBaseRules implements CodeRules {
                 e.domainName(), dtoName, f.name(), ref, what, example));
     }
 
+    /**
+     * A @ref of one part, asked: Spot @ref(place), is no path: nothing is copied into the field or out of it, unless the
+     * entity has one of the field's name. A search DTO's condition is another thing (MapperSpecRules).
+     */
+    private static void sayRefWithoutPath(SourceCode code, EntitySpec e, FieldSpec f) {
+        String ref = f.dslValue("ref");
+        if (code.compatible() || ref == null || ref.indexOf('.') >= 0) return;
+        if (!e.knowsEntityFields() || entityField(e, f.name()) != null) return;
+        FieldSpec named = entityField(e, ref.trim());
+        String instead = named == null
+                ? String.format("%s has no field %s", e.getName(), ref.trim())
+                : String.format(
+                        "call the field %s, as %s does - @json gives it another name in the JSON",
+                        named.name(), e.getName());
+        SourceCode.dslWarnOnce(String.format(
+                "[%s] %s.%s @ref(%s) reads nothing and stores nothing: a @ref path goes on into a relation or a value"
+                        + " object, as in @ref(customer.name); %s",
+                e.domainName(), e.dtoClassName(), f.name(), ref, instead));
+    }
+
     // The entity's field of that name - the entity's own fields only, as 2.x looks it up - or null.
-    private static FieldSpec entityField(EntitySpec e, String name) {
+    static FieldSpec entityField(EntitySpec e, String name) {
         for (FieldSpec own : e.allFields()) {
             if (own.name().equals(name)) return own;
         }
@@ -1529,11 +1568,54 @@ public class MapperBaseRules implements CodeRules {
         return null;
     }
 
+    /**
+     * Whether the key the request sends for a relation is of another type than the field that holds it (noted: int beside
+     * card: Card @joinBy(noted), whose key is a long). There is no value to write, and the call never compiled: said as a
+     * failure, with both lines.
+     */
+    private static boolean ofAnotherType(
+            EntitySpec e, FieldSpec sent, String relField, String relType, String owningField) {
+        FieldSpec held = null;
+        for (FieldSpec x : e.allFields()) {
+            if (x.name().equals(owningField)) held = x;
+        }
+        if (held == null || boxed(held.typeName()).equals(boxed(sent.typeName()))) return false;
+        String place = io.elasticore.base.model.loader.DslLocations.fieldPlace(e.domainName(), e.getName(), relField);
+        io.elasticore.base.model.pub.rules.ModelCheck.fail(String.format(
+                "[%s] %s.%s: %s holds the key of %s%s, and the key of %s is %s: write %s with the type of that key",
+                e.domainName(),
+                e.getName(),
+                owningField,
+                boxed(held.typeName()),
+                relField,
+                place == null ? "" : " (" + place + ")",
+                relType,
+                boxed(sent.typeName()),
+                owningField));
+        return true;
+    }
+
+    static String boxed(String type) {
+        String simple = RuleText.simpleName(type);
+        switch (simple) {
+            case "int":
+                return "Integer";
+            case "long":
+                return "Long";
+            case "short":
+                return "Short";
+            case "char":
+                return "Character";
+            default:
+                return simple.substring(0, 1).toUpperCase(java.util.Locale.ROOT) + simple.substring(1);
+        }
+    }
+
     private static String compatibleOrNull(SourceCode code, String value) {
         return code.compatible() ? null : value;
     }
 
-    private static boolean hasCascade(EntitySpec e, String fieldName) {
+    static boolean hasCascade(EntitySpec e, String fieldName) {
         for (FieldSpec f : e.ownFields()) {
             if (f.name().equals(fieldName)) return f.hasDsl("cascade");
         }

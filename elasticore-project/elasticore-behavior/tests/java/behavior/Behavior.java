@@ -11,7 +11,6 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Assumptions;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
@@ -31,7 +30,7 @@ import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
  * <p>Requests are committed as in production: no test runs in a transaction of its own, each makes the rows it needs.
  */
 @SpringBootTest(classes = BehaviorApp.class)
-@AutoConfigureMockMvc
+@WithMockMvc
 abstract class Behavior {
 
     static final String STORE = System.getProperty("behavior.store");
@@ -52,8 +51,9 @@ abstract class Behavior {
     @Autowired
     private MockMvc mvc;
 
-    @Autowired
-    ObjectMapper json;
+    /** The application's; Boot 4 has none of Jackson 2, and a plain one reads and writes the same maps. */
+    @Autowired(required = false)
+    ObjectMapper json = new ObjectMapper();
 
     @Autowired
     Stored stored;
@@ -128,6 +128,21 @@ abstract class Behavior {
         return send(caller, "PUT", path, body);
     }
 
+    /** The schemas of the OpenAPI document the application serves, by name. */
+    JsonNode documented() {
+        try {
+            MockHttpServletResponse response = mvc.perform(MockMvcRequestBuilders.get("/v3/api-docs"))
+                    .andReturn()
+                    .getResponse();
+            assertThat(response.getStatus()).isEqualTo(200);
+            return json.readTree(response.getContentAsString(StandardCharsets.UTF_8))
+                    .path("components")
+                    .path("schemas");
+        } catch (Exception e) {
+            throw new AssertionError("the OpenAPI document did not answer: " + e, e);
+        }
+    }
+
     /** A GraphQL query's {@code data}; an error in the answer fails the test. */
     JsonNode graphQl(Caller caller, String query) {
         MockHttpServletRequestBuilder request = MockMvcRequestBuilders.post("/graphql")
@@ -177,7 +192,12 @@ abstract class Behavior {
      * own (rule guide, "Aggregate members").
      */
     static void membersAreWritten() {
-        Assumptions.assumeFalse(LAYERED && "jpa".equals(STORE), "layered JPA does not write members with their root");
+        Assumptions.assumeTrue(membersWritten(), "layered JPA does not write members with their root");
+    }
+
+    /** The same, for a test that has more to say than its members. */
+    static boolean membersWritten() {
+        return !(LAYERED && "jpa".equals(STORE));
     }
 
     /**
@@ -248,6 +268,13 @@ abstract class Behavior {
     /** The conditions of a search are Specifications in the mapper with JPA alone: blueprint-many-searches. */
     static void conditionsAreInTheMapper() {
         Assumptions.assumeTrue("jpa".equals(STORE), "MyBatis and MongoDB keep no condition in the mapper");
+    }
+
+    /** A search fetches relations with {@code @fetchjoin} over JPA; in Kotlin it sorts by the fetched alone so far. */
+    static void relationsAreFetched() {
+        Assumptions.assumeTrue(
+                "jpa".equals(STORE) && "java".equals(System.getProperty("behavior.language")),
+                "blueprint-fetched-sorts is in the combinations of JPA in Java");
     }
 
     /**

@@ -163,8 +163,8 @@ ALTER TABLE stop DROP COLUMN spot_dtype;                       -- 함께 있던 
 ### enum 필드의 @column (@column on an enumeration field)
 
 **누구:** 타입이 enum 인 필드에 `@column`, `@col`, `@db` 를 적은 경우: `role: UserRole @column(ROLE_CD)`. JPA(Java·Kotlin,
-모든 아키텍처)는 셋 다, MyBatis 는 `@db` 만 해당합니다(`@column` 과 `@col` 은 이미 읽었습니다). DSL 에 없는 타입의
-필드(`Map<String,Object>`, `List<String>`), `@abstract` 부모의 필드, `@embeddable` 의 필드도
+모든 아키텍처)는 셋 다, MyBatis 는 `@db` 만 해당합니다(`@column` 과 `@col` 은 이미 읽었습니다). 값 목록
+(`List<String>`)과 DSL 에 없는 타입의 필드, `@abstract` 부모의 필드, `@embeddable` 의 필드도
 같습니다. **보이는 것:** 컬럼이 적은 이름대로 `role_cd` 가 됩니다. 3.0 은 2.x 처럼 이 이름을 알림 없이 빼고
 `role` 에 저장했습니다. 엔티티나 `orm.xml`, 매퍼 XML, DDL, `schema.yml` 에 새 이름이 나오고, 옛 컬럼을 적은 `@Index` 는
 새 컬럼을 가리킵니다. `@embedded(prefix)` 로 넣은 값은 그대로 `prefix_role` 입니다.
@@ -433,6 +433,8 @@ characters`)는 속성 이름 대신 응답 언어의 필드 라벨을 말합니
   이름(MyBatis)을 저장했고, 그런 행을 읽으면 500 이 납니다. 새 코드는 코드를 저장하지만, 이미 있는 행을 고치지는 않습니다. `OPEN: OPN`, `SHUT: SHT` 라면
   `SELECT * FROM item WHERE status NOT IN ('OPN', 'SHT')` 로 찾고, `UPDATE item SET status = 'OPN' WHERE status IN ('0', 'OPEN')` 와 `... 'SHT' WHERE status IN ('1', 'SHUT')` 로 고칩니다. `boolean` 코드와
   순번과 겹치는 숫자(1, 2)는 행만 보고는 알 수 없습니다: JPA 에서는 코드와 상관없이 둘째 상수가 `true` 로 저장됐습니다.
+- `@ManyToOne` 필드의 `@cascade` 에는 DSL 경고가 나옵니다. 3.0 에서도 cascade 는 없었습니다. 참조에 키가 없는 요청은 500 이거나, 행을 잃고도 200 이었는데
+  이제 400(`reference-incomplete`)입니다. layered JPA 에서는 키 없이 객체로 보낸 참조가 모두 그렇습니다. 키를 보내거나 `@OneToOne` 으로 모델링하세요.
 - `@default` 가 있는 필드(3.0.261221 이후의 3.0 릴리스도 같음): 엔티티의 DTO 는 빈 채로 시작하고, 기본값은 행을 만들 때
   들어갑니다. 필드를 보내지 않은 수정은 저장된 값을 그대로 둡니다. 전에는 기본값으로 덮어썼으니, 일부 필드만 보내는 수정이 지나간
   행을 확인하세요. `new ItemDTO().getStock()` 은 `null` 이고, Kotlin 의 필수 필드는 `Int?` 로 선언됩니다: 새 DTO 에서
@@ -512,6 +514,32 @@ characters`)는 속성 이름 대신 응답 언어의 필드 라벨을 말합니
 - 그 자리에서 아무것도 읽지 않는 단어, 키, 섹션, 설정은 DSL 경고가 됩니다. 가리키는 것이 없는 이름도 그렇습니다(없는 엔티티의 `methods:`, 엔티티에
   없는 `@searchable` 필드). `elcoreValidate -Pstrict` 는 실패합니다. 전에도 아무 일을 하지 않던 것이라 생성 코드는 바뀌지 않습니다. 빼거나,
   경고가 알려 주는 대로 적습니다(어노테이션 가이드 첫머리, `elasticore-dsl-guide.md` 1장).
+- JPA: 생성, 수정, 명령이 저장된 행을 그대로 답합니다: 새 `version`, `@updatable(false)` 필드의 저장된 값, 자릿수를 갖춘
+  소수(`2.00`). 전에는 수정이 이전 버전을 답해서, 그 응답을 그대로 다시 보내면 409 였습니다. SQL 문장은 늘지 않고,
+  `@formula` 가 있는 엔티티만 `SELECT` 가 하나 늘어납니다. `PUT /batch` 는 행들을 한 문장으로 읽습니다. 직접 연 긴 트랜잭션 안에서 부른
+  서비스(여러 행을 저장하는 가져오기 등)는 응답을 만들려고 flush 하지 않으므로, 전처럼 이전 버전과 보낸 자릿수를 답합니다.
+- 행의 키가 없는 `PUT` 은 모든 저장소에서 400 입니다(`code: key.required`). 전에는 JPA 에서 500, MyBatis 와 MongoDB 에서 404 였습니다. `PUT /batch` 의
+  행들 가운데 `null` 이 있어도 400 입니다(`code: row.required`).
+- JPA 의 Kotlin: 엔티티가 클래스, 프로퍼티, 함수에 `open` 을 직접 씁니다. 전에는 all-open 플러그인에 맡겼습니다. 참조와 멤버 목록은
+  `final var ... private set` 대신 protected setter 를 가진 open 프로퍼티입니다. Hibernate 는 final getter 가 있는 클래스의 프록시를
+  만들지 않고 그 행을 가리키는 참조를 바로 읽었습니다. ddd 와 hexagonal 에서는 다른 엔티티를 참조하는 엔티티가 모두 그랬고,
+  all-open 플러그인이 없는 빌드에서는 모든 엔티티가 그랬습니다. 이제 Java 처럼 지연 참조입니다. 20 행 한 페이지에 최대 62 개이던
+  문장이 22 개로, 응답에 참조한 행의 값이 없으면 2 개로 줄어듭니다.
+  - 직접 쓴 코드가 그 클래스나 상위 클래스에 있으면 베이스까지 그대로 남아 전처럼 동작합니다. 그런 클래스는 빌드마다 알림 하나에
+    모두 나오고, `-Pstrict` 는 이 알림을 세지 않습니다. 그 클래스를 가리키는 참조는 계속 바로 읽습니다. 바꾸려면 규칙 가이드의 "엔티티 클래스에 직접 쓴 코드" 에서 프록시 뒤에서
+    결과가 달라지는 코드를 확인한 뒤 `open class Card` 로 바꾸고, 직접 쓴 멤버 앞에도 `open` 을 쓰세요.
+  - 트랜잭션이 끝난 뒤 그런 참조를 읽는 직접 쓴 코드는 우연히 값을 얻고 있었고, 이제 `LazyInitializationException` 을 만납니다. 찾으려면
+    올리기 **전에** 애플리케이션을 한 번 시작하세요. 로그의 `HHH000305: Could not create proxy factory for:<클래스>` 마다 참조가 지연으로
+    바뀌는 엔티티가 하나씩 있습니다(all-open 플러그인이 없는 빌드에서는 모든 엔티티가 바뀌고, 로그에는 아무것도 없습니다).
+    그 타입의 프로퍼티를 `@Transactional` 메서드 밖에서 읽는 곳을 보세요: 커밋 뒤의 리스너와
+    `@Async` 리스너, 스케줄러, `NOT_SUPPORTED` 메서드, 그리고 `spring.jpa.open-in-view: false` 이면 직접 쓴 컨트롤러입니다.
+    트랜잭션 안에서 읽거나 직접 쓴 쿼리의 `join fetch` 로 함께 읽으세요. 생성된 코드는 거기서 읽지 않습니다.
+  - 그 밖의 직접 쓴 코드에서 열린 엔티티의 참조는 Hibernate 가 만든 클래스입니다.
+    `card::class` 와 `card.javaClass` 를 찾아 `card is Card` 로 바꾸세요. 이것은 참입니다. 다른 엔티티가 상속하는, 행이 있는 엔티티의
+    참조는 계속 행 자체이고(`pay is CardPay`), 전처럼 바로 읽습니다.
+  - 참조를 출력하는 로그(`"$card"`), 그리고 프로퍼티를 읽는 직접 쓴 `equals`, `hashCode`, `toString` 은 행을 읽습니다. 문장이 하나 더
+    나가고, 트랜잭션이 끝난 뒤에는 `LazyInitializationException` 이 납니다. 키(`card.cardId`)는 읽지 않고도 있습니다. 직접 쓴 컨트롤러가
+    엔티티를 JSON 으로 답하면 프록시도 함께 나갑니다. DTO 로 답하세요.
 - 검색의 페이지 거절(#469): 0 보다 작은 페이지 번호, 1 보다 작거나 검색의 상한보다 큰 페이지 크기는 `bad-request` 대신
   `code: page.number-min`, `page.size-min`, `page.size-max` 로 답합니다. 상태(400), 제목, 영어 `detail` 은
   그대로입니다. 거기서 `bad-request` 로 분기하던 클라이언트는 새 코드를 봐야 합니다.

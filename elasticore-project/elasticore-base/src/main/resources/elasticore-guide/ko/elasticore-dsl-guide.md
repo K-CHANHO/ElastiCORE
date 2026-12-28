@@ -100,6 +100,10 @@ src/main/resources/blueprint/shop/model/order.yml:4: [shop] Order: field: is no 
   `Order` 엔티티에서 생성되는 `OrderDTO` 가 있는데 DTO `OrderDto` 를 선언한 경우도 같습니다.
   두 도메인이 한 패키지에 `Order` 를 하나씩 두면, 함께 쓰는 파일을 모두 적어 한 번 경고합니다 (TypeScript 클라이언트는 폴더가 하나입니다):
   `.../shop/a.yml:12: [shop] entity Order here and [crm] entity Order in .../crm/a.yml:2 are written as one file, com.acme.domain.model.Order, and only one of them is left; the same goes for OrderService, OrderDTO; rename one - elcoreValidate does not pass with both`
+- **타입 이름이 Java 의 타입 이름과 같아도 됩니다**(`Currency`, `Record`, `Locale`, `Module`. 3.0 Java 코드, 3.1.0 부터). 생성된
+  코드가 모델의 타입을 import 합니다. 생성된 코드가 직접 쓰는 이름은 리포지토리가 있는 엔티티에서 DSL 경고가 나옵니다(`Page`, `List`,
+  `Function`, `Sort`, `Optional`). 첫 글자를 소문자로 바꾸면 Java 의 예약어가 되는 이름은 빌드가 멈춥니다(`Return`, `Case`,
+  `Package`): 코드가 리포지토리를 그 이름으로 부르기 때문입니다. 엔티티 이름을 바꾸고 테이블은 그대로 두세요: `ReturnOrder` 와 `@table(returns)`.
 - **생성된 한 클래스에 대소문자만 다른 두 필드가 있어도 경고합니다**(`itemNo`, `itemno`, 3.0 코드). Java 클래스에 getter 가 하나만
   생겨서 값 하나를 잃거나 컴파일이 되지 않습니다. enum 의 상수는 대소문자만 달라도 됩니다.
 - 빌드 명령: `./gradlew build` 또는 `./gradlew elcore`
@@ -310,7 +314,7 @@ YAML 이 다르게 읽기 때문입니다. 자세한 이유는 annotation guide 
 | `@readonly` / `@noinput` | 서버가 정하는 필드: 응답에는 나가고 요청으로는 받지 않음. v3 번들은 매퍼도 DTO -> 엔티티로 쓰지 않고 DTO 의 `@NotNull`·`@NotBlank` 를 뺌 (annotation-guide §2.2) |
 | `@ref(path)` | 연관 엔티티의 필드 참조. 경로는 엔티티 이름이 아니라 이 엔티티의 연관 필드로 시작함(`model.id`, `customer.name`). 3.0 코드는 `@ref(Customer.name)` 을 `customer` 로 읽고, 엔티티에 `modelId` 가 있으면 `modelId @ref(Model.id)` 를 그 컬럼 그대로 복사하며, 각각 경고로 알림. 2.x 코드는 그런 필드를 매퍼에서 뺌. 연관 없이 다른 엔티티의 키를 담는 컬럼은 `@fk(Model.id)` |
 | `@dtype(type)` | DTO 변환 타입 지정 |
-| `@cascade(ALL\|PERSIST\|MERGE\|REMOVE)` | 연관관계 cascade |
+| `@cascade(ALL\|PERSIST\|MERGE\|REMOVE)` | 연관관계 cascade. `@ManyToOne` 에는 적용되지 않음 |
 | `@OneToMany(mappedBy="field")` | 키를 가진 상대편 필드. schema.yml 은 이를 `@relation(mappedBy="field")` 로 보여 주지만 DSL 은 읽지 않음 |
 | `@fetchjoin` | JOIN FETCH 자동 적용 (N+1 방지) |
 | `@notaudited` | 감사 제외 |
@@ -1006,15 +1010,15 @@ stock.setOnHand(stock.getOnHand().minus(qty));   // 모자라면 422
 - 3.0 규칙 엔진(elcore3) 전용입니다. 2.x 생성기에는 변환기가 붙지 않습니다.
 
 ### 컬렉션/배열 타입
-> **동작:** JPA, MyBatis (mode: mybatis) · **안 됨:** MyBatis (mode: mybatis) 에서 값 컬렉션(`List<String>`, `int[]`, `string[]`), `Map`, `HashMap` - `mappedBy` 가 있는 엔티티 컬렉션만 (빌드 중단)
+> **동작:** JPA, MyBatis (mode: mybatis) · **안 됨:** MyBatis (mode: mybatis) 에서 값 컬렉션(`List<String>`, `int[]`, `string[]`), `HashMap` - `mappedBy` 가 있는 엔티티 컬렉션만 (빌드 중단). Kotlin 의 `HashMap` (빌드 중단)
 
 | DSL 타입 | Java 타입 | 비고 |
 |---------|----------|------|
 | `List<T>` | `List<T>` | Collection |
-| `Set<T>` | `Set<T>` | Collection |
-| `Map<K,V>` | `Map<K,V>` | Map |
-| `HashMap` | `java.util.HashMap` | HashMap 직접 사용 |
+| `HashMap` | `java.util.HashMap` | Java 전용, 타입 인자 없이 씀. JPA 에서는 생성 DDL 에 컬럼이 없고, 빌드가 그렇다고 알려 줌 |
 | `int[]` / `string[]` | Array | 배열 타입 (`Integer[]`, `String[]`). `long[]`·`double[]`·`boolean[]` 은 3.0.261117-rc17 부터 (3.0 규칙 엔진) |
+
+DSL 에는 `Set` 과 `Map` 이 없습니다. 엔티티에 그런 필드가 있으면 빌드가 그 줄에서 멈추고 무엇을 쓸지 알려 줍니다: 집합은 `List<T>`, 맵은 키와 값을 가진 값 객체의 목록. DTO 에서는 필드를 빼고 경고합니다. DTO 에는 Java 클래스를 전체 이름으로 쓸 수 있습니다 (`model: java.util.Map`).
 
 DTO 의 값 목록 필드 - `List<Long>`, `List<String>`, DSL 단어로 `List<long>`, `List<string>` - 는 3.0.261117-rc17 부터 3.0 코드에서 그 값 타입의 `List` 입니다 (Java, Kotlin. TypeScript 는 `number[]`, `string[]`). 2.x 와 2.x 호환 출력은 DTO 에서 빼고, 빌드가 그렇다고 알려 줍니다. 아무도 모르는 타입의 목록(`List<Strng>`)도 경고합니다.
 

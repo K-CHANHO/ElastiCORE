@@ -83,6 +83,9 @@ final class IdReferences {
         boolean more = true;
         while (more) more = apply(model, models, entities, parser, shortColumns, fieldColumns, true);
         apply(model, models, entities, parser, shortColumns, fieldColumns, false);
+        // One joined on a field that is not there, nor among the identities by now, is a reference as any other.
+        if (withoutMissingJoins(model, models))
+            apply(model, models, entities, parser, shortColumns, fieldColumns, false);
         // Over MongoDB the field of @joinBy is a value the document has, and is asked for nowhere.
         if (RulesConfig.persistenceOfMode(model.getConfig("mode", "jpa")) == RulesConfig.Persistence.MONGO) return;
         for (Entity entity : entities) {
@@ -116,6 +119,44 @@ final class IdReferences {
             if (pk == null || !sameType(pk, held)) continue;
             f.getAnnotationMap().put("joinkey", Annotation.create("joinkey", by.trim()));
         }
+    }
+
+    /** What stands in the place of the @joinBy of a relation that names no field: what it said, for the warning. */
+    public static final String MISSING_JOIN = "joinbymissing";
+
+    /**
+     * Reads a relation whose @joinBy names no field, or one that is a relation itself, as one without it, with a key
+     * column of its own: that is what its entity was, while the mapper set the field that is not there, and the code did
+     * not compile. The build says that the name leads nowhere (UnresolvedNames). Whether there was one.
+     */
+    static boolean withoutMissingJoins(ECoreModel model, List<ECoreModel> models) {
+        boolean any = false;
+        ModelComponentItems<Entity> all = model.getEntityModels().getItems();
+        for (int i = 0; i < all.size(); i++) {
+            Entity entity = all.get(i);
+            ModelComponentItems<Field> items = entity.getItems();
+            for (int j = 0; items != null && j < items.size(); j++) {
+                Field f = items.get(j);
+                String by = f.getAnnotationValue("joinby", "joinfield");
+                if (by == null || !by.trim().matches("[A-Za-z_$][\\w$]*")) continue;
+                boolean found = holdsAKey(entity, by.trim(), model);
+                for (Entity row : rowsWith(f, entity, models)) found |= holdsAKey(row, by.trim(), model);
+                if (found) continue;
+                f.getAnnotationMap().remove("joinby");
+                f.getAnnotationMap().remove("joinfield");
+                f.getAnnotationMap().put(MISSING_JOIN, Annotation.create(MISSING_JOIN, by.trim()));
+                any = true;
+            }
+        }
+        return any;
+    }
+
+    /** Whether the entity has a value of the name, which may hold a key. */
+    private static boolean holdsAKey(Entity entity, String name, ECoreModel model) {
+        Field field = (Field) entity.getAllFieldListMap().get(name);
+        return field != null
+                && (field.getTypeInfo() == null || !field.getTypeInfo().isList())
+                && target(field, model) == null;
     }
 
     /** Whether both hold the same kind of key: a long, an int or a string. */
@@ -194,11 +235,12 @@ final class IdReferences {
                     }
                 }
 
-                boolean required = f.hasAnnotation("notnull");
+                // Over JPA @nn and @required say it as ! does: the relation is read-only beside its key, whose column
+                // it is.
+                boolean required = f.hasAnnotation("notnull") || (jpa && f.hasAnnotation("nn", "required"));
                 for (String word : new String[] {"nn", "required"}) {
-                    // Over JPA the relation's own column takes it, and so does the DTO @dtype names.
-                    if (required || jpa || !f.hasAnnotation(word) || f.hasAnnotation("dtype", "dtotype", "dto"))
-                        continue;
+                    // The DTO @dtype names takes it.
+                    if (required || !f.hasAnnotation(word) || f.hasAnnotation("dtype", "dtotype", "dto")) continue;
                     io.elasticore.base.util.ConsoleLog.storeLog(
                             "DSL_WARN",
                             String.format(

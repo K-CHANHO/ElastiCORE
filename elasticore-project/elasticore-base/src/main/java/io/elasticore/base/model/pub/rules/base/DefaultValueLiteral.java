@@ -31,6 +31,34 @@ public final class DefaultValueLiteral {
         }
     }
 
+    /** Whether the enumeration has the constant; true for an expression, and for a type no model declares. */
+    private static boolean hasConstant(String typeName, String val) {
+        io.elasticore.base.ECoreModelContext ctx = io.elasticore.base.model.core.BaseECoreModelContext.getContext();
+        io.elasticore.base.model.enums.EnumModel found =
+                ctx == null ? null : ctx.findModelComponent(typeName, io.elasticore.base.model.enums.EnumModel.class);
+        if (found == null || val.indexOf('(') >= 0) return true;
+        String name = val.substring(val.lastIndexOf('.') + 1).trim();
+        for (io.elasticore.base.model.enums.EnumConstant each :
+                found.getEnumConstantItems().getItemList()) {
+            if (each.getIdentity().getName().equals(name)) return true;
+        }
+        return false;
+    }
+
+    private static boolean compatible(EntitySpec e) {
+        SourceCode code = Ctx.codeOf(e);
+        return code != null && code.compatible();
+    }
+
+    /** A text as a literal: a quote in it, and Kotlin's dollar, would end it or be read. 2.x wrote it as it is. */
+    private static String text(EntitySpec e, String val) {
+        if (compatible(e)) return RuleText.quote(val);
+        SourceCode code = Ctx.codeOf(e);
+        String out = val.replaceAll("(?<!\\\\)\"", "\\\\\"");
+        if (code != null && code.syntax() == Syntax.KOTLIN) out = out.replaceAll("(?<!\\\\)\\$", "\\\\\\$");
+        return RuleText.quote(out);
+    }
+
     /**
      * The DTO variant, ported from DtoSrcFilePublisher.getDefaultValueSetup:
      * temporal defaults are dropped - a DTO date stays null - and BigDecimal
@@ -41,6 +69,9 @@ public final class DefaultValueLiteral {
         if (val == null) return null;
 
         if (e.isKnownEnum(f.coreItemType()) || isGlobalEnum(f.coreItemType())) {
+            // Copied from another domain's entity, whose enumeration of the name is not the one this DTO has: that is
+            // said (WrittenDomains), and the constant is none of this one.
+            if (!compatible(e) && !hasConstant(f.coreItemType(), val)) return null;
             if (val.contains(".")) return val;
             return String.format("%s.%s", f.coreItemType(), val);
         }
@@ -99,9 +130,9 @@ public final class DefaultValueLiteral {
         if (f.isStringType()) {
             if (val.startsWith("\"") && val.endsWith("\"")) return val;
             if (val.startsWith("'") && val.endsWith("'")) {
-                return RuleText.quote(val.substring(1, val.length() - 1));
+                return text(e, val.substring(1, val.length() - 1));
             }
-            return RuleText.quote(val);
+            return text(e, val);
         }
         if (f.isMoney() || f.isQuantity()) return valueType(f, val);
         if (f.isBigDecimal()) {
@@ -116,15 +147,25 @@ public final class DefaultValueLiteral {
             return code != null && code.compatible() ? val : made(e, "java.math.BigInteger", val.trim());
         }
         if ("LONG".equals(base) || "P_LONG".equals(base)) {
-            return val.toUpperCase(Locale.ROOT).endsWith("L") ? val : String.format("%sL", val);
+            return takenAsItIs(e, val) || val.toUpperCase(Locale.ROOT).endsWith("L") ? val : String.format("%sL", val);
         }
         if ("FLOAT".equals(base) || "P_FLOAT".equals(base)) {
-            return val.toUpperCase(Locale.ROOT).endsWith("F") ? val : String.format("%sF", val);
+            return takenAsItIs(e, val) || val.toUpperCase(Locale.ROOT).endsWith("F") ? val : String.format("%sF", val);
         }
         if ("DOUBLE".equals(base) || "P_DOUBLE".equals(base)) {
-            boolean needsPoint = !val.toUpperCase(Locale.ROOT).endsWith("D") && !val.contains(".");
+            boolean needsPoint =
+                    !takenAsItIs(e, val) && !val.toUpperCase(Locale.ROOT).endsWith("D") && !val.contains(".");
             return needsPoint ? String.format("%s.0", val) : val;
         }
         return val;
+    }
+
+    /**
+     * A value that ends in no number, which takes no suffix: {@code Long.MAX_VALUE}, a call; nor does {@code 1e3} take a
+     * point. 2.x wrote one after them all.
+     */
+    private static boolean takenAsItIs(EntitySpec e, String val) {
+        return !compatible(e)
+                && (!val.matches("(?:.*[^\\w$.])?[0-9][\\w.]*") || val.matches("[-+]?[0-9.]+[eE][-+]?[0-9]+"));
     }
 }

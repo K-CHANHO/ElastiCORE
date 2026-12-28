@@ -142,23 +142,60 @@ Kotlin 판은 시그니처의 널 허용까지 서비스와 맞춥니다 (`save(
 | `ddd-repository-port` / `-adapter` | O | O | - | 브라우저에는 리포지터리가 없음 |
 | `hex-usecase` | O | O | - | 두 언어의 스켈레톤이 모두 있음 |
 
-> **Kotlin 에서 setter 를 봉인하는 법.** `private set` 만 쓰면 컴파일이
-> 거부합니다 — *"Private setters are not allowed for open properties"*. 엔티티
-> 프로퍼티가 `open` 인 것은 all-open 플러그인 때문이고, 그게 없으면 Hibernate 가
-> 프록시를 못 만듭니다. 한동안 이건 **ORM 의 요구와 캡슐화가 서로를 배제하는**
-> 것으로 기록돼 있었습니다.
->
-> 배제하지 않습니다. 플러그인은 **기본값이 final 인 것을 열 뿐, 명시적 `final` 은
-> 그대로 둡니다.** 그래서 생성물은 이렇습니다:
+> **Kotlin 엔티티의 `open` (JPA).** 생성된 엔티티는 클래스, 프로퍼티, 함수에 `open` 을 직접 씁니다(3.1.0-rc6 부터).
+> 그래서 빌드에 all-open 플러그인이 없어도 됩니다. Hibernate 는 지연 참조를 엔티티 아래에 만든 클래스로 읽습니다.
+> final getter 가 하나라도 있는 클래스에는 그것을 만들지 않고, 시작할 때 로그에 `HHH000305` 를 남긴 뒤
+> 그 클래스를 가리키는 참조를 하나하나 바로 읽습니다.
 >
 > ```kotlin
-> final var items: MutableList<OrderItem>? = null
->     private set
+> open var items: MutableList<OrderItem>? = null
+>     get() = io.elasticore.springboot3.entity.MemberList.view(field)
+>     protected set
 > ```
 >
-> 프로퍼티는 봉인되고 클래스는 열린 채로 남습니다 — 양쪽이 실제로 필요로 하던
-> 것이 각각 그것이었습니다. Hibernate 는 프로퍼티가 아니라 필드에 쓰므로 영향이
-> 없습니다.
+> open 프로퍼티에는 `private set` 을 쓸 수 없어서 setter 가 protected 이고, 베이스 아래의 여러분 클래스는 그 값을 대입할 수
+> 있습니다. 그때 지켜야 할 것:
+> - 참조(`card`)는 읽는 용도이고, 저장되는 것은 키(`cardId`)입니다. 키에 쓰세요. `card` 에 대입한 값은 저장되지 않고,
+>   `cardId` 를 바꾼 뒤에도 `card` 는 행을 다시 읽을 때까지 예전 행입니다.
+> - 목록은 `addOrderItem`, `removeOrderItem`, `replaceItems` 로 바꿉니다. 멤버에 루트를 넣는 일까지 합니다. 목록에 대입하지 마세요.
+>   저장된 루트에서는 저장이 실패하고(`A collection with orphan deletion was no longer referenced by the owning entity
+>   instance`), 새 루트에서는 멤버가 루트 없이 저장됩니다.
+>
+> **엔티티 클래스에 직접 쓴 코드.** 빌드는 전체를 직접 생성한 클래스만 엽니다. 직접 쓴 코드가 그 클래스나 상위 클래스에 있으면
+> 베이스까지 3.1.0-rc5 가 생성한 그대로 둡니다. 그 클래스를 가리키는 참조는 바로 읽으므로 문장이 더 나가고 결과는 같습니다.
+> 그런 클래스는 빌드마다 알림 하나에 모두 나오고, `-Pstrict` 는 이 알림을 세지 않습니다. 처음 쓸 때 읽게 하려면 `open class Card` 로 바꾸고, 직접 쓴 멤버 앞에도 `open` 을
+> 씁니다. 그때부터 빌드는 직접 쓴 코드를 검사하지 않습니다. 먼저 아래를 찾아보세요. 프록시 뒤에서 결과가 달라지는 코드입니다.
+>
+> | 직접 쓴 코드 | 예 | 결과 |
+> |---|---|---|
+> | 값을 저장하고 `open` 이 아닌 프로퍼티 | `@PostLoad` 가 채우는 `var mood = "none"` | 참조가 자기 값을 따로 가집니다: `"none"` |
+> | 다른 객체의 private 멤버를 읽기 | `fun same(o: Card) = o.mark == mark` | `o` 가 참조이면 `mark` 가 비어 있습니다 |
+> | 멤버를 쓰는 `init` 이나 초깃값 | `open var face = mood.take(2)` | 그 카드를 참조하는 행을 읽을 때마다 `NullPointerException` |
+> | private 멤버를 읽거나 클래스를 묻는 기본 인자 | `fun told(by: String = mark) = by` | 참조에서 계산됩니다 |
+> | 위와 같은 코드가 있는 직접 만든 상위 클래스나 인터페이스 | `fun kind(k: String = javaClass.name) = k` | 클래스 안에 있을 때와 같습니다 |
+> | 클래스 비교. 엔티티를 받는 바깥 함수도 같습니다 | `javaClass != other?.javaClass` | `row == card` 도 `card == card` 도 false 입니다. `other is Card` 로 묻고 키를 비교하세요 |
+> | `this` 를 비교하거나 밖으로 내보내기 | `fun self() = this` | `this` 는 행입니다: `card.self() === card` 는 false. 위와 같은 `equals` 가 있으면 둘은 같습니다 |
+> | `open` 이 아닌 함수에서 묻는 `isInitialized` | `fun ready() = ::mood.isInitialized` | 참조에게 묻습니다: `false` |
+> | `open` 이 아닌 함수에서 부르는 `AbstractAggregateRoot` 의 `andEventsFrom` | `fun take(o: Card) { andEventsFrom(o) }` | 이벤트가 참조에 담기고, 행에는 없습니다 |
+> | 엔티티를 상속하는 직접 만든 클래스 | `card is GoldCard` | `false`. 프로젝트에서 그 클래스를 찾으면 빌드가 엔티티를 전과 같이 둡니다 |
+>
+> - `open` 은 3.1.0-rc6 이후의 빌드가 그 클래스를 알림에 적은 뒤에 쓴 것만 셉니다. 전부터 `open` 이던 클래스는 `open` 을 지우고
+>   한 번 빌드한 뒤 다시 쓰세요.
+> - `elasticore.merge=false` 이면 `open` 을 읽지 않고, 직접 쓴 코드가 있는 클래스는 열지 않습니다.
+> - 빌드가 전체를 생성한 클래스는 `open` 이고, 나중에 코드를 써도 그대로입니다. 그때는 두 번째 알림에 나옵니다. 위 표가 적용됩니다.
+> - all-open 플러그인이 `jakarta.persistence.Entity` 를 열면 멤버에는 `open` 이 필요 없고 클래스에는 필요합니다. 그런 빌드에서는
+>   직접 쓴 코드가 있는 클래스 위의 `@abstract` 엔티티도 전과 같이 남습니다. 플러그인이 전에도 전체를 열던 클래스(layered, 그리고 ddd 에서
+>   참조나 목록이 없는 클래스)는 그때도 지금도 프록시가 있어서 알림에 나오지 않습니다. 위 표의 결과는 그런 클래스에 전부터 해당했습니다.
+> - 행이 있는 엔티티를 다른 엔티티가 상속하면, 직접 쓴 코드가 없어도 프로퍼티는 전과 같이 남습니다. 프록시에는 `pay is CardPay` 가
+>   false 이기 때문입니다.
+>
+> 생성된 엔티티에는 `equals`, `hashCode`, `toString` 이 없습니다. 같은 객체일 때만 같고, 한 트랜잭션 안에서는 참조와 그 키로 찾은
+> 행이 같은 객체입니다. 트랜잭션이 끝나면 다릅니다. 참조를 출력하면(`"$card"`) 행을 읽습니다. 트랜잭션 안에서는 문장이 하나
+> 더 나가고, 끝난 뒤에는 `LazyInitializationException` 이 납니다. 키(`card.cardId`)는 읽지 않고도 있습니다. `equals` 가 있는 키 클래스,
+> 값 객체, 이벤트는 값만 담고 엔티티를 담지 않습니다.
+>
+> MyBatis 와 MongoDB 의 엔티티는 전과 같고(`final var ... private set`), `mode: mongo` 에서는 빌드가
+> 도큐먼트를 엽니다.
 
 여기서 X 인 항목은 조용히 빠지지 않습니다. 언어 전용 규칙은 자기가 쓰는 언어를
 말하고(`requireSyntax`), 다른 언어에서 선택되면 그 자리에서 멈춥니다.
@@ -909,6 +946,7 @@ public class OrderRepositoryAdapter implements OrderRepositoryPort, OrderQueryPo
 | 생성(`save`)에 이미 있는 식별자 | 거절 (`DuplicateKeyException`). 덮어쓰지 않음 | 409 |
 | 수정에 보낸 `version` 이 행의 것과 다름 | 거절 (`ObjectOptimisticLockingFailureException`) | 409 |
 | 수정이 보낸 값이 제약 위반 (`@Size` 등) | 거절 (`ConstraintViolationException`). 보낸 필드만 검사 | 400 |
+| 행의 키가 없는 수정 | 거절 (`BadRequestException`, 코드 `key.required`). `PUT /batch` 도 같음 | 400 - `itemId is missing: it says which row to update` |
 | 없는 행 수정 | `EntityNotFoundException` | 404 |
 | 요청이 가리킨 행이 없음 - 다른 애그리거트를 id 로 참조 (`loan.memberId`, 주문 줄의 `itemId`), 값 객체 안의 참조(`home.clerk`)와 모델이 가진 필드로 가리키는 `@joinBy` 도 같음 | `InvariantViolationException`, 코드 `reference.<Entity>.<relation>` (DDD 번들, 저장 전 `requireReferences`) | 404 - `Member 99 does not exist` |
 | 지금 상태로는 할 수 없는 명령·삭제 (`states:`) | `InvariantViolationException`, 코드 `state.…` | 409 |
@@ -1080,11 +1118,13 @@ HTTP/1.1 409
 | `invariant.<Entity>.<field>.min` / `.max` / `.minsize` / `.maxsize` | 필드 범위 불변식 | 라벨로: `{0}` 필드, `{1}` 엔티티 |
 | `invariant.<Entity>.<조건>` | `@invariant(조건, '문장')` — 조건식으로 만든 이름 (`items.size > 0` -> `items-size-gt-0`) | 라벨로: `{0}` 조건이 처음 읽는 필드, `{1}` 엔티티 |
 | `reference.<Entity>.<relation>` | 요청이 id 로 가리킨 행이 없음 - 다른 애그리거트 참조(저장 전 확인), `@snapshot` 의 원본 (404); 값 객체 안이면 참조까지의 경로 `reference.Store.home.clerk` | 식별자 |
-| `reference-incomplete` | 키 필드가 여럿인 행을 가리키면서 그중 일부만 보냄 (400) | `{0}` 참조, `{1}` 빠진 필드 |
+| `reference-incomplete` | 행을 가리키면서 키를 보내지 않았거나 키 필드 중 일부만 보냄 (400) | `{0}` 참조, `{1}` 빠진 필드 |
 | `upstream` | 다른 시스템 호출 실패 (`PortCallException`, 502) | - |
 | `unreadable`, `method-not-allowed`, `unsupported-media-type`, `not-acceptable` | 컨트롤러 전의 거절 (`RequestShapeErrors`; 제목 `error.<code>.title`, 문장 `error.<code>`) | 405 `{0}` 메서드, 415 `{0}` 본문 형식, 406 `{0}` 낼 수 있는 형식 |
 | `error.no-such-path`, `error.missing-value` | 없는 경로(404 `not-found`)의 문장, 없는 파라미터의 필드 메시지 | `{0}` 경로 / - |
 | `reference-incomplete` | 키 필드가 여럿인 행을 가리키면서 그중 일부만 보냄 (400) | `{0}` 참조, `{1}` 빠진 필드 |
+| `key.required` | 어느 행인지 알 수 없는 수정 (400, 제목 `error.bad-request.title`) | `{0}` 키 필드 |
+| `row.required` | `PUT /batch` 의 행들 가운데 있는 `null` (400, 같은 제목) | `{0}` 행의 순서, 1 부터 |
 | `page.number-min`, `page.size-min`, `page.size-max` | `PageableObject.getPageable()` 이 검색 페이지를 거절 (400, 제목 `error.bad-request.title`): 음수 `pageNumber`, 1 보다 작은 `pageSize`, 검색의 상한보다 큰 `pageSize` | `{0}` 요청한 수; `.size-max` 는 `{0}` 상한, `{1}` 요청한 크기 - 숫자는 쓴 그대로 (`1000`); 값은 텍스트로 오므로 `{0}` 으로 쓰세요: `{0,number}` 는 형식화하지 못해 영어 문장이 나갑니다 |
 | `typeMismatch.<필드>` | 타입이 받지 않는 값의 필드 메시지. `typeMismatch.lines[0].quantity` 그 줄만, `typeMismatch.lines.quantity` 모든 줄. 둘 다 없으면 타입이 거절한 메시지(`Quantity`, enum 의 `fromCode` - 영어), 그것도 없으면 `error.type.number` / `.boolean` / `.text` / `.datetime` / `.enum` / `.other` | `.enum` 의 `{0}` 가능한 값 |
 | (손으로 쓴 코드) | 손으로 쓴 거절에 준 메시지 코드 (아래) | 준 값 |
@@ -2082,7 +2122,7 @@ relationships:
 | `@Embedded` 값 객체 | 그 컬럼들 (`deliveryAddress.city`) | `@embedded(prefix)` 면 `prefix_city` |
 | enum 필드 | `datatype: String` + `ai_context: "Codes: PLC = Placed, ..."`, 그리고 확장에 데이터로: `{"enumeration": "OrderStatus", "codes": {"PLC": "Placed", ...}}`. 언어별 라벨 컬럼(`label_en`, DSL 가이드 "enumeration 의 다른 언어 라벨")이 있으면 `ai_context` 에 `PLC = Placed (ja: 注文済み, ko: 주문됨)`, `codes` 옆에 `"code_labels": {"PLC": {"ja": "注文済み", "ko": "주문됨"}, ...}` | 테이블에는 코드만 있으므로 뜻을 함께 - 사람에게는 문장, 프로그램에게는 객체 |
 | 다른 엔티티 참조 | `relationships[]` + 조인 컬럼 필드 | 실제 조인 컬럼 (`referenceColumn: short` 면 `customer_id`). `@OneToOne` 참조에는 `cardinality: OneToOne` 이 붙고 조인 컬럼이 `unique_keys` 에 들어감. 나머지는 모두 Ossie 의 기본값인 `ManyToOne` 이라 쓰지 않음 (3.1.0-rc6 부터) |
-| `@password`, `@writeonly` (`@nooutput`), `@encrypt` | **내보내지 않음** | 애플리케이션도 읽어 주지 않는 값, 그리고 암호문과 그 인덱스. `omitted_columns` 에 기록. 키와 relationship 은 이런 컬럼을 쓰지 않음: 이런 컬럼으로 조인하는 참조(`customerId: long @writeonly` 옆의 `customer: Customer`)는 relationship 으로 내보내지 않고 경고. 참조에 붙이면 조인 컬럼과 그 relationship |
+| `@password`, `@writeonly` (`@nooutput`), `@encrypt` | **내보내지 않음** | 애플리케이션도 읽어 주지 않는 값, 그리고 암호문과 그 인덱스. `omitted_columns` 에 기록. 키와 relationship 은 이런 컬럼을 쓰지 않음: 이런 컬럼으로 조인하는 참조(`customerId: long @writeonly` 옆의 `customer: Customer`)는 relationship 으로 내보내지 않고 경고. 참조에 붙이면 조인 컬럼과 그 relationship. `@jsonignore` 나 `read` 가 없는 `@view` 를 붙인 값의 컬럼도 여기에 기록 (3.1.0-rc6 부터, 키는 제외) |
 | `@sensitive` | **내보내지 않음** | 애플리케이션은 읽지만, 모델을 보고 쿼리를 쓰는 BI·AI 도구에는 내놓지 않을 값 (이메일, 로그인 제공자의 계정 id, API 키). `omitted_columns` 에 기록하고, 모델의 `ai_context` 가 그런 컬럼을 뺐다고 알림. `@Embedded` 값 객체에 붙이면 그 컬럼 전부. 참조에 붙이면 조인 컬럼과 그 relationship (따로 있는 `customerId` 필드는 그 필드의 표시대로). `@sensitive` 필드로 조인하는 참조도 relationship 으로 내보내지 않고 경고. 그 필드를 읽는 지표는 dataset 에 없는 컬럼을 읽는 지표처럼 거절. `@id` (키와 그 키로 오는 relationship 에 컬럼이 필요)와 컬렉션(자기 컬럼이 없음)에서는 경고하고 무시. 그 밖에는 바뀌는 것이 없음: DTO, 응답, 접근 규칙, DDL, Kotlin/TypeScript 출력은 붙이지 않았을 때와 같음 |
 | `states:`, `@access`, `@owner`, `@event` | `nonportable_extensions` (`ELASTICORE`) | Ossie 에 해당 어휘가 없음 |
 | 엔티티의 행 필터: `@jpa:Where(clause = "...")`, `@jpa:SQLRestriction("...")` | dataset `nonportable_extensions` 의 `row_filter`(적은 절 그대로) + `description` 끝의 `(rows only where: ...)` | Ossie 에는 dataset 의 행 필터가 없어 `source` 는 테이블 그대로. `Where` 보다 `SQLRestriction`. 상속 계층에서는 Hibernate 가 읽는 대로 맨 위 엔티티의 필터를 계층의 모든 엔티티에 씀. `JOINED` 에서는 키로 씀: `doc_id IN (SELECT doc_id FROM doc WHERE gone = 0)`. 다른 엔티티를 상속하는 엔티티의 필터는 Hibernate 가 읽지 않으므로 경고하고 내보내지 않음. MyBatis 와 MongoDB 에서도 내보내지 않음 (3.1.0-rc6 부터). `@abstract` 부모의 것은 생성 클래스와 같이 그 부모를 상속하는 엔티티마다 씀: 엔티티 자신의 것, 없으면 가까운 부모의 것 (3.1.0-rc6 부터). 2.x 호환 출력에서는 경고하고 내보내지 않음. 그 dataset 의 지표는 `nonportable_extensions` 에 `dataset_row_filter: true` |

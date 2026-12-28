@@ -6,8 +6,11 @@ import io.elasticore.base.model.pub.rules.FieldSpec;
 import io.elasticore.base.model.pub.rules.Rule;
 import io.elasticore.base.model.pub.rules.Syntax;
 import io.elasticore.base.model.pub.rules.SourceCode;
+import io.elasticore.base.model.pub.rules.ValueReference;
 import io.elasticore.base.model.pub.rules.base.RuleText;
+import io.elasticore.base.model.pub.rules.ddd.DddReferenceRules;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static io.elasticore.base.model.pub.rules.Ctx.ctx;
@@ -38,6 +41,18 @@ import static io.elasticore.base.model.pub.rules.Ctx.ctx;
  * on top of the same public method surface.
  */
 public class JpaServiceFileRules implements CodeRules {
+
+    private static final String WRITTEN_ROW = "io.elasticore.springboot3.entity.WrittenRow";
+
+    /** How the saved row a command answers ends, with a place for the command's name; readBackClose where it has none. */
+    private static final String ANSWERS_A_COMMAND = "readBackCommand";
+
+    /** What stands behind the save of a command: the row is flushed for the answer in a transaction of that method. */
+    public static String closeOf(SourceCode c, String command) {
+        String close = c.varValue(ANSWERS_A_COMMAND);
+        if (close != null && !close.isEmpty()) return String.format(close, command);
+        return c.varValue("readBackClose") == null ? "" : c.varValue("readBackClose");
+    }
 
     /**
      * The relations fetched with the root - @fetchjoin, or every relation to
@@ -225,6 +240,7 @@ public class JpaServiceFileRules implements CodeRules {
                 .var("emRef", syntax.getter("helper", "entityManager"))
                 // What a saved row is passed through before the reply is made from
                 // it: nothing, unless a rule set needs the row read back.
+                .var("readAhead", "")
                 .var("readBackOpen", "")
                 .var("readBackClose", "")
                 // What is said to JPA of new members before the root is saved: nothing, unless their keys are
@@ -232,6 +248,37 @@ public class JpaServiceFileRules implements CodeRules {
                 .var("insertMembers", "")
                 .var("insertMembersUpdate", "")
                 .var("insertMembersEach", "");
+    }
+
+    /**
+     * What a write answers is the row as the next read has it (WrittenRow): its new version, the digits of its columns, the
+     * rows it refers to by their ids. The MyBatis and MongoDB services read it through their own repositories. After the
+     * ports (15), which bring an EntityManager of their own.
+     */
+    @Rule(value = "service-written-row", target = "service", order = 16)
+    void writtenRow(EntitySpec e) {
+        SourceCode c = ctx(e);
+        if (c.compatible()
+                || io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.applies(e)
+                || io.elasticore.base.model.pub.rules.mongo.MongoDocs.applies(e)) return;
+        c.var("readBackOpen", "%s.of(%s, this, ", WRITTEN_ROW, c.varValue("emRef"))
+                .var("readBackClose", ")")
+                .var(ANSWERS_A_COMMAND, ", \"%s\")");
+        // One field for a key, and a findById that JPA answers from the rows it has: not the query of @deleted.
+        if (e.servedKey().size() != 1 || io.elasticore.base.model.pub.rules.base.SoftDelete.applies(e)) return;
+        Syntax s = c.syntax();
+        String key = s.getter("dto", e.servedKey().get(0).name());
+        c.var(
+                "readAhead",
+                "\n        %s",
+                s.statement(String.format(
+                        "%s.ahead(%s, %s, %s)",
+                        WRITTEN_ROW,
+                        c.varValue("emRef"),
+                        s.javaClassLiteral(e.getName()),
+                        s == Syntax.KOTLIN
+                                ? "dtoList.map { dto -> " + key + " }"
+                                : "dtoList.stream().map(dto -> " + key + ").toList()")));
     }
 
     /**
@@ -248,6 +295,41 @@ public class JpaServiceFileRules implements CodeRules {
         if (io.elasticore.base.model.pub.rules.base.MembersByKey.cascadesToAGivenKey(e)) {
             io.elasticore.base.model.pub.rules.ddd.DddCollectionRules.insertFirst(c);
         }
+    }
+
+    /**
+     * The layered code: a request that points at a row without the row's key is refused (400) before the save, which
+     * JPA refuses as an unsaved row (500). After beforeSave, where the application may save the row itself. The domain
+     * rules ask in the entity, and whether the row is there with it (requireReferences).
+     */
+    @Rule(value = "service-reference-keys", target = "service", order = 43)
+    void referencesHaveTheirKeys(EntitySpec e) {
+        SourceCode c = ctx(e);
+        if (c.compatible() || c.varValue("insertMembers") == null || c.hasRule("ddd-reference-exists-service")) return;
+        List<String> lines = new ArrayList<String>();
+        for (FieldSpec f : e.allFields()) {
+            List<ValueReference> held = new ArrayList<ValueReference>();
+            // One joined on a field of the value (@joinBy) has its key there, not in an object.
+            for (ValueReference reference : e.valueReferences(f.name())) if (!reference.joined()) held.add(reference);
+            // The entity's own only where the request carries the row: by its key field alone it has the key.
+            if (e.rowReference(f.name()) != null && carriesTheRow(e, f)) held.add(e.rowReference(f.name()));
+            for (ValueReference reference : held)
+                lines.addAll(DddReferenceRules.withItsKey(reference, "entity", c.syntax()));
+        }
+        if (lines.isEmpty()) return;
+        String indent = "\n        ";
+        for (String slot : new String[] {"insertMembers", "insertMembersUpdate", "insertMembersEach"}) {
+            StringBuilder said = new StringBuilder();
+            for (String line : lines) said.append(indent).append(line);
+            c.var(slot, said + c.varValue(slot));
+            indent += "    ";
+        }
+    }
+
+    /** Whether the DTO has the relation as an object, not its key field alone. */
+    private static boolean carriesTheRow(EntitySpec e, FieldSpec f) {
+        for (FieldSpec d : e.dtoFields()) if (d.name().equals(f.name())) return !d.isBaseType();
+        return false;
     }
 
     /**

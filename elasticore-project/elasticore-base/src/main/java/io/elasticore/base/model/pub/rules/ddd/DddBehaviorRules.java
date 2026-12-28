@@ -12,6 +12,8 @@ import io.elasticore.base.model.pub.rules.Syntax;
 import io.elasticore.base.model.pub.rules.base.JpaEntityAnnotationRules;
 import io.elasticore.base.model.pub.rules.base.WriteGuardRules;
 import io.elasticore.base.model.pub.rules.lang.kotlin.KotlinClass;
+import io.elasticore.base.model.pub.rules.lang.kotlin.KotlinOpen;
+import io.elasticore.base.model.pub.rules.mongo.MongoDocs;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -106,12 +108,12 @@ public class DddBehaviorRules implements CodeRules, ArtifactContributor,
      * @snapshot, a @compute. No request writes one, split or not: on an
      * @editable entity a client could otherwise send the price it pays.
      */
-    static boolean derived(FieldSpec f) {
+    public static boolean derived(FieldSpec f) {
         return f.hasDslAny("statefield", "snapshot", "compute") && !f.isList();
     }
 
     /** Whether a field is changed only through the entity's behaviour. */
-    static boolean guarded(FieldSpec f) {
+    public static boolean guarded(FieldSpec f) {
         // A lifecycle's state, the time it entered one (@stamp), a value taken
         // from what it refers to and a computed one are the entity's to set,
         // exactly as @behavior says.
@@ -255,6 +257,9 @@ public class DddBehaviorRules implements CodeRules, ArtifactContributor,
          .var("classDeclaration", kotlin
                  ? String.format("class %s : %s() {", e.getName(), baseName(e))
                  : String.format("public class %s extends %s {", e.getName(), baseName(e)));
+        if (KotlinOpen.applies(e) || (kotlin && MongoDocs.extendedAndNoDocument(e))) {
+            c.var("classDeclaration", "open %s", c.varValue("classDeclaration"));
+        }
     }
 
     // ---- the regenerated half ----------------------------------------------

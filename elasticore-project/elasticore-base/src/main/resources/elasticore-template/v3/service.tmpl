@@ -101,7 +101,7 @@ public class ${className} {
         Specification<${entityClassName}> specification = within(
                 ${accessSpecOpen}${mapperName}.toSpec(searchDTO)${accessSpecClose}, searchCondition(searchDTO))${fetchSpec};
         Pageable pageable = searchDTO.getPageable();
-        return ${qryRef}.findAll(specification, pageable)
+        return io.elasticore.springboot3.mapper.SearchPage.of(specification, pageable, ${qryRef}::findAll)
                 .map(row -> shownInList(row, ${mapperName}.${toSearchListMappingName}(row)));
     }
 
@@ -245,6 +245,7 @@ public class ${className} {
         if (dtoList == null || dtoList.isEmpty()) {
             return;
         }
+        io.elasticore.springboot3.validation.RowKey.rows(dtoList);${readAhead}
         for (${dtoClassName} dto : dtoList) {
             update(dto);
         }

@@ -142,23 +142,60 @@ In that language nullability is part of the signature, so if they do not match i
 | `ddd-repository-port` / `-adapter` | O | O | - | The browser has no repository |
 | `hex-usecase` | O | O | - | Skeletons exist for both languages |
 
-> **How to seal a setter in Kotlin.** With `private set` alone the compiler
-> refuses - *"Private setters are not allowed for open properties"*. Entity
-> properties are `open` because of the all-open plugin, and without it Hibernate cannot create
-> a proxy. For a while this was recorded as **the ORM's requirement and encapsulation excluding
-> each other**.
->
-> They do not exclude each other. The plugin **only opens what is final by default; an explicit `final`
-> is left alone.** So the generated code looks like this:
+> **`open` in Kotlin entities (JPA).** An entity's class, its properties and its functions say `open` in the generated code
+> (from 3.1.0-rc6), so the build needs no all-open plugin for them. Hibernate reads a lazy reference through a class it makes
+> below the entity's. Of a class with one final getter it makes none, says `HHH000305` in the log at the start, and reads
+> each reference to it at once, a statement for each.
 >
 > ```kotlin
-> final var items: MutableList<OrderItem>? = null
->     private set
+> open var items: MutableList<OrderItem>? = null
+>     get() = io.elasticore.springboot3.entity.MemberList.view(field)
+>     protected set
 > ```
 >
-> The property is sealed and the class stays open - each side really needed
-> exactly that. Hibernate writes to the field, not the property, so it is
-> not affected.
+> An open property takes no `private set`, so the setters are protected and your class below the base can assign what they
+> guard. What it has to keep true:
+> - A reference (`card`) is there to read, and its key (`cardId`) is what is stored. Write the key. An assigned `card` is not
+>   stored, and after a new `cardId` the property `card` is the old row until the row is read again.
+> - A list changes by `addOrderItem`, `removeOrderItem` and `replaceItems`, which also give a member its root. Do not assign it:
+>   on a stored root the save fails (`A collection with orphan deletion was no longer referenced by the owning entity
+>   instance`), and on a new one the members are stored without their root.
+>
+> **Your own code in an entity class.** The build opens what it writes whole. A class with code of yours in it, or in a class it extends,
+> stays as 3.1.0-rc5 wrote it, with its base: a reference to it is read at once, which is more statements and the same answers. A
+> note names them in each build; `-Pstrict` does not count it. To have a reference to one read on first use, write `open class Card`, and `open` before the
+> members you wrote in it. The build does not check your code then, so look for these first, which answer otherwise behind a proxy:
+>
+> | Your code | An example | What becomes of it |
+> |---|---|---|
+> | A property that keeps a value and is not `open` | `var mood = "none"`, set by a `@PostLoad` | The reference has one of its own: `"none"` |
+> | A private member read of another object | `fun same(o: Card) = o.mark == mark` | `o` may be a reference, whose `mark` is empty |
+> | An `init` or a first value that names a member | `open var face = mood.take(2)` | A `NullPointerException`, wherever a row that refers to the card is read |
+> | A default value that reads a private member or asks the class | `fun told(by: String = mark) = by` | It is worked out on the reference |
+> | A superclass or an interface of yours with one of these | `fun kind(k: String = javaClass.name) = k` | As in the class itself |
+> | A comparison of classes, also in a function outside that is handed the entity | `javaClass != other?.javaClass` | `row == card` is false, and so is `card == card`. Ask `other is Card` and compare the key |
+> | `this`, compared or given out | `fun self() = this` | It is the row: `card.self() === card` is false. An `equals` as above makes the two equal |
+> | `isInitialized`, asked in a function that is not `open` | `fun ready() = ::mood.isInitialized` | It asks the reference: `false` |
+> | `andEventsFrom` of `AbstractAggregateRoot`, in a function that is not `open` | `fun take(o: Card) { andEventsFrom(o) }` | The reference keeps the events, and its row has none |
+> | A class of yours that extends the entity | `card is GoldCard` | `false`; the build keeps the entity as it was where it finds the class in the project |
+>
+> - The word counts once a build from 3.1.0-rc6 on has named the class. Of a class that said `open` before, take it off, build once and
+>   write it again.
+> - With `elasticore.merge=false` the word is not read, and no class with code of yours is opened.
+> - A class the build wrote whole says `open`, and keeps it when you write in it later. A second note names it then: the table holds for it.
+> - Where the all-open plugin opens `jakarta.persistence.Entity` the members need no word, the class does. There an `@abstract`
+>   entity above a class of yours stays as it was too. A class that the plugin opened whole before (in layered, and in ddd one without
+>   a reference or a list) had its proxy then, has it now, and is not named: what the table says was true of it already.
+> - An entity with rows that others extend keeps its properties as they were, with code of yours or without: `pay is CardPay` is false
+>   of a proxy.
+>
+> The generated entities have no `equals`, `hashCode` or `toString`: two are equal where they are one object, and in one transaction a
+> reference and the row found by its key are one. After it they are not. Printing a reference (`"$card"`) reads its row: a
+> statement in the transaction, a `LazyInitializationException` after it. Its key (`card.cardId`) is there without. The keys, value
+> objects and events that do have `equals` hold values and no entity.
+>
+> Over MyBatis and MongoDB the entities are as they were (`final var ... private set`), and with `mode: mongo` the build opens the
+> documents.
 
 An item marked X here is not silently dropped. A language-specific rule names the language it uses
 (`requireSyntax`), and if it is selected for another language it stops on the spot.
@@ -909,6 +946,7 @@ versions) check the following before writing. The 2.x-compatible bundle (`jpa-sp
 | Create (`save`) with an identifier that already exists | Refuses (`DuplicateKeyException`). Does not overwrite | 409 |
 | The `version` sent with an update differs from the row's | Refuses (`ObjectOptimisticLockingFailureException`) | 409 |
 | A value sent with an update violates a constraint (`@Size` etc.) | Refuses (`ConstraintViolationException`). Checks only the fields sent | 400 |
+| An update without the row's key | Refuses (`BadRequestException`, code `key.required`), in `PUT /batch` too | 400 - `itemId is missing: it says which row to update` |
 | Update of a row that does not exist | `EntityNotFoundException` | 404 |
 | The row the request points to does not exist - references another aggregate by id (`loan.memberId`, `itemId` of an order line), itself or in a value object (`home.clerk`), also by a field of the model's own (`@joinBy`) | `InvariantViolationException`, code `reference.<Entity>.<relation>` (DDD bundle, `requireReferences` before save) | 404 - `Member 99 does not exist` |
 | A command or delete that cannot be done in the current state (`states:`) | `InvariantViolationException`, code `state.…` | 409 |
@@ -1080,11 +1118,13 @@ With no `Accept-Language`, or a language with no translation, it is (the field b
 | `invariant.<Entity>.<field>.min` / `.max` / `.minsize` / `.maxsize` | Field range invariant | by their labels: `{0}` field, `{1}` entity |
 | `invariant.<Entity>.<condition>` | `@invariant(condition, 'sentence')` - a name made from the condition expression (`items.size > 0` -> `items-size-gt-0`) | by their labels: `{0}` the first field the condition reads, `{1}` entity |
 | `reference.<Entity>.<relation>` | The row the request pointed to by id does not exist - reference to another aggregate (checked before save), the source of a `@snapshot` (404); in a value object the way to it, `reference.Store.home.clerk` | identifier |
-| `reference-incomplete` | A reference to a row whose key has several fields came with some of them only (400) | `{0}` the reference, `{1}` the missing fields |
+| `reference-incomplete` | A reference to a row came without its key, or with some of its fields only (400) | `{0}` the reference, `{1}` the missing fields |
 | `upstream` | A call to another system failed (`PortCallException`, 502) | - |
 | `unreadable`, `method-not-allowed`, `unsupported-media-type`, `not-acceptable` | Refusal before the controller (`RequestShapeErrors`; title `error.<code>.title`, sentence `error.<code>`) | 405 `{0}` method, 415 `{0}` body format, 406 `{0}` formats it can give |
 | `error.no-such-path`, `error.missing-value` | The sentence for a path that does not exist (404 `not-found`), the field message for a missing parameter | `{0}` path / - |
 | `reference-incomplete` | A reference to a row whose key has several fields came with some of them only (400) | `{0}` the reference, `{1}` the missing fields |
+| `key.required` | An update that does not say which row it is for (400, title `error.bad-request.title`) | `{0}` the field of the key |
+| `row.required` | A `null` among the rows of `PUT /batch` (400, the same title) | `{0}` the place of the row, from 1 |
 | `page.number-min`, `page.size-min`, `page.size-max` | A search's page refused by `PageableObject.getPageable()` (400, title `error.bad-request.title`): a negative `pageNumber`, a `pageSize` below 1, one above the search's maximum | `{0}` the number asked for; `.size-max`: `{0}` the maximum, `{1}` the size asked for - numbers as written (`1000`); the values come as text, so write `{0}`: a `{0,number}` cannot format them and the English sentence is said |
 | `typeMismatch.<field>` | The field message for a value the type does not accept. `typeMismatch.lines[0].quantity` is that line only, `typeMismatch.lines.quantity` is all lines. If neither exists, the message the type refused with (`Quantity`, `fromCode` of an enum - English), and if that does not exist either, `error.type.number` / `.boolean` / `.text` / `.datetime` / `.enum` / `.other` | `{0}` of `.enum` is the allowed values |
 | (hand-written code) | The message code given to a hand-written refusal (below) | the values given |
@@ -2082,7 +2122,7 @@ relationships:
 | `@Embedded` value object | Its columns (`deliveryAddress.city`) | `prefix_city` if `@embedded(prefix)` |
 | enum field | `datatype: String` + `ai_context: "Codes: PLC = Placed, ..."`, and as data in the extension: `{"enumeration": "OrderStatus", "codes": {"PLC": "Placed", ...}}`. With label columns per language (`label_en`, DSL guide "An enumeration's labels in other languages"): `PLC = Placed (ja: 注文済み, ko: 주문됨)` in `ai_context`, and `"code_labels": {"PLC": {"ja": "注文済み", "ko": "주문됨"}, ...}` beside `codes` | The table holds only codes, so the meaning goes with them - a sentence for a reader, an object for a program |
 | Reference to another entity | `relationships[]` + join column field | The actual join column (`customer_id` if `referenceColumn: short`). A `@OneToOne` reference has `cardinality: OneToOne` and its join column in `unique_keys`. Every other one is `ManyToOne`, Ossie's default, and is not written (from 3.1.0-rc6) |
-| `@password`, `@writeonly` (`@nooutput`), `@encrypt` | **Not exported** | Values the application does not read back either, and a ciphertext with its index. Recorded in `omitted_columns`. No key and no relationship names such a column: a reference that joins on one (`customerId: long @writeonly` beside `customer: Customer`) is not exported as a relationship, with a warning. On a reference: its join column and its relationship |
+| `@password`, `@writeonly` (`@nooutput`), `@encrypt` | **Not exported** | Values the application does not read back either, and a ciphertext with its index. Recorded in `omitted_columns`. No key and no relationship names such a column: a reference that joins on one (`customerId: long @writeonly` beside `customer: Customer`) is not exported as a relationship, with a warning. On a reference: its join column and its relationship. The columns of a value with `@jsonignore`, or with a `@view` without `read`, are listed there too (from 3.1.0-rc6), but for a key |
 | `@sensitive` | **Not exported** | A value the application reads, but a BI or AI tool writing queries from the model is not to be offered (an email, a provider's account id, an API key). Recorded in `omitted_columns`, and the model's `ai_context` says such columns are left out. On an `@Embedded` value: all its columns. On a reference: its join column and its relationship (a separate `customerId` field keeps its own marks); a reference that joins on a `@sensitive` field is not exported as a relationship either, with a warning. A metric over it is refused, as one over a column the dataset lacks. Ignored with a warning on an `@id` (the key and the relationships to it need the column) and on a collection (no column of its own). It changes nothing else: DTOs, responses, access, DDL and the Kotlin/TypeScript output are as without it |
 | `states:`, `@access`, `@owner`, `@event` | `nonportable_extensions` (`ELASTICORE`) | Ossie has no vocabulary for them |
 | A row filter on the entity: `@jpa:Where(clause = "...")`, `@jpa:SQLRestriction("...")` | `row_filter` in the dataset's `nonportable_extensions` (the clause as written) + `(rows only where: ...)` at the end of `description` | Ossie has no row filter on a dataset, so `source` stays the table. `SQLRestriction` over `Where`. In a hierarchy it is the filter of the entity the hierarchy starts with, for every entity of it, as Hibernate reads it: under `JOINED` by the key, `doc_id IN (SELECT doc_id FROM doc WHERE gone = 0)`. One on an entity that extends another is a warning and is not exported, as Hibernate reads none there. Nor is any over MyBatis or MongoDB (from 3.1.0-rc6). One on an `@abstract` parent is that of each entity that extends it, as the generated classes have it: the entity's own first, then the nearest parent's (from 3.1.0-rc6). For the 2.x-compatible output it is a warning and is not exported. A metric over that dataset gets `dataset_row_filter: true` in its `nonportable_extensions` |

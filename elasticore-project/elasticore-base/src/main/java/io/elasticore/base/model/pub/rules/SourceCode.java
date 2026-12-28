@@ -704,6 +704,9 @@ public final class SourceCode {
         if (templateSet != TemplateSet.COMPATIBLE && templateSet.syntax() != Syntax.TYPESCRIPT) {
             rendered = withKeyEnums(rendered);
         }
+        if (templateSet != TemplateSet.COMPATIBLE && templateSet.syntax() == Syntax.JAVA) {
+            rendered = withNamesOfJava(rendered);
+        }
         // A controller narrowed by @expose(methods) / @readonly keeps no import only a
         // method it left out used (issue 172). The 3.0 code only, and only narrowed:
         // every other file is written as before.
@@ -727,6 +730,45 @@ public final class SourceCode {
     /** Comments and texts: a type named there needs no import. */
     private static final java.util.regex.Pattern NO_CODE =
             java.util.regex.Pattern.compile("/\\*(?s:.*?)\\*/|//[^\\n]*|\"(?:[^\"\\\\\\n]|\\\\.)*+\"");
+
+    /**
+     * A type of the model may be called as one of java.lang or java.util: Record, Currency, Package. A file that has the
+     * model's package and Java's by a wildcard each cannot tell the two, and an import of the one it means settles it: the
+     * model's, but for the repository helper, which names no type of the model.
+     */
+    private String withNamesOfJava(String rendered) {
+        if (!rendered.contains(".*;")) return rendered;
+        java.util.Set<String> types = new java.util.TreeSet<String>();
+        java.util.regex.Matcher word =
+                TYPE_NAME.matcher(NO_CODE.matcher(rendered).replaceAll(" "));
+        java.util.Set<String> seen = new java.util.HashSet<String>();
+        while (word.find()) {
+            String type = word.group();
+            if (!seen.add(type)) continue;
+            String javas = JavaNames.of(type);
+            if (javas == null) continue;
+            String pkg = io.elasticore.base.model.pub.rules.base.RuleText.componentPackage(type);
+            if (pkg == null || !rendered.contains("import " + pkg + ".*;")) continue;
+            if (java.util.regex.Pattern.compile("(?m)^import [\\w.]+\\." + type + ";")
+                    .matcher(rendered)
+                    .find()) continue;
+            types.add("repositoryHelper".equals(target) ? javas : pkg + "." + type);
+        }
+        return types.isEmpty() ? rendered : withImports(rendered, types);
+    }
+
+    /** A name on its own, not one a dot leads to. */
+    private static final java.util.regex.Pattern TYPE_NAME = java.util.regex.Pattern.compile("(?<![.\\w$])[A-Z]\\w*");
+
+    /** With an import of each, which a wildcard of its package does not stand for. */
+    private static String withImports(String rendered, java.util.Set<String> types) {
+        String eol = rendered.contains("\r\n") ? "\r\n" : "\n";
+        StringBuilder lines = new StringBuilder();
+        for (String type : types)
+            lines.append("import ").append(type).append(';').append(eol);
+        int at = rendered.indexOf("\nimport ") + 1;
+        return rendered.substring(0, at) + lines + rendered.substring(at);
+    }
 
     /**
      * A key of an enumeration is a parameter in the controller, the use case, the repository, the ports and their
@@ -1379,11 +1421,14 @@ public final class SourceCode {
         return types;
     }
 
-    /** Simple name -> the types claiming it. */
+    /** Simple name -> the types claiming it; an annotation written in full for a type of the model claims none. */
     private java.util.Map<String, java.util.Set<String>> bySimpleName() {
         java.util.Map<String, java.util.Set<String>> map =
                 new java.util.LinkedHashMap<String, java.util.Set<String>>();
+        java.util.Set<String> inFull =
+                templateSet == TemplateSet.COMPATIBLE ? new java.util.HashSet<String>() : shadowingAnnotations();
         for (String fqcn : referencedTypes()) {
+            if (inFull.contains(fqcn)) continue;
             String simple = fqcn.substring(fqcn.lastIndexOf('.') + 1);
             java.util.Set<String> owners = map.get(simple);
             if (owners == null) {
@@ -1428,6 +1473,11 @@ public final class SourceCode {
             public boolean simplifiesDeclaredTypes() {
                 return clean;
             }
+
+            @Override
+            public boolean takenByTheModel(String fqcn) {
+                return templateSet != TemplateSet.COMPATIBLE && shadowing.contains(fqcn);
+            }
         };
     }
 
@@ -1459,10 +1509,11 @@ public final class SourceCode {
      * the same package, and a wildcard import would lose to it. So these are
      * written in full and not imported.
      *
-     * Only annotations the name style writes count: a raw line keeps the
-     * simple name its rule wrote and so keeps its import - and so does every
-     * other use of a type that is also written as a raw line in this file,
-     * since the import serves both. The compatibility
+     * A raw line is written in full as well (@Size of a text beside a value
+     * object called Size), unless a rule asked for the import: then the simple
+     * name is in code this cannot see. In the compatibility mode a raw line
+     * keeps the simple name its rule wrote and so its import, and so does every
+     * other use of that type in the file. The compatibility
      * mode does for Comment alone what the 2.x publisher does, and its output
      * stays the 2.x output. A domain without such a name gets nothing here,
      * and its files do not change.
@@ -1481,8 +1532,13 @@ public final class SourceCode {
             a.collectRawTypes(raw);
         }
         boolean compatible = templateSet == TemplateSet.COMPATIBLE;
+        if (templateSet != TemplateSet.COMPATIBLE) {
+            for (String fqcn : raw) if (fqcn != null && !extraImports.contains(fqcn)) types.add(fqcn);
+        }
         for (String fqcn : types) {
-            if (fqcn == null || raw.contains(fqcn)) continue;
+            if (fqcn == null
+                    || (raw.contains(fqcn) && (templateSet == TemplateSet.COMPATIBLE || extraImports.contains(fqcn))))
+                continue;
             if (compatible && !HIBERNATE_COMMENT.equals(fqcn)) continue;
             int dot = fqcn.lastIndexOf('.');
             if (dot <= 0) continue;

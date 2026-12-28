@@ -164,7 +164,7 @@ wrote. Otherwise drop the column. A search or a `@unique` on such a field stops 
 
 **Who:** a field whose type is an enumeration with `@column`, `@col` or `@db`: `role: UserRole @column(ROLE_CD)`. Under JPA
 (Java or Kotlin, any architecture) with any of the three; under MyBatis with `@db`, as it read `@column` and `@col` already. The
-same for a field of a type the DSL does not have (`Map<String,Object>`, `List<String>`), of an `@abstract` parent, and of an
+same for a list of values (`List<String>`) and a field of a type the DSL does not have, of an `@abstract` parent, and of an
 `@embeddable`. **What you see:** the column is the one you named, `role_cd`; 3.0, like 2.x, left the name out without a word and
 kept the field in `role`. The entity or `orm.xml`, the mapper XML, the DDL and `schema.yml` say the new name, and an `@Index` that
 named the old column names the new one. Under `@embedded(prefix)` nothing changes: `prefix_role`.
@@ -433,6 +433,8 @@ member of the buyer too) stays an object, as with `@objectref`; so does one whos
   of the constant (0, 1, over JPA) or its name (over MyBatis), not its code, and a read of such a row answers 500. The new code writes the code; it does not repair the rows. For `OPEN: OPN`, `SHUT: SHT`:
   `SELECT * FROM item WHERE status NOT IN ('OPN', 'SHT')` finds them; `UPDATE item SET status = 'OPN' WHERE status IN ('0', 'OPEN')` and `... 'SHT' WHERE status IN ('1', 'SHUT')` repair them. A `boolean` code,
   and numbers that are places too (1, 2), do not show it: over JPA the second constant was stored as `true`, whatever its code.
+- `@cascade` on a `@ManyToOne` field is a DSL warning. Nothing was cascaded in 3.0 either: a request whose reference has no key was a 500, or a 200 that
+  lost the row, and is a 400 (`reference-incomplete`). In layered JPA so is any reference sent as an object without its key. Send the key, or model it `@OneToOne`.
 - A field with `@default` (also in the 3.0 releases after 3.0.261221): the DTO of an entity starts empty, and the default is
   given where a row is made. An update that leaves the field out keeps what is stored, where it wrote the default over it - look
   at the rows partial updates went over. `new ItemDTO().getStock()` is `null`, and in Kotlin a required one is declared `Int?`:
@@ -512,6 +514,32 @@ member of the buyer too) stays an object, as with `@objectref`; so does one whos
 - A word, a key, a section or a setting that nothing reads where it stands is a DSL warning, and so is a name that names nothing (`methods:` of an
   entity there is not, a `@searchable` field it does not have). `elcoreValidate -Pstrict` fails on it. Each did nothing before too, and the generated code
   does not change: take it out, or write what the warning names (the annotation guide, at the start; `elasticore-dsl-guide.md`, chapter 1).
+- JPA: a create, an update and a command answer the row as stored: the new `version`, the stored value of an `@updatable(false)` field, a
+  decimal with its digits (`2.00`). An update answered the old version before, so sending that answer back was a 409. It takes no more
+  statements, but one `SELECT` for an entity with a `@formula`; `PUT /batch` reads its rows in one. A service called inside a longer transaction of
+  yours (an import that saves many rows) does not flush for its answer, which then has the old version and the digits you gave, as before.
+- `PUT` without the row's key is a 400 (`code: key.required`) in every store. It was a 500 over JPA and a 404 over MyBatis and MongoDB. A `null` among the
+  rows of `PUT /batch` is a 400 too (`code: row.required`).
+- Kotlin over JPA: the entities say `open` - class, properties, functions - where they relied on the all-open plugin, and a reference
+  or member list is an open property with a protected setter instead of `final var ... private set`. Hibernate made no proxy of a class
+  with a final getter and read each reference to its rows at once: under ddd and hexagonal of every entity that refers to
+  another, and in a build without the all-open plugin of every entity. Those references are lazy now, as in Java: a page of 20 rows
+  took up to 62 statements and takes 22, or 2 where the answer has no part of the row referred to.
+  - A class with code of yours in it, or in a class it extends, stays as it was, with its base, and works as before. A note in each build names these
+    classes, and `-Pstrict` does not count it. A reference to one is still read at once; to change that, read "Your own code in an entity class" in the rule guide,
+    which lists what answers otherwise behind a proxy, and write `open class Card`, and `open` before the members you wrote in it.
+  - Code of yours that reads such a reference after its transaction got the row by accident and meets a `LazyInitializationException` now. To find
+    it, start the application once **before** you upgrade: each `HHH000305: Could not create proxy factory for:<class>` in the log names an
+    entity whose references become lazy (in a build without the all-open plugin it is every entity, and nothing is logged). Then
+    look where your own code reads a property of that type outside a `@Transactional` method:
+    after-commit and `@Async` listeners, schedulers, a `NOT_SUPPORTED` method, and with `spring.jpa.open-in-view: false` your controllers.
+    Read it inside the transaction, or by a query of your own with a `join fetch`. The generated code reads none there.
+  - In your other code a reference to an opened entity is of the class Hibernate makes: look for
+    `card::class` and `card.javaClass`, and ask `card is Card`, which holds. An entity with rows that others extend stays the row itself
+    (`pay is CardPay`), and a reference to it is read at once as before.
+  - A log line that prints a reference (`"$card"`), and an `equals`, `hashCode` or `toString` of yours that reads a property, reads the row: a statement
+    more, and after the transaction a `LazyInitializationException`. The key (`card.cardId`) is there without. An entity your own controller
+    answers as JSON takes the proxy with it: answer a DTO.
 - A search's page refusals (#469): a page number below 0, and a page size below 1 or above the search's maximum, answer
   `code: page.number-min`, `page.size-min` or `page.size-max` instead of `bad-request`; the status (400), the title and the
   English `detail` are unchanged. A client that keyed on `bad-request` there needs the new codes.
