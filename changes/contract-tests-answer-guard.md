@@ -1,0 +1,7 @@
+### Bug Fixes (contract tests - what no answer shows, issue 247)
+
+#### The contract tests send a field under its `@json` name as written
+- Why: a field was sent under the name its `@json` or a native `JsonProperty` gives only where that name is an identifier, and under the field's own name otherwise. The DTO's `@JsonProperty` reads it under that name alone, so the length test of `memo: string(40) @json("memo-text")` sent 41 characters under `memo`, the value was dropped, and the create answered 200 where the test expected 400 `Size`. A name with a dot (`@json("aside.x")`) is one name in a request, too.
+- Now every test sends a field under that name as written, a dash or a dot in it too (`@json("memo-text")`, `@dto:com.fasterxml.jackson.annotation.JsonProperty("cue-text")`); a constraint is still reported on the field's own name (`memo`), as Spring reports it. A native name given by a constant is taken, as before, only where it is an identifier. No committed model has a name that is no identifier, so the samples generate the same tests.
+- Checked: `ContractTestsTest.aJsonNameIsSentAsWritten` (Java, Kotlin), and `aFieldIsSentByTheNameItsDtoGivesIt`: a field is sent by the name its DTO gives it in the JSON, in Java and Kotlin, on Spring Boot 3 and 4 (`xCode`, which Jackson 2 calls `xcode`; `@json(code)`; `@json("x-code")`).
+- Files: `ContractTestSource.java`, `ContractTestsTest.java`.

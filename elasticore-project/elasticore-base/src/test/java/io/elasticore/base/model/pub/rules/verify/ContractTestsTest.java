@@ -906,6 +906,104 @@ public class ContractTestsTest {
         assertFalse(t.contains(";\n"), t);
     }
 
+    /** Fields named by their @json or a native JsonProperty, as the DTO's @JsonProperty writes it. */
+    private static final String JSON_NAMES = String.join(
+            "\n",
+            "entity:",
+            "  Vault:",
+            "    meta: entity @root @editable @expose(20)",
+            "    fields:",
+            "      vaultId: long @id @sequence",
+            "      note:    string(40) @writeonly @json(noteText)",
+            "      memo:    string(40) @nooutput @json(\"memo-text\")",
+            "      aside:   string(40) @json(\"aside.x\")",
+            "      cue:     string(40) @dto:com.fasterxml.jackson.annotation.JsonProperty(\"cue-text\")",
+            "");
+
+    /**
+     * A request names a field by its @json, or a native JsonProperty's name, as written, whatever it holds - a dash,
+     * a dot - not by the field's name: the DTO reads it under that name alone. A constraint is still reported on the
+     * field's own name.
+     */
+    @Test
+    public void aJsonNameIsSentAsWritten() throws Exception {
+        File project = project(JSON_NAMES, "contract");
+        run(project, "hexagonal", "java");
+        String t = read(project, "src/test/java/com/acme/shop/VaultContractTest.java");
+        assertTrue(
+                t.contains("        assertCreated(post(VAULT, withValue(newVault(), \"memo-text\", text(40))));\n"
+                        + "        assertFieldError(post(VAULT, withValue(newVault(), \"memo-text\", text(41))), \"memo\","
+                        + " \"Size\");\n"),
+                t);
+        assertTrue(
+                t.contains("        assertCreated(post(VAULT, withValue(newVault(), \"aside.x\", text(40))));\n"
+                        + "        assertFieldError(post(VAULT, withValue(newVault(), \"aside.x\", text(41))), \"aside\","
+                        + " \"Size\");\n"),
+                t);
+        assertTrue(t.contains("withValue(newVault(), \"noteText\", text(41))), \"note\", \"Size\");"), t);
+        assertTrue(t.contains("withValue(newVault(), \"cue-text\", text(41))), \"cue\", \"Size\");"), t);
+        assertFalse(t.contains("\"memo\", text("), t);
+        assertFalse(t.contains("\"aside\", text("), t);
+        assertFalse(t.contains("\"cue\", text("), t);
+
+        File kotlin = project(JSON_NAMES, "contract");
+        run(kotlin, "hexagonal", "kotlin");
+        String k = read(kotlin, "src/test/kotlin/com/acme/shop/VaultContractTest.kt");
+        assertTrue(
+                k.contains(
+                        "        assertFieldError(post(VAULT, withValue(newVault(), \"memo-text\", text(41))), \"memo\","
+                                + " \"Size\")\n"),
+                k);
+        assertTrue(
+                k.contains(
+                        "        assertFieldError(post(VAULT, withValue(newVault(), \"aside.x\", text(41))), \"aside\","
+                                + " \"Size\")\n"),
+                k);
+        assertTrue(k.contains("withValue(newVault(), \"cue-text\", text(41))), \"cue\", \"Size\")\n"), k);
+    }
+
+    /**
+     * A field is sent by the name its DTO gives it in the JSON: Jackson 2 (Spring Boot 3) calls xCode xcode, which the
+     * DTO says, and Jackson 3 (Spring Boot 4) xCode; @json(code) and @json("x-code") are the name on both.
+     */
+    @Test
+    public void aFieldIsSentByTheNameItsDtoGivesIt() throws Exception {
+        String model = String.join(
+                "\n",
+                "entity:",
+                "  Kiln:",
+                "    meta: entity @root @editable @expose(20)",
+                "    fields:",
+                "      kilnId: long @id @sequence",
+                "      xCode:  string(20)",
+                "      yCode:  string(20) @json(code)",
+                "      zCode:  string(20) @json(\"x-code\")",
+                "");
+        for (String language : new String[] {"java", "kotlin"}) {
+            for (String boot : new String[] {"3", "4"}) {
+                String where = language + ", Spring Boot " + boot;
+                File project = project(model, "contract", "jpa", "springBoot: " + boot);
+                run(project, "hexagonal", language);
+                String ext = "java".equals(language) ? ".java" : ".kt";
+                String dto = find(project, "/com/acme/shop/", "KilnDTO" + ext);
+                String t = read(project, "src/test/" + language + "/com/acme/shop/KilnContractTest" + ext);
+                String[][] names = {
+                    {"xCode", "3".equals(boot) ? "xcode" : "xCode"}, {"yCode", "code"}, {"zCode", "x-code"}
+                };
+                for (String[] each : names) {
+                    // The DTO's name: its @JsonProperty, or the field's own where it writes none.
+                    if (each[0].equals(each[1]))
+                        assertFalse(dto.contains("\"" + each[1].toLowerCase() + "\""), where + dto);
+                    else assertTrue(dto.contains("JsonProperty(\"" + each[1] + "\")"), where + " " + each[1] + dto);
+                    assertTrue(
+                            t.contains("withValue(newKiln(), \"" + each[1] + "\", text(21))), \"" + each[0] + "\","
+                                    + " \"Size\")"),
+                            where + " " + each[1] + "\n" + t);
+                }
+            }
+        }
+    }
+
     /** The sign-in's principal with a password's rule: built from the pattern, and signed in with the value it sent. */
     @Test
     public void aPasswordWithLookaheadsIsBuiltForTheSignIn() throws Exception {

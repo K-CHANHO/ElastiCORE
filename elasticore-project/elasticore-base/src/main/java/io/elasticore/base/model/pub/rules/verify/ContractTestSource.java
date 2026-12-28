@@ -893,13 +893,18 @@ final class ContractTestSource {
         return dot >= 0 ? t.substring(dot + 1) : t;
     }
 
-    /** What the request names the field by: @json / @jsonproperty, a native @JsonProperty's name, or its own. */
+    /**
+     * What the request names the field by: @json / @jsonproperty, a native @JsonProperty's name, or its own. A name in
+     * quotes is taken as written - the DTO reads it under that name alone, a dash or a dot in it too; one without (a
+     * constant) only where it is an identifier.
+     */
     private static String json(FieldSpec f) {
         String named = io.elasticore.base.model.pub.rules.base.DtoBaseRules.jsonName(f);
         if (named != null) {
             String n = named.trim();
-            if (n.length() >= 2 && (n.charAt(0) == '"' || n.charAt(0) == '\'')) n = n.substring(1, n.length() - 1);
-            if (!n.isEmpty() && n.matches("[A-Za-z_][A-Za-z0-9_]*")) return n;
+            boolean quoted = n.length() >= 2 && (n.charAt(0) == '"' || n.charAt(0) == '\'');
+            if (quoted) n = n.substring(1, n.length() - 1);
+            if (!n.isEmpty() && (quoted || n.matches("[A-Za-z_][A-Za-z0-9_]*"))) return n;
         }
         return f.name();
     }
