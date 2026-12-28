@@ -910,7 +910,7 @@ public class OrderRepositoryAdapter implements OrderRepositoryPort, OrderQueryPo
 | 수정에 보낸 `version` 이 행의 것과 다름 | 거절 (`ObjectOptimisticLockingFailureException`) | 409 |
 | 수정이 보낸 값이 제약 위반 (`@Size` 등) | 거절 (`ConstraintViolationException`). 보낸 필드만 검사 | 400 |
 | 없는 행 수정 | `EntityNotFoundException` | 404 |
-| 요청이 가리킨 행이 없음 - 다른 애그리거트를 id 로 참조 (`loan.memberId`, 주문 줄의 `itemId`) | `InvariantViolationException`, 코드 `reference.<Entity>.<relation>` (DDD 번들, 저장 전 `requireReferences`) | 404 - `Member 99 does not exist` |
+| 요청이 가리킨 행이 없음 - 다른 애그리거트를 id 로 참조 (`loan.memberId`, 주문 줄의 `itemId`), 값 객체 안의 참조(`home.clerk`)와 모델이 가진 필드로 가리키는 `@joinBy` 도 같음 | `InvariantViolationException`, 코드 `reference.<Entity>.<relation>` (DDD 번들, 저장 전 `requireReferences`) | 404 - `Member 99 does not exist` |
 | 지금 상태로는 할 수 없는 명령·삭제 (`states:`) | `InvariantViolationException`, 코드 `state.…` | 409 |
 | 다른 불변식 위반 | `InvariantViolationException` (`IllegalStateException` 하위) | 422 |
 | 손으로 쓴 규칙이 거절 (`beforeSave`, 루트 메서드) | `io.elasticore.springboot3.validation.BadRequestException` (잘못된 요청), `NotFoundException` (가리킨 행이 없음), `ConflictException` (저장된 것과 충돌 - 빌려줄 권수가 없다, 이미 반납했다), `security.ForbiddenException`, `security.NotSignedInException`, `http.PortCallException` (부른 다른 시스템이 실패) | 400, 404, 409, 403, 401, 502 - 던진 메시지가 `detail` 로 나간다. 메시지 코드를 주면 요청 언어로 번역된다 (아래 "손으로 쓴 거절을 번역하기") |
@@ -1079,10 +1079,12 @@ HTTP/1.1 409
 | `state.<Entity>.<field>.<command>` | 생명주기: 시작 상태가 아닌데 명령이 옴 (`states:`) | `{0}` 지금 상태, `{1}` 가능한 상태 (코드); 라벨로: `{2}` 필드, `{3}` 엔티티, `{4}` 지금 상태, `{5}` 가능한 상태 |
 | `invariant.<Entity>.<field>.min` / `.max` / `.minsize` / `.maxsize` | 필드 범위 불변식 | 라벨로: `{0}` 필드, `{1}` 엔티티 |
 | `invariant.<Entity>.<조건>` | `@invariant(조건, '문장')` — 조건식으로 만든 이름 (`items.size > 0` -> `items-size-gt-0`) | 라벨로: `{0}` 조건이 처음 읽는 필드, `{1}` 엔티티 |
-| `reference.<Entity>.<relation>` | 요청이 id 로 가리킨 행이 없음 - 다른 애그리거트 참조(저장 전 확인), `@snapshot` 의 원본 (404) | 식별자 |
+| `reference.<Entity>.<relation>` | 요청이 id 로 가리킨 행이 없음 - 다른 애그리거트 참조(저장 전 확인), `@snapshot` 의 원본 (404); 값 객체 안이면 참조까지의 경로 `reference.Store.home.clerk` | 식별자 |
+| `reference-incomplete` | 키 필드가 여럿인 행을 가리키면서 그중 일부만 보냄 (400) | `{0}` 참조, `{1}` 빠진 필드 |
 | `upstream` | 다른 시스템 호출 실패 (`PortCallException`, 502) | - |
 | `unreadable`, `method-not-allowed`, `unsupported-media-type`, `not-acceptable` | 컨트롤러 전의 거절 (`RequestShapeErrors`; 제목 `error.<code>.title`, 문장 `error.<code>`) | 405 `{0}` 메서드, 415 `{0}` 본문 형식, 406 `{0}` 낼 수 있는 형식 |
 | `error.no-such-path`, `error.missing-value` | 없는 경로(404 `not-found`)의 문장, 없는 파라미터의 필드 메시지 | `{0}` 경로 / - |
+| `reference-incomplete` | 키 필드가 여럿인 행을 가리키면서 그중 일부만 보냄 (400) | `{0}` 참조, `{1}` 빠진 필드 |
 | `page.number-min`, `page.size-min`, `page.size-max` | `PageableObject.getPageable()` 이 검색 페이지를 거절 (400, 제목 `error.bad-request.title`): 음수 `pageNumber`, 1 보다 작은 `pageSize`, 검색의 상한보다 큰 `pageSize` | `{0}` 요청한 수; `.size-max` 는 `{0}` 상한, `{1}` 요청한 크기 - 숫자는 쓴 그대로 (`1000`); 값은 텍스트로 오므로 `{0}` 으로 쓰세요: `{0,number}` 는 형식화하지 못해 영어 문장이 나갑니다 |
 | `typeMismatch.<필드>` | 타입이 받지 않는 값의 필드 메시지. `typeMismatch.lines[0].quantity` 그 줄만, `typeMismatch.lines.quantity` 모든 줄. 둘 다 없으면 타입이 거절한 메시지(`Quantity`, enum 의 `fromCode` - 영어), 그것도 없으면 `error.type.number` / `.boolean` / `.text` / `.datetime` / `.enum` / `.other` | `.enum` 의 `{0}` 가능한 값 |
 | (손으로 쓴 코드) | 손으로 쓴 거절에 준 메시지 코드 (아래) | 준 값 |
@@ -1961,12 +1963,13 @@ elasticore {
 3. jar 가 가져오던 Spring 자동 구성: 그 jar 의
    `META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports` 는 `ElastiCoreAutoConfiguration`
    (포트, `DbmsService`, 트랜잭션 게이트웨이), `ElastiCoreLookupAutoConfiguration`, `ElastiCoreGraphQlAutoConfiguration`,
-   `ElastiCoreMaskAutoConfiguration`, `ElastiCoreCryptoAutoConfiguration`, `ElastiCoreMyBatisAutoConfiguration` 을 적고 있습니다.
+   `ElastiCoreMaskAutoConfiguration`, `ElastiCoreCryptoAutoConfiguration`, `ElastiCoreHiddenKeysAutoConfiguration`, `ElastiCoreMyBatisAutoConfiguration` 을 적고 있습니다.
    애플리케이션이 쓰는 것을 복사하고, 새 이름으로 같은 경로의 자기 파일에 적으세요. 없으면 생성된 코드가 받는 빈(필드 암호화,
    lookup, GraphQL 스칼라, 포트)이 애플리케이션 시작 때 없습니다.
 4. `META-INF/services/jakarta.validation.ConstraintValidator`: `Money`·`Quantity` 의 범위 검사
    (`ValueBoundValidators$MoneyDecimalMin` 등)를 새 이름으로. 없으면 money·quantity 필드의 `@min`/`@max` 가
-   검사되지 않습니다.
+   검사되지 않습니다. JPA 에서는 `META-INF/services/org.hibernate.integrator.spi.Integrator` 도 `entity.HiddenKeys` 의
+   새 이름으로 둡니다: 없으면 행 필터에 걸러지는 행의 키가 응답에 나오지 않습니다(env 가이드 6-9).
 5. 복사한 클래스가 쓰는, jar 가 함께 가져오던 라이브러리. elasticore-template-ddd(아래)에서는:
    `spring-boot-starter-webflux`(`HttpApiClient`: WebClient 와 reactor-netty), `commons-lang3`, `commons-jexl3` 3.0
    (`SqlPortGateway`), `reflections` 0.10.2(`PortServiceRegistrar`), `jnanoid` 2.0.0(`IdUtils`),
@@ -1981,7 +1984,8 @@ elasticore {
 `build/elasticore/runtime-classes.txt` 를 지난번 것과 비교하고, 새로 생겼거나 바뀐 클래스를 새 버전의 소스 jar 에서 가져오세요.
 컴파일 오류가 아직 빠진 것을 알려 줍니다. 예를 들어 3.0.261128 부터 생성된 서비스는 쓰기가 거절되면
 `entity.RefusedWrite`(JPA)나 `mybatis.RefusedWrite`(MyBatis)를 부릅니다: 이것들을 사본에 가져오고, MyBatis 는 사본의 클래스패스에
-`mybatis-spring` 을 두세요 - jar 는 그것에 대해 컴파일만 했습니다.
+`mybatis-spring` 을 두세요 - jar 는 그것에 대해 컴파일만 했습니다. 3.1.0-rc6 부터는 행 필터가 있는 엔티티를 참조하는 엔티티의 매퍼가
+`entity.HiddenRows` 를 부르고, 이 클래스는 `entity.HiddenKeys` 를 씁니다. 그런 행이 삭제되는 서비스는 `entity.PointingRows` 를 부릅니다.
 
 `elasticore-template-ddd`(hexagonal Java, Spring Boot 3.3)에서 확인했습니다: 목록 38개, 런타임 클래스 140개 중 92개 복사
 (목록과 그것이 쓰는 것). 클래스패스에 `io.elasticore` 아티팩트 없이 컴파일되고 테스트가 돌았습니다.
@@ -2081,7 +2085,7 @@ relationships:
 | `@password`, `@writeonly` (`@nooutput`), `@encrypt` | **내보내지 않음** | 애플리케이션도 읽어 주지 않는 값, 그리고 암호문과 그 인덱스. `omitted_columns` 에 기록. 키와 relationship 은 이런 컬럼을 쓰지 않음: 이런 컬럼으로 조인하는 참조(`customerId: long @writeonly` 옆의 `customer: Customer`)는 relationship 으로 내보내지 않고 경고. 참조에 붙이면 조인 컬럼과 그 relationship |
 | `@sensitive` | **내보내지 않음** | 애플리케이션은 읽지만, 모델을 보고 쿼리를 쓰는 BI·AI 도구에는 내놓지 않을 값 (이메일, 로그인 제공자의 계정 id, API 키). `omitted_columns` 에 기록하고, 모델의 `ai_context` 가 그런 컬럼을 뺐다고 알림. `@Embedded` 값 객체에 붙이면 그 컬럼 전부. 참조에 붙이면 조인 컬럼과 그 relationship (따로 있는 `customerId` 필드는 그 필드의 표시대로). `@sensitive` 필드로 조인하는 참조도 relationship 으로 내보내지 않고 경고. 그 필드를 읽는 지표는 dataset 에 없는 컬럼을 읽는 지표처럼 거절. `@id` (키와 그 키로 오는 relationship 에 컬럼이 필요)와 컬렉션(자기 컬럼이 없음)에서는 경고하고 무시. 그 밖에는 바뀌는 것이 없음: DTO, 응답, 접근 규칙, DDL, Kotlin/TypeScript 출력은 붙이지 않았을 때와 같음 |
 | `states:`, `@access`, `@owner`, `@event` | `nonportable_extensions` (`ELASTICORE`) | Ossie 에 해당 어휘가 없음 |
-| 엔티티의 행 필터: `@jpa:Where(clause = "...")`, `@jpa:SQLRestriction("...")` | dataset `nonportable_extensions` 의 `row_filter`(적은 절 그대로) + `description` 끝의 `(rows only where: ...)` | Ossie 에는 dataset 의 행 필터가 없어 `source` 는 테이블 그대로. `Where` 보다 `SQLRestriction`. 상속 계층에서는 Hibernate 가 읽는 대로 맨 위 엔티티의 필터를 계층의 모든 엔티티에 씀. `JOINED` 에서는 키로 씀: `doc_id IN (SELECT doc_id FROM doc WHERE gone = 0)`. 다른 엔티티를 상속하는 엔티티의 필터는 Hibernate 가 읽지 않으므로 경고하고 내보내지 않음. MyBatis 와 MongoDB 에서도 내보내지 않음 (3.1.0-rc6 부터). `@abstract` 부모의 것은 경고하고 내보내지 않음: Hibernate 는 부모가 `@MappedSuperclass` 가 아니라 엔티티로 쓰였을 때만 자식에 적용한다. 그 dataset 의 지표는 `nonportable_extensions` 에 `dataset_row_filter: true` |
+| 엔티티의 행 필터: `@jpa:Where(clause = "...")`, `@jpa:SQLRestriction("...")` | dataset `nonportable_extensions` 의 `row_filter`(적은 절 그대로) + `description` 끝의 `(rows only where: ...)` | Ossie 에는 dataset 의 행 필터가 없어 `source` 는 테이블 그대로. `Where` 보다 `SQLRestriction`. 상속 계층에서는 Hibernate 가 읽는 대로 맨 위 엔티티의 필터를 계층의 모든 엔티티에 씀. `JOINED` 에서는 키로 씀: `doc_id IN (SELECT doc_id FROM doc WHERE gone = 0)`. 다른 엔티티를 상속하는 엔티티의 필터는 Hibernate 가 읽지 않으므로 경고하고 내보내지 않음. MyBatis 와 MongoDB 에서도 내보내지 않음 (3.1.0-rc6 부터). `@abstract` 부모의 것은 생성 클래스와 같이 그 부모를 상속하는 엔티티마다 씀: 엔티티 자신의 것, 없으면 가까운 부모의 것 (3.1.0-rc6 부터). 2.x 호환 출력에서는 경고하고 내보내지 않음. 그 dataset 의 지표는 `nonportable_extensions` 에 `dataset_row_filter: true` |
 | `@compute`, `@snapshot`, `money`/`quantity` | 필드의 `nonportable_extensions` | 파생 규칙과 값 타입 |
 | `metrics:` 의 지표 | 엔티티 하나: 그 dataset 의 `metrics[]`. 두 엔티티 이상의 지표를 계산: 모델의 `metrics[]` (`expression.sql`, `datatype`, `description`) | 선언한 것만. 문법은 DSL 가이드 "업무 지표". 지표는 자기 dataset 의 테이블 하나만 읽음: `JOINED` 에서 부모의 필드를 쓰면 경고하고 뺌 - `Letter.size` 가 아니라 `Doc.size` (3.1.0-rc6 부터). 아래 "지표가 들어가는 곳" |
 | `@terms(…)` (엔티티·필드·지표) | `ai_context.synonyms` | 업무 용어 |

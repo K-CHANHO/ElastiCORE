@@ -292,6 +292,7 @@ YAML 이 다르게 읽기 때문입니다. 자세한 이유는 annotation guide 
 | `@default(value)` | 기본값 |
 | `@search(like\|eq\|between\|in)` | 검색 조건 (annotation-guide 참조). `@searchFlag(<이름>, isNull)` 은 예/아니오 검색 속성 `<이름>: Boolean` 을 더함 - `isNotNull`, `isTrue`, `isFalse`, `isEmpty`, `isNotEmpty` 도 (v3 번들, annotation-guide 3.4.2. `@search(isnull)` 은 폐기 예정). `words:a, b.c` (콜론 뒤 공백 없이) - 여러 필드를 찾는 검색창 하나 (annotation-guide 4.2.2) |
 | `@updatable(false)` | 수정 불가 필드 |
+| `@transient` | 컬럼에도 문서에도 없는 필드: 클래스와 DTO 에만 있고 행에는 없음 (annotation guide) |
 | `@readonly` / `@noinput` | 서버가 정하는 필드: 응답에는 나가고 요청으로는 받지 않음. v3 번들은 매퍼도 DTO -> 엔티티로 쓰지 않고 DTO 의 `@NotNull`·`@NotBlank` 를 뺌 (annotation-guide §2.2) |
 | `@ref(path)` | 연관 엔티티의 필드 참조. 경로는 엔티티 이름이 아니라 이 엔티티의 연관 필드로 시작함(`model.id`, `customer.name`). 3.0 코드는 `@ref(Customer.name)` 을 `customer` 로 읽고, 엔티티에 `modelId` 가 있으면 `modelId @ref(Model.id)` 를 그 컬럼 그대로 복사하며, 각각 경고로 알림. 2.x 코드는 그런 필드를 매퍼에서 뺌. 연관 없이 다른 엔티티의 키를 담는 컬럼은 `@fk(Model.id)` |
 | `@dtype(type)` | DTO 변환 타입 지정 |
@@ -945,6 +946,9 @@ Ossie 의 DataType 은 10개뿐입니다: `String`, `Integer`, `Decimal`, `Float
 - **어느 시간 타입을 쓰나**: 사람이 보는 날짜·시각(영업일, 예약 시각)은 `date`·`datetime`, "언제 일어났나"
   (결제 승인 시각, 이벤트 발생, 감사)는 `timestamp`. 서버·DB 의 시간대가 달라도 `timestamp` 는 같은 순간입니다.
 - `datetime` 의 JSON 은 ISO 형식(`T`)이 아니라 `yyyy-MM-dd HH:mm:ss` 입니다 (ElastiCORE DTO 규약).
+- **한 필드에 값 여러 개 (JPA)**: `string[]` 과 `int[]` 는 컨버터를 붙여 텍스트 컬럼 하나에 저장합니다:
+  `@jpa:Convert(converter=io.elasticore.springboot3.util.StringArrayConverter.class)` (`IntegerArrayConverter`, Kotlin 은 `::class`). 컨버터가 없으면 Hibernate 가 배열 컬럼을 만드는데,
+  생성된 스키마에는 그 컬럼이 없고 빌드가 알려 줍니다. `List<string>` 도 그런 컬럼에 저장되고 응답에 실립니다(3.1.0). 배열에는 길이를 적지 않습니다. MyBatis 에서는 빌드가 멈춥니다.
 - **표에 없는 타입은 쓰지 않습니다.** 같은 뜻을 이미 표의 타입이 말합니다: `short`·`byte` 는 `int`, `char` 는 `string(1)`,
   `OffsetDateTime`·`ZonedDateTime` 은 `timestamp`, UUID 키는 `string @id @genid` (길이를 주지 않으면 `UUID.randomUUID()`).
 - **타입의 괄호와 `!`**: 길이는 0 보다 큰 정수(`string(30)`), 정밀도와 소수 자릿수는 `p.s` 나 `p,s`(`decimal(10.2)`, `money(14,2)`), `!` 는 맨 뒤(`string(30)!`)이며, 그 사이에 공백을 두지 않습니다(`decimal(10,2)`). 3.0 코드(`elcore3`, `elcoreValidate -Pstrict` 는 실패)에서 그 밖의 형태는 필드를 짚는 DSL 경고입니다 - shift 를 누른 채 `1` 을 친 `string(!00)` 은 값을 하나도 받지 못하는 길이 0 의 필수 문자열로 읽혔습니다: `[shop] Product.memo: string(!00) - a ! inside the type is read as "required" and taken out; write it last, as in string(30)!`.
@@ -1040,7 +1044,7 @@ dto:
 |-----------|------|
 | `@template(Entity)` | 엔티티 필드 상속. 다중 가능: `@template(A,B)` |
 | `@template(Entity[a, b])` | 엔티티 필드 중 이것만 받음. DTO 에 선언한 필드는 그대로. 다중: `@template(A[a, b], B)` |
-| `@searchable(entity=E, pageSize=n)` | 검색 DTO 생성 (Specification 자동 변환) |
+| `@searchable(entity=E, pageSize=n)` | 검색 DTO 생성 (Specification 자동 변환). `pageSize` 가 없으면 엔티티 서비스가 검색에 쓰는 `<Entity>SrchDTO` 는 `@expose` 의 페이지 크기, 없으면 20 (3.0 코드) |
 | `@jsonview` / `@jsonview(auto)` | JsonView 기반 필드 가시성 제어 활성화 |
 
 ### 필드 어노테이션
@@ -1492,7 +1496,7 @@ entity:
 
 키를 값으로 두거나(`orderId: long @id` 와 `itemSeq: int @id`, DSL 가이드의 "복합 키"), 엔티티를 노출하지 마세요.
 `@service` 도 같습니다. 관계 하나가 키 전체일 때(`person: Person @id @OneToOne`)는 `@repository` 도 안 됩니다. `personId: long @id` 와 `person: Person @OneToOne @joinBy(personId)` 로 쓰세요. 이 어노테이션들이 없으면 관계가 든 키도 생성됩니다. `OrderItemIdentity` 에는 관계 대신 그 행의 키가 들어갑니다 (`Long order`). ddd 와 hexagonal 에서는 키에 든 다른 애그리거트 참조를 id 로 저장하고, id 는 관계가 있던 자리에 들어갑니다. `order: Order @id` 와 `itemSeq: int @id` 면 경로는 `/{orderId}/{itemSeq}` 이고, 이때는 위 어노테이션을 써도 됩니다.
-키 필드가 여럿인 행, 그리고 레이어드에서 키가 관계인 행은 요청으로 가리킬 수 없습니다(`item: OrderItem @ManyToOne`). 보낸 값은 저장되지 않습니다. 3.1.0 부터 DSL 경고가 이를 알리고 대신 쓸 필드를 보여 줍니다 (`itemOrderId: long, itemItemSeq: int`).
+키 필드가 여럿인 행은 그 필드를 모두 보내 가리킵니다 (3.1.0 부터). `item: OrderItem @ManyToOne` 이면 `itemOrderId` 와 `itemItemSeq` 입니다. 그런 행이 없으면 404, 일부만 보내면 빠진 필드를 알리는 400 이고, 보내지 않은 수정은 참조를 그대로 둡니다. 레이어드에서 키에 관계가 들어 있거나 키가 관계 하나인 행은 가리킬 수 없습니다. 이때 DTO 의 필드는 읽기 전용이고, DSL 경고가 대신 쓸 필드를 보여 줍니다.
 
 생성되는 코드의 언어가 쓰는 단어는 필드, enum 상수, 명령, 메서드, 매개변수, 클래스의 이름이 될 수 없습니다. Java 는 `long`, `default`, `return` 등, Kotlin 은 `object`, `in`, `when` 등입니다. 3.1.0 부터 여기서 빌드를 멈춥니다
 (그전에는 생성된 코드가 컴파일되지 않았습니다): `[shop] Notice.default: default is a word of Java, and no field of a class can be called that - give it another name; @column(default) keeps the name of its column`.

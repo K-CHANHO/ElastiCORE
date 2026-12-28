@@ -105,7 +105,7 @@ NULL 을 허용하기 전까지 새 행을 모두 거절합니다. 반대편 DTO
 Hibernate 가 테이블을 만드는(`ddl-auto`) JPA 프로젝트의 `@embedded(접두어)`. **보이는 것:**
 - *물려받은 필드가 저장됩니다.* 3.0 은 MyBatis 에서는 전부, JPA 에서는 값 객체에서 물려받은 것을 저장하지 않았습니다: 컬럼이 없고 응답은 늘
   `null` 이었습니다. 이제 담는 곳마다 컬럼이 생깁니다(`hall_fee`). 다음 마이그레이션이 빈 컬럼을 추가하며, 전에 보낸 값은 남아 있지 않습니다.
-- *상속된 값 객체는 `@MappedSuperclass` 입니다.* Hibernate 6.6 (Spring Boot 3.4) 부터는 부모를 담은 엔티티(`spot: Spot @Embedded`)에 자식의
+- *상속된 값 객체는 `@MappedSuperclass` 입니다.* Hibernate 6.6 (Spring Boot 3.4) 부터는 부모를 한 번 담은 엔티티(`spot: Spot @Embedded`)에 자식의
   컬럼과 `spot_dtype NOT NULL` 이 생겼습니다. 이제 아무도 채우지 않으므로 배포 전에 지우세요. 그대로 두면 insert 가 모두 실패합니다.
   Hibernate 가 만든 테이블에만 있고, 프로젝트 DDL 에는 없던 컬럼입니다.
 - *접두어가 붙는 이름.* `@abstract` 클래스에서 온 필드와 안쪽 값 객체의 필드는 바깥 접두어 없이 저장되었습니다. 이제 붙습니다:
@@ -116,7 +116,24 @@ Hibernate 가 테이블을 만드는(`ddl-auto`) JPA 프로젝트의 `@embedded(
 - *값 객체 안의 값 객체*가 layered JPA 의 응답에 실리고 생성 요청으로도 저장됩니다: 3.0 은 수정 요청으로만 저장했습니다. 그리고
   `@updatable(false)` 인 필드는 MyBatis 에서도, 접두어가 붙어도 처음 값을 지킵니다.
 - *ddd·hexagonal Java 의 `@dto` 값 객체*가 컴파일됩니다: 매퍼가 생성자로 만듭니다. 엔티티까지 참조하는 값 객체라면
-  빌드가 멈춥니다.
+  빌드가 멈춥니다: 참조를 값을 담은 엔티티에 두거나, 값 객체에서 `@dto` 를 빼세요(MyBatis 에서는 이 방법이 안 됩니다).
+- *값 객체가 `@abstract` 클래스에서 물려받은 참조, 컬렉션, 다른 값 객체, `java.time.Period`*(`createdBy: User @ManyToOne`)는 전과 같이 MyBatis 에서 컬럼이 없습니다.
+  빌드는 계속되고 DSL 경고로 알려 줍니다. 값 객체가 직접 선언한 것이라면 빌드가 멈춥니다. 값을 담은 엔티티에 두세요.
+- *접두어 아래 값 객체 안의 관계*(JPA)는 접두어가 붙은 컬럼 `home_clerk` 로 읽습니다. 프로젝트 DDL 에는 처음부터 이 이름이었는데 3.0 은
+  `clerk_clerk_id` 를 읽어서, 그 DDL 로는 애플리케이션이 시작되지 않았습니다. Hibernate 가 만든 테이블에서는 컬럼 이름이 바뀝니다.
+- 선택으로 담은 값 위의 *`@abstract` 클래스의 `!` 필드*는 그 테이블에서 NULL 을 허용합니다: 3.0 은 값이 없는 행을 거절했습니다.
+- *값 객체 필드의 `@unique`* 는 담는 자리마다, 목록이면 그 테이블에 유일 인덱스를 만듭니다. JPA 와 MyBatis 모두 같습니다(`uk_store_home_no`). 3.0 의 프로젝트 DDL
+  에는 하나도 없었습니다. MongoDB 는 문서의 인덱스이고 `auto-index-creation` 을 켰다면 시작할 때 만들어집니다. 3.0 이 빠뜨린
+  `@abstract` 클래스의 `@unique` 필드와 두 번째부터의 `@index` 도 함께 생깁니다. 이미 있는 값을 가진 두 번째 행에는 409 를 돌려줍니다.
+- *값 객체의 `datetime`* 은 ddd, hexagonal, MyBatis, MongoDB 의 JSON 에서 행의 필드처럼 `2026-12-25 10:11:12` 입니다. 3.0 은 여기서
+  `2026-12-25T10:11:12` 를 주고받았고, 이제 그 모양은 거절합니다(400). `date` 는 `@format` 을 따릅니다. 읽거나 보내는 클라이언트도 바꾸세요.
+- *`@abstract` 클래스에서 온 필드의 검사*와 값 객체 안에 담은 값 객체의 검사가 같은 모드에서 이루어집니다: 필수 필드(`memo: string(30)!`)가
+  없거나 너무 길면 400 입니다.
+- *값 객체 안의 값 객체로 하는 정렬*은 그 부분을 적습니다: `box.pin.tel+`. 전체를 적은 `box.pin+` 은 400 으로 답합니다.
+- *layered 의 DTO 가 따로 이름 붙인 부분*(`homeFee @ref(home.fee)`)은 행에 값 객체가 없어도 저장됩니다: 3.0 은 200 으로 답하고
+  아무것도 저장하지 않았습니다.
+- *수정 요청에서 빠진 필수 부분*은 새 값이거나 있던 값을 바꾸는 값이면 400 입니다(`home.spotNo: must not be null`): 3.0 은 그 부분이
+  빈 채로 저장했습니다. ddd·hexagonal·MyBatis·MongoDB 에 값의 일부만 보내던 클라이언트는 필수 부분을 모두 보냅니다.
 **할 일:** Hibernate 가 만든 테이블에서 `ddl-auto: update` 는 컬럼을 넓히지도, 이름을 바꾸지도 않습니다. 새 버전을 시작하기 전에 직접
 바꾸세요(PostgreSQL 예). 이미 소수 둘째 자리로 반올림된 값은 되살릴 수 없습니다.
 
@@ -124,10 +141,24 @@ Hibernate 가 테이블을 만드는(`ddl-auto`) JPA 프로젝트의 `@embedded(
 ALTER TABLE fair ALTER COLUMN hall_fee TYPE numeric(10,3);     -- 소수가 두 자리보다 많은 decimal 과 money
 ALTER TABLE fair ALTER COLUMN hall_note TYPE varchar(500);     -- 255자보다 긴 string, 그리고 text
 ALTER TABLE store RENAME COLUMN memo TO home_memo;             -- 접두어가 붙는 이름
+ALTER TABLE store RENAME COLUMN clerk_clerk_id TO home_clerk;  -- 값 객체 안 관계의 키
+ALTER TABLE store ALTER COLUMN code DROP NOT NULL;             -- 선택으로 담은 값 위 @abstract 클래스의 필수 필드
 ALTER TABLE stop DROP COLUMN spot_dtype;                       -- 함께 있던 자식의 컬럼도
 ```
 
-**3.0 의 동작:** 설정은 없습니다. `output = 'v2'` 는 2.x 가 쓰는 대로 씁니다.
+유일 인덱스를 추가하는 마이그레이션은 같은 값을 가진 행이 둘 이상이면 실패합니다. 새로 만드는 `uk_` 인덱스마다 먼저 확인하세요:
+`SELECT home_no FROM store GROUP BY home_no HAVING COUNT(home_no) > 1`.
+
+**3.0 의 동작:** 설정은 없습니다. `@unique` 를 지우거나 `@unique(false)` 로 적으면 인덱스가 없습니다. `output = 'v2'` 는 2.x 가 쓰는 대로 씁니다.
+
+### @transient 필드 (@transient fields)
+
+**누구:** JPA 나 MongoDB 에서 `@transient` 를 적은 필드. 이 단어는 어느 가이드에도 없었고 2.x 는 읽지 않습니다. **보이는 것:** 필드가 컬럼에도
+문서에도 더는 없습니다. MyBatis 는 전부터 저장하지 않았습니다. 새 행의 값은 요청이 끝나면 사라지고, 다시 읽은 행에는 없습니다. 컬럼은 값과 함께
+테이블에 남아 있고, 다음 마이그레이션이 지울 컬럼으로 알려 줍니다. `!` 필드의 컬럼은 NOT NULL 이라서, 지우거나 NULL 을 허용하기 전까지 새 행을
+모두 거절합니다. **할 일:** 값을 계속 저장할 필드라면 빌드 전에 `@transient` 를 지우세요. 그러면 3.0 이 쓰던 코드 그대로입니다. 아니라면 컬럼을
+지우세요. 이런 필드의 검색이나 `@unique` 는 이유를 알리며 빌드를 멈춥니다.
+**3.0 의 동작:** 단어를 뺀 필드입니다.
 
 ### enum 필드의 @column (@column on an enumeration field)
 
@@ -357,6 +388,40 @@ characters`)는 속성 이름 대신 응답 언어의 필드 라벨을 말합니
 이미 있던 것은 바뀌지 않습니다. 컬럼의 타입이 아닌 값은 `null` 이 되고 DSL 경고가 나옵니다. **할 일:** 없습니다. 화면에서
 손으로 유지하던 목록은 이것을 읽게 바꿀 수 있습니다(`elasticore-dsl-guide.md`, "5. Enumeration 정의").
 
+### 엔티티가 @abstract 클래스에서 물려받는 필드 (Fields an entity takes over from an @abstract class)
+
+**대상:** `Base` 가 `@abstract` 인 `@extend(Base)` 엔티티. 3.0 코드의 모든 mode, 언어, 아키텍처에 해당합니다.
+**보이는 것:** `Base` 의 필드가 엔티티에 직접 선언한 필드와 똑같이 동작합니다. 전에는 엔티티 자신의 필드만 보는
+규칙이 있었고, 대부분 아무 말도 하지 않았습니다:
+
+- `Base` 의 관계(`buyer: Buyer @ManyToOne`, `@OneToOne`, 구성원 목록)가 DTO, 검색 DTO, 클라이언트에 들어가고, 요청이 보낸
+  값이 저장됩니다. 전에는 셋 어디에도 없었습니다: 생성은 200 으로 답하고 컬럼은 `NULL` 로 남았습니다.
+  `Base` 를 상속하는 값 객체(`@embeddable @dto`)도 같습니다: 값이 놓인 자리마다 그 키가 저장됩니다. layered 에서는 위에 있는
+  엔티티의 관계(`@extend(Engine)` 인 `Diesel` 과 `Engine.maker`)도 같습니다. `ddd` 와 `hexagonal` 에는 전부터 있었습니다.
+  키(`buyerBuyerId`)를 보내던 클라이언트의 값이 이제 저장되고, 필수 관계(`buyer: Buyer!`)의 키는 꼭 보내야 합니다: 빠진 생성에는
+  키 이름과 함께 400 으로 답합니다. 전에는 이런 엔티티의 생성이 모두 400 이었습니다(`A required value is missing.`).
+- `states:` 가 `Base` 의 필드를 움직일 수 있고, `Base` 의 `@stamp`, `@snapshot`, `@compute` 가 채워집니다. 전에는 라이프사이클을
+  뺀다는 DSL 경고가 나왔습니다. 이제 상태는 명령으로만 움직입니다: `PUT` 으로 상태를 바꾸던 클라이언트는
+  명령(`POST /sale/1/close`)을 보냅니다. 명령이 없는 루트(`ddd` 와 `hexagonal` 에서 `meta:` 에 `@editable`)는
+  전처럼 `PUT` 으로 상태를 받고, 빌드가 그렇게 알려 줍니다.
+- `@signin` 이 `Base` 의 `@login` 과 `@password` 를 찾고, 로그인하는 엔티티의 테이블에서 로그인 값이 유일합니다.
+- `ddd` 와 `hexagonal` 에서 `Base` 필드의 `@editable` 이 그 필드를 `PUT` 에 엽니다. 전에는 자기 `@editable` 필드가 없는 루트에
+  `PUT` 이 없었습니다(405). 이제 `PUT` 이 생기고, 그런 필드만 받습니다.
+- 자기 `@editable` 필드가 있는 루트는 아무 표시가 없는 `Base` 필드를 관계까지 전처럼 계속 받습니다. 직접 선언한 필드라면 표시가
+  없을 때 거절합니다(422). 빌드가 그런 엔티티마다 한 번씩 필드를 알려 줍니다:
+  `[Shop] Sale: PUT sets note, rank of the @abstract class above, which say no @editable - ...`.
+- `ddd` 와 `hexagonal` 에서 `Base` 가 다른 루트를 가리키는 관계는 엔티티 자신의 관계처럼 식별자로 보관합니다: 엔티티와
+  DTO 에 `buyerId`. 컬럼은 그대로입니다. 없는 행을 가리키는 키에는 404 로 답합니다(`reference.Sale.buyer`).
+
+**할 일:** diff 에서 이런 엔티티의 DTO 를 보고, API 에 두지 않을 관계에 표시를 하십시오(`@readonly`, `@access(admin)`, 또는
+직접 쓴 DTO 에 `buyer: --`). 빌드가 `PUT` 이 바꾸는 필드를 알려 주면, 계속 받으려면 `Base` 의 그 필드에 `@editable` 을, 막으려면 `@readonly`
+를 붙입니다. 통과하던 `-Pstrict` 빌드는 이 경고를 해결할 때까지 멈춥니다. layered 에서 `@abstract` 클래스에 `@snapshot` 이나 `@compute` 가
+있을 때도 그렇습니다: 이 둘은 `ddd` 와 `hexagonal` 만 계산합니다. 직접 쓴 코드는 그대로 컴파일되고 동작합니다: `getBuyer()`, `buyer` 를 쓰는 JPQL 이나 `Specification`, `buyerId` 도 함께 넣는 `setBuyer(buyer)`. 이
+메서드는 deprecated 이고 3.1 다음에 없어집니다: `setBuyerId(buyer.getBuyerId())` 를 쓰십시오. `setBuyerId` 로 다른 키를 넣으면
+행을 다시 읽을 때까지 `getBuyer()` 는 `null` 입니다. 애그리거트마다 다르게 보이는 관계(`Base` 가
+그 buyer 의 구성원의 부모이기도 할 때)는 `@objectref` 처럼 객체로 남습니다. 직접 쓴 DTO 가 키를 이름으로 적은 관계(`buyerBuyerId: long
+@ref(buyer.buyerId)`)도 객체로 남고, 그 줄은 그대로 동작합니다. `buyerId` 로 바꾸려면 그 줄을 지우십시오.
+
 ### 작은 변경 (Smaller changes)
 
 - **반올림되어 저장된 decimal 코드** (Rows with a rounded decimal code. JPA 에서 enum 의 `@db` 필드가 `decimal` 이고 소수점 아래가 두 자리보다 긴 코드, `new java.math.BigDecimal("2.2525")`): 컬럼이 `code: decimal(9,4)` 일 때도
@@ -376,6 +441,13 @@ characters`)는 속성 이름 대신 응답 언어의 필드 라벨을 말합니
   하루 앞당겨 보내던 쪽은 그 처리를 뺍니다.
 - `./gradlew elcore`(같은 릴리스들)는 빌드가 생성하는 코드를 생성합니다. 전에는 모든 프로젝트에서 2.x 생성기였습니다. 손으로 쓴
   `elcore` 태스크는 3.0 코드가 있는 프로젝트에서 멈추고 그렇게 알립니다: 플러그인의 태스크를 씁니다.
+- JPA 를 쓰는 layered DTO 에서 관계된 행의 필드(`buyerTitle @ref(buyer.title)`)는 그 행의 API 가 받는 것만 씁니다. 이제 읽기만
+  하는 필드는 `elasticore-annotation-guide.md` 의 "@ref(fieldPath)" 에 있습니다. 그런 필드를 다른 DTO 의 이름으로 바꾸던
+  클라이언트는 그 행의 API 로 보냅니다.
+- 이런 필드는 요청이 관계를 그대로 둘 때만 씁니다. 관계와 필드를 한 번에 바꾸는 요청(`buyerNo: 2, buyerTitle: "..."`)과 필드를 넣은
+  생성 요청은 이제 관계된 행을 바꾸지 않습니다. 그 행의 API 로 바꾸세요. 전에는 판매를 읽은 그대로 `buyerNo` 만 2 로 바꿔
+  보내면 구매자 2 의 이름이 구매자 1 의 이름으로 바뀌었습니다. 이런 필드 옆에서 다른 행을 고를 수 있는 화면이 있다면, 그렇게 바뀐
+  행이 있는지 확인하세요.
 - JPA 의 네이티브 쿼리(`repository:` 의 `nativeQuery: true`, 직접 쓴 `@Query(nativeQuery = true)`)가 모든 Spring Boot 버전에서
   동작합니다. 전에는 네이티브 쿼리가 있는 애플리케이션이 3.4 이상에서 시작하지 못했고(`NoSuchFieldError: allowComplexParsing`,
   4.1 은 `NoSuchMethodError`), 3.3 에서는 그 쿼리를 부를 때 실패했습니다. `elasticore-base` 가 JSqlParser 4.0 을 함께 가져왔고,
@@ -413,6 +485,27 @@ characters`)는 속성 이름 대신 응답 언어의 필드 라벨을 말합니
   그대로이므로 업그레이드할 때 실행할 문장은 없습니다. DSL 에 적은 이름을 쓰려면 경고에 나온 문장(이름 변경과 값 변경)을 먼저 실행하고,
   두 어노테이션 옆에 `@jpa:Inheritance(strategy = InheritanceType.SINGLE_TABLE)` 을 적으세요.
   셋이 함께 있을 때만 JPA 가 읽는 클래스로 옮겨집니다. `ddl-auto: update` 는 컬럼 이름을 바꾸지 않습니다.
+- JPA: `@jpa:` 로 적은 클래스 어노테이션(`@jpa:Where`, `@jpa:SQLRestriction`, `@jpa:SQLDelete`, `@jpa:Immutable`, `@jpa:Cache` 등)을 Hibernate 가
+  읽는 자리인 엔티티 클래스에 씁니다. 그래서 두 가지가 바뀝니다. ddd 와 hexagonal 에서는 생성되는 `NoteBase` 에 있던 것이 `Note` 로
+  옮겨집니다(행 필터는 두 클래스에 모두 있습니다). 그리고 모든 아키텍처에서 엔티티에 `@abstract` 부모의 행 필터와 `@Immutable`, `@OptimisticLocking`, `@Cache`,
+  `@Cacheable`, `@Check`, `@Synchronize` 가 적용됩니다. 키가 있는 부모에서 2.x 코드가 하던 것과 같습니다. Spring Boot 3 에서는
+  업그레이드한 뒤 이런 엔티티의 행이 줄어듭니다: 필터에 걸러지는 행은 목록, 검색, 건수에 나오지 않고, 키로 읽으면 404 입니다. 행이 더 나오는
+  엔티티는 없습니다. `gone = 0` 같은 필터는 컬럼이 `NULL` 인 행도 거릅니다: 업그레이드하기 전에 그런 행이 있는지 세어 보세요
+  (`SELECT count(*) FROM note WHERE gone IS NULL`). Spring Boot 4 에서는 행 필터가 전에도 적용되었고, 나머지는 여기 적은 대로 바뀝니다. 삭제는 `@SQLDelete` 의 문장을
+  실행하고, `@Immutable` 인 행은 수정되지 않습니다. `Note` 는 개발자의 클래스입니다: 빌드가 그 줄을 병합해 넣고, 없는 동안에는 붙여 넣을
+  줄을 경고로 알립니다. 그 행이 계속 나와야 하는 엔티티가 있으면 부모에서 필터를 빼고, 필요한 엔티티마다
+  적습니다.
+- JPA: 행 필터에 걸러지는 행을 참조하는 행(`Card` 나 그 부모에 `@jpa:SQLRestriction` 이 있을 때의 `Loan.card`)은 키만 나오고 `card` 는 빠진 채로
+  응답에 나오며, 수정할 수 있습니다. 값 객체 안의 참조도 같습니다(ddd 와 hexagonal 에서는 Java 만, 응답에 키 없이: env 가이드 6-9). 걸러지는 행으로 참조를 바꾸면 404 입니다(`reference.Loan.card`). 전에는 이런 행을 키로 읽으면 404 였고,
+  하나만 있어도 검색 페이지 전체가 실패했습니다(404 또는 500): Spring Boot 4 의 ddd 와 hexagonal(`Card` 가 `@editable` 이면 3 에서도), 그리고 필수 참조(`Card!`)가 있는 layered 에서 그랬습니다. layered 에서 참조를 읽는 방식은 전과 같습니다.
+  클래스에는 같은 컬럼이 읽기 전용으로 하나 더 생깁니다. getter 는 없습니다: `card$cardId`. 빌드가 개발자의 클래스에 병합해 넣고, 런타임의 리스너 `HiddenKeys` 가 관리합니다(env 가이드 6-9). 런타임 사본을 쓰면(`runtimePackages`) 이 클래스와 서비스 파일도 가져옵니다(rule 가이드).
+  **직접 작성한 코드**는 전에 받지 못하던 `Loan` 을 받게 됩니다. 필수 참조(`Card!`)가 가리키는 `Card` 가 걸러졌을 때입니다. layered 에서는 모든 `em.find` 와 쿼리에서 나옵니다. ddd 와 hexagonal 에서는 `left join fetch l.card`(전에는 `FetchNotFoundException`), 그리고
+  `card` 의 엔티티 그래프를 준 `em.find` 와 쿼리(전에는 빠졌습니다)에서 나오고, Kotlin 에서 `Card` 에 다른 엔티티를 가리키는 참조가 있으면 모든 `em.find` 와 쿼리에서 나옵니다. 이때 `loan.getCard()` 는 `null` 이므로 쓰기 전에 확인하세요. `Loan` 과 함께 읽지 않았다면(Java 의 ddd 와
+  hexagonal) 전과 같이 프록시이고, 처음 쓸 때 `EntityNotFoundException` 이 납니다. 키는 ddd 와 hexagonal 에서는 `loan.getCardId()`, JPQL 에서는 어디서나 `l.card.cardId` 입니다. `join fetch l.card` 와 `l.card.name` 같은 경로는 전과 같이 그 `Loan` 을 뺍니다.
+  layered 에서 `Loan` 에 `@dynamicupdate(false)` 를 적었거나 프로젝트의 규칙으로 `@DynamicUpdate` 를 뺐다면 **저장된 행을 확인하세요**: 이런 `Loan` 을
+  수정할 때마다 참조가 `NULL` 로 저장되었습니다. 값 객체 안의 참조(`Place.keeper`)는 그 값을 바꿀 때마다 그랬습니다. `SELECT * FROM loan WHERE card_card_id IS NULL` 로 참조가 없는 행을 찾고, 원래 있었는지는 백업에서 확인합니다.
+- JPA: 행을 삭제하면 그 행을 가리키는, 필터에 걸러지는 행도 함께 삭제됩니다: `@onDelete(cascade)` 로 가리키는 행과 그 행의 멤버가 다른 행과 똑같이 삭제됩니다. layered 에서는 지금까지 외래 키가 이런
+  삭제를 막았습니다(409 `referenced`). `@onDelete(restrict)` 는 걸러지는 행까지 세고 몇 개가 걸러지는지 알려 줍니다. 그 행을 남기려면 `setNull` 이나 `restrict` 를 적습니다.
 - 공백이나 제어 문자만 있는 검색어는 이제 모든 저장소와 언어에서 조건이 없는 것으로 봅니다. 검색에서는 그 조건이 빠지고,
   그런 검색으로 수정하면 거절합니다. 그전에는 JPA 가 제어 문자를, MyBatis 와 MongoDB(Java)가 줄바꿈 없는 공백과 전각
   공백을 값으로 보았습니다. 문자열을 검색하는 매퍼, MyBatis XML, MongoDB 리포지토리에서 그 줄이 바뀝니다.
@@ -423,6 +516,20 @@ characters`)는 속성 이름 대신 응답 언어의 필드 라벨을 말합니
   (`CREATE UNIQUE INDEX uk_customer_vip_profile_profile_id ...`). 같은 키를 가진 두 번째 행은 409 로 답합니다. 다음 마이그레이션이 이
   인덱스를 만들며, 두 행이 키를 함께 쓰고 있으면 실패합니다. 먼저 확인하세요: `SELECT vip_profile_profile_id FROM customer GROUP BY
   vip_profile_profile_id HAVING COUNT(vip_profile_profile_id) > 1`. 여러 행이 함께 가리키는 관계는 `@ManyToOne` 입니다.
+- 이미 있는 로그인 값으로 가입하거나 그런 값으로 수정하면, 저장하기 전에 409(`already-exists`)로 답합니다. 모든 저장소에서 같습니다.
+  동시에 들어온 두 요청을 막는 유일 인덱스는 MyBatis(`CREATE UNIQUE INDEX uk_customer_login ...`)와 `@abstract` 클래스의 `@login` 에
+  새로 생겼습니다. 새 테이블에는 바로 만들고, 이미 있는 테이블이면 다음 마이그레이션에 검토용 주석으로 들어갑니다: 두 행이 같은 로그인
+  값을 가지면 실패하기 때문입니다. 먼저 보십시오: `SELECT login FROM customer GROUP BY login HAVING COUNT(login) > 1`. 두 행이 가진
+  로그인 값으로는 아무도 로그인하지 못합니다: 둘 다 401 입니다. 어느 행이 본인의 것인지 확인하고(먼저 만든 행, 주문이 있는 행), 다른
+  행에는 다른 로그인 값을 주거나 지운 뒤, 주석을 푸십시오. 직접 `@unique` 를 붙인 로그인 필드의 인덱스는 다른 필드처럼 바로 실행됩니다.
+  MongoDB: 같은 로그인 값을 가진 문서가 없을 때 로그인 필드에 `@unique` 를 붙이십시오. 빌드가 그런 문서를 찾는 조회문과 함께 알려
+  줍니다(env 가이드, MongoDB).
+- 다른 루트로 가는 관계의 `@editable` 과 `@behavior` 가, `ddd` 와 `hexagonal` 에서 그 관계를 보관하는 식별자에도 적용됩니다:
+  `@editable` 이면 `PUT` 이 `buyerId` 를 바꾸고(전에는 거절했습니다), `@behavior` 면 생성을 포함한 어떤 요청도 넣지 못합니다.
+- 관계에 붙인 `@jsonignore` 와 Jackson 어노테이션(`@dto:...JsonIgnore`, `JsonProperty(access = ...)`)이 `@writeonly`, `@readonly` 처럼 그
+  관계의 키와 중첩된 행에도 적용됩니다. 이런 관계를 읽거나 키를 보내던 클라이언트는 이제 그럴 수 없습니다. 계속 필요하다면
+  관계에서 그 표시를 빼십시오. JPA 를 쓰는 `layered` 에서는 `@updatable(false)` 를 붙인 관계가 `PUT` 으로 바뀌지 않으며(응답은 200, 행은 그대로), `@writeonly` 관계의
+  키는 관계에 `@search` 를 붙였을 때만 검색 조건이 됩니다.
 - 엔티티 자신의 `@encrypt` 필드를 `@search(words:...)` 에 넣으면 어노테이션 가이드에 적힌 대로 빌드가 멈춥니다. 그런 단어 검색은 아무것도
   찾지 못했습니다. 단어 목록에서 그 필드를 빼고, 필드 자신의 `@search(eq)` 로 찾습니다.
 - `@encrypt` 필드를 이름으로 찾는 저장소 메서드(`existsByPhone`)는 DSL 경고이고, `-Pstrict` 빌드는 멈춥니다. 그런 메서드는 행을 찾은 적이
@@ -435,6 +542,59 @@ characters`)는 속성 이름 대신 응답 언어의 필드 라벨을 말합니
   `TINYINT` 여서 `validate` 로는 시작되지 않았고, 저장은 실패했습니다. Kotlin 과 값 객체 안의 목록은 테이블이 아예
   없었습니다. 마이그레이션을 쓰면 다음 마이그레이션이 빠진 테이블을 만들고(직접 만든 테이블이 있으면 그 문장을 뺍니다), 타입 변경은 검토할
   주석으로 넣습니다: 주석 표시를 지우세요. 전에 코드가 없던 enum 이면 행에 순번이 들어 있으니, 그 값부터 바꿉니다.
+- 키가 여러 컬럼인 엔티티를 가리키는 관계는 프로젝트 DDL 에서 그 컬럼 모두를 담은 외래 키 하나를 가집니다. 3.0 은 첫 컬럼에만 외래 키를 걸었고,
+  받아 주는 DB 가 없어 스크립트가 실행되지 않았습니다. 다음 마이그레이션이 전체 키를 더합니다. 옛 키는 어느 DB 에도 없어 삭제문은 만들지 않습니다.
+- 런타임을 직접 복사해 쓰는 프로젝트(`runtimePackages`): 3.1 소스에서 클래스를 다시 복사하세요. 생성 코드가 옛 복사본에 없는 메서드
+  (`MappingContext.forValue`, `MaskedParts.keepEach`)를 부릅니다. 빌드는 클래스 목록만 보여 주고, 없는 메서드는 컴파일 오류로 나타납니다.
+- 객체를 `@contentType` 없이 `multipart/form-data` 로 보내는 포트: 그 객체를 form 으로 보낼 때의 필드가 파트가 됩니다. `@jsonignore` 필드와 getter 가 없는
+  필드는 더 이상 나가지 않고, 값 객체 안의 엔티티는 키와 일반 필드만 나갑니다. 파트 이름은 그대로입니다. 숫자, 날짜, enum 은 문자열로, 리스트는
+  원소마다 파트 하나로, 안쪽 객체는 form 처럼 `@writeonly` 필드까지 담은 JSON 으로 나갑니다. 3.0 은 이를 XML(`<Long>12</Long>`)로 보냈고 날짜는 보내지
+  못했습니다. 파라미터가 파일 자체이면(`file: FileSystemResource`) 파일을 보냅니다. 3.0 은 파일의 경로를 보냈습니다.
+- 본문이 엔티티(`body: Store @body`)이거나 관계가 있는 검색 DTO 인 포트: 본문이 가리키는 행은 모든 content type 에서 키와 일반 필드만 나갑니다. 3.0 은 그
+  행의 필드를 모두 보냈습니다. 멤버가 자신을 가진 엔티티를 다시 가리키거나 아직 읽지 않은 행이 있는 엔티티는 3.0 에서 보내지 못했고, 이제 나갑니다.
+  상대 시스템이 이런 행에서 무엇을 읽는지 확인하세요. 더 보내려면 포트 전용 DTO 를 쓰세요. `httpPort: spring` 이면 빌드가 이런 포트를 포트 런타임에
+  남기고 로그로 알립니다. 설정은 포트 가이드 2.3 을 따릅니다(`{domain}.{Port}.url` 은 양쪽에서 같습니다).
+- GraphQL: `@view(read)` 필드가 입력 타입에서 빠졌습니다. 전에도 보낸 값은 저장되지 않았습니다. 이 필드를 쓰는 뮤테이션은 거절되므로 쿼리에서 빼세요.
+  읽은 행을 그대로 다시 보내는 화면이라면 그 값에서도 빼야 합니다.
+- DTO 가 값을 그대로 담는 곳(ddd, hexagonal, MongoDB)에서 값 객체 안의 참조(`home.clerk`)는 응답에 키와 일반 필드만 실립니다. 그 밖의 필드를 읽는
+  화면이 있는지 확인하세요. 어떤 필드가 일반 필드인지, 더 실으려면 참조를 어디에 두는지는 어노테이션 가이드(`@embeddable`)에 있습니다.
+- ddd 와 hexagonal 에서 값 객체 안의 참조가 없는 행을 가리키면 404(`reference.Store.home.clerk`)입니다. 3.0 은 행을 확인하지 않아 JPA 에서 409 나 500 이 났습니다.
+  그 사이 삭제된 행을 가리키는 값도 수정할 때 거절됩니다. 엔티티 자신의 참조와 같습니다.
+- `@joinBy` 로 쓰는 키(`card: Card @ManyToOne @joinBy(cardNo)` 의 `cardNo`)도 참조처럼 확인합니다. 없는 행을 가리키면 404(`reference.Loan.card`)이고, 전에는 저장되거나 409 였습니다.
+  409 를 기다리는 클라이언트는 404 도 처리해야 합니다. 행에 이미 있는 키는 다시 보내도 됩니다.
+- 값 객체 안의 참조 목록(`helpers: List<Clerk> @ManyToMany`, JPA): 다음 마이그레이션이 프로젝트 DDL 에 없던 조인 테이블을 만듭니다.
+  Hibernate 가 이미 만든 테이블이라면 마이그레이션에서 그 문장을 빼세요.
+- 목록이 있는 값 객체를 한 엔티티가 두 번 가질 때(`home`, `work`, JPA): 자리마다 테이블이 따로 생기고(`store_home_helpers`, `store_work_helpers`) 빌드도 알려
+  줍니다. 프로젝트 DDL 에는 이 테이블이 없었습니다. Hibernate 가 둘이 같이 쓰는 테이블을 만들었다면 행을 옮기세요. 코드와 단순 값은 컬럼으로 구분됩니다:
+  `INSERT INTO store_home_roles (store_store_id, home_roles) SELECT map_seq, home_roles FROM place_roles WHERE home_roles IS NOT NULL;`. 참조 목록
+  (`store_helpers`)은 구분되지 않으므로 행을 양쪽에 복사한 뒤 맞지 않는 행을 지우거나, 목록을 다시 입력하세요.
+- 두 엔티티가 상속한 `@abstract` 클래스나 두 엔티티가 가진 값 객체의 코드 목록: 엔티티마다 테이블이 생깁니다(`store_roles`, `desk_roles`). 전에는 테이블 하나
+  (`frame_roles`)에 걸린 외래 키 두 개가 행을 거절했습니다. 다음 마이그레이션에 그 행을 복사하는 문장이 검토할 주석으로 들어갑니다.
+- 두 번째 엔티티가 그 클래스를 상속하거나 값에 두 번째 자리가 생기면 그때부터 테이블 이름이 바뀝니다. 그 빌드의 마이그레이션이 테이블과 컬럼, 키의 이름을 바꾸고
+  행은 원래 엔티티의 것으로 남습니다. 마이그레이션이 없으면 빌드가 바꿀 테이블을 한 번 알려 주니, 새 코드를 실행하기 전에 바꾸세요.
+- 두 목록을 직접 같은 테이블에 둔 경우(`tags` 와 `sorted` 에 같은 이름의 `@jpa:JoinTable`): 전과 같이 빌드되고, 무엇을 쓸지 알려 주는 DSL 경고가 새로 나옵니다.
+  - 컬럼까지 같으면(`joinColumns`, `inverseJoinColumns`) 한쪽을 바꿀 때 다른 쪽의 행이 지워지거나 다시 쓰입니다. 한쪽에 조건
+    `@jpa:org.hibernate.annotations.SQLJoinTableRestriction("tag_id > 100")` 을 주거나(값의 목록은 `SQLRestriction`. 패키지 이름까지 써야 합니다) 테이블을 따로 주세요.
+  - 컬럼이 서로 다르거나(`tags_tag_id`, `sorted_tag_id`. JPA 가 정하는 이름) 두 엔티티의 목록이면 어느 쪽에도 행을 저장할 수 없습니다. 생성된 DDL 에서 두 컬럼이 모두
+    `NOT NULL` 이기 때문이고, 전에도 그랬습니다. 한쪽에 테이블을 따로 주세요. 직접 만든 테이블이고 컬럼이 `NULL` 을 받으면 전처럼 동작합니다.
+- 이름을 정하지 않았는데 두 목록의 테이블 이름이 같아지는 경우(`Store` 의 `homeItems` 와 `StoreHome` 의 `items`, 둘 다 `store_home_items`): 빌드가 멈춥니다.
+  이런 테이블에는 행을 저장할 수 없었습니다. 메시지가 알려 주는 목록에 `@jpa:JoinTable(name="home_items")` 처럼 이름을 주세요. 다음 마이그레이션이 그 테이블을 만들고,
+  전 테이블의 `DROP COLUMN` 두 개를 검토할 주석으로 남깁니다. 주석을 풀어 실행하세요. 두 컬럼이 `NOT NULL` 이라, 지우기 전에는 남은 목록에도 행이 들어가지 않습니다.
+  두 목록이 코드 목록(`homeRoles` 와 `roles`)이면 `@jpa:CollectionTable(name="home_roles")` 를 적습니다. Hibernate 가 만든 테이블에서는 두 목록이 서로의 행을 덮어썼습니다.
+  전 테이블에 남은 행이 맞는지 확인하고, 이름을 준 목록의 코드는 다시 입력하세요. 새 테이블은 비어 있습니다.
+- Kotlin: 목록의 테이블에 패키지까지 적어 준 컬럼(`joinColumns=[jakarta.persistence.JoinColumn(name="store_id")]`)이 프로젝트 DDL 에 들어갑니다. 전에는 JPA 의 이름(`store_store_id`)이 들어갔습니다.
+  다음 마이그레이션이 이 컬럼을 추가하고, 전 컬럼 두 개의 `DROP COLUMN` 을 검토할 주석으로 남깁니다. 주석을 풀어 실행하세요. 전 컬럼이 `NOT NULL` 이라, 지우기 전에는 행이 들어가지 않습니다.
+  테이블을 이미 직접 고쳤다면 이 문장들을 빼세요.
+- 다른 엔티티가 `TABLE_PER_CLASS` 로 상속하는 엔티티: 다음 마이그레이션이 이 엔티티의 목록에 걸린 외래 키와 이 엔티티를 가리키는 외래 키를 삭제합니다.
+  이 키는 상위 엔티티의 테이블만 가리켜서, 하위 엔티티의 목록과 참조를 거절했습니다.
+- DTO 가 그대로 담는 값 객체(ddd, hexagonal, MyBatis, MongoDB)의 `@writeonly`, `@nooutput`, `@jsonignore`, `@readonly`, `@noinput` 부분은 수정해도
+  남습니다. 3.0 은 읽은 행을 다시 보내면 그 부분을 비웠습니다. 비우려면 서비스에서 직접 비우세요.
+- `schema.yml` 에 담은 값의 접두어가 나옵니다: `home: Site @Embedded(prefix = "home")`.
+- 엔티티나 값 객체의 값 목록(`tags: List<String>`, JPA)을 매퍼가 옮깁니다. 3.0 은 필드만 만들고 요청이 보낸 값을 저장하지 않았습니다.
+  `List<string>` 도 컴파일됩니다. 값 객체의 목록(`spots: List<Pin> @dtype(List<PinDTO>)`)도 2.x 처럼 요청이 씁니다. 다음 마이그레이션이 그 테이블을
+  추가합니다.
+- 검색 요청이 쓰는 이름(`pageSize`, `sortCode` 등)과 같은 이름의 엔티티 필드는 그 이름으로 검색하지 않고 경고를 냅니다. 3.0 은 컴파일되지
+  않는 검색 DTO 를 만들었습니다.
 - MyBatis·MongoDB: `@expose` 가 끌어낸 검색 조건 중 그 모드가 적용할 수 없는 것은 경고 없이 빠집니다. 생성 파일은
   같습니다(#408).
 - MongoDB: 빌드를 멈추던 반대편 일대일(`card: Card @OneToOne(mappedBy="holder")`)이 있는 모델이 이제 빌드됩니다.

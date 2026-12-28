@@ -15,15 +15,40 @@ import java.lang.reflect.Method;
  */
 public final class Proxies {
 
-    private static final Method UNPROXY = find();
+    private static final Method UNPROXY = find("unproxy", Object.class, Class.class);
+
+    private static final Method INITIALIZED = find("isInitialized", Object.class);
+
+    private static final Method INITIALIZER = initializer();
 
     private Proxies() {
     }
 
-    private static Method find() {
+    private static Method find(String name, Class<?>... parameters) {
         try {
-            return Class.forName("org.hibernate.Hibernate").getMethod("unproxy", Object.class, Class.class);
+            return Class.forName("org.hibernate.Hibernate").getMethod(name, parameters);
         } catch (ReflectiveOperationException | LinkageError e) {
+            return null;
+        }
+    }
+
+    private static Method initializer() {
+        try {
+            return Class.forName("org.hibernate.proxy.HibernateProxy").getMethod("getHibernateLazyInitializer");
+        } catch (ReflectiveOperationException | LinkageError e) {
+            return null;
+        }
+    }
+
+    /** The key a proxy holds, also one that has looked for its row in vain and answers nothing else; null for no proxy. */
+    public static Object keyOf(Object candidate) {
+        if (INITIALIZER == null || !INITIALIZER.getDeclaringClass().isInstance(candidate)) return null;
+        try {
+            Object initializer = INITIALIZER.invoke(candidate);
+            return Class.forName("org.hibernate.proxy.LazyInitializer")
+                    .getMethod("getInternalIdentifier")
+                    .invoke(initializer);
+        } catch (ReflectiveOperationException e) {
             return null;
         }
     }
@@ -36,6 +61,16 @@ public final class Proxies {
             return type.cast(UNPROXY.invoke(null, candidate, type));
         } catch (ReflectiveOperationException e) {
             return type.cast(candidate);
+        }
+    }
+
+    /** Whether the object stands for a row that is not read from the database yet; only its key is there. */
+    public static boolean isUnread(Object candidate) {
+        if (candidate == null || INITIALIZED == null) return false;
+        try {
+            return Boolean.FALSE.equals(INITIALIZED.invoke(null, candidate));
+        } catch (ReflectiveOperationException e) {
+            return false;
         }
     }
 }

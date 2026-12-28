@@ -1,22 +1,38 @@
 package io.elasticore.springboot3.http;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.StreamWriteFeature;
 import com.fasterxml.jackson.core.exc.StreamWriteException;
+import com.fasterxml.jackson.databind.AnnotationIntrospector;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.Module;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectWriter;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.introspect.Annotated;
+import com.fasterxml.jackson.databind.introspect.AnnotatedMember;
+import com.fasterxml.jackson.databind.introspect.BeanPropertyDefinition;
 import com.fasterxml.jackson.databind.introspect.JacksonAnnotationIntrospector;
+import com.fasterxml.jackson.databind.introspect.NopAnnotationIntrospector;
+import com.fasterxml.jackson.databind.jsontype.TypeSerializer;
+import com.fasterxml.jackson.databind.module.SimpleModule;
+import com.fasterxml.jackson.databind.node.BinaryNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.POJONode;
+import com.fasterxml.jackson.databind.ser.FilterProvider;
+import com.fasterxml.jackson.databind.ser.PropertyFilter;
+import com.fasterxml.jackson.databind.ser.impl.SimpleBeanPropertyFilter;
+import com.fasterxml.jackson.databind.ser.std.StdSerializer;
 import com.fasterxml.jackson.dataformat.xml.XmlMapper;
 import com.fasterxml.jackson.datatype.jdk8.Jdk8Module;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.elasticore.runtime.port.SentReference;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.ClientCodecConfigurer;
 import org.springframework.http.codec.json.Jackson2JsonDecoder;
@@ -26,7 +42,9 @@ import org.springframework.util.MultiValueMap;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Iterator;
+import java.util.Map;
 
 /**
  * The JSON and XML codecs a port's WebClient reads and writes with, on
@@ -55,6 +73,9 @@ final class HttpCodecs {
             .setNodeFactory(new JsonNodeFactory(true))
             .setAnnotationIntrospector(new WriteOnlyAsReadWrite());
 
+    /** What the parts of a multipart body are read from: the form's mapper, which keeps a file as it is. */
+    private static final ObjectMapper PARTS = FORM.copy().registerModule(filesKept());
+
     /**
      * What a GET's query is read from: the JSON's names and values, a date as text. A WRITE_ONLY property stays out,
      * as the JSON leaves it out: an address is logged where a body is not, and a password has no place in it.
@@ -70,7 +91,77 @@ final class HttpCodecs {
     /** Writes a form value's JSON text, a decimal in plain digits: a money of 12350 is 12350, not 1.235E+4. */
     private static final ObjectWriter FORM_TEXT = FORM.writer().with(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN);
 
-    private HttpCodecs() {
+    /** The codecs of a body in which nothing refers to a row: what each port wrote with before there was any other. */
+    static final HttpCodecs PLAIN = new HttpCodecs(JSON, XML, FORM, PARTS, JSON);
+
+    private final ObjectMapper json;
+    private final ObjectMapper xml;
+    private final ObjectMapper form;
+    private final ObjectMapper parts;
+    private final ObjectMapper part;
+
+    private HttpCodecs(ObjectMapper json, ObjectMapper xml, ObjectMapper form, ObjectMapper parts, ObjectMapper part) {
+        this.json = json;
+        this.xml = xml;
+        this.form = form;
+        this.parts = parts;
+        this.part = part;
+    }
+
+    /** The codecs of a port: of a row its body refers to, they write what the port's interface says. */
+    static HttpCodecs of(SentReferences references) {
+        if (references.isEmpty()) {
+            return PLAIN;
+        }
+        return new HttpCodecs(
+                keeping(references, JSON),
+                keeping(references, XML),
+                keeping(references, FORM),
+                keeping(references, PARTS),
+                keeping(references, JSON).registerModule(new JavaTimeModule()).registerModule(new Jdk8Module()));
+    }
+
+    private static ObjectMapper keeping(SentReferences references, ObjectMapper mapper) {
+        ObjectMapper own = mapper.copy();
+        return own.setAnnotationIntrospector(AnnotationIntrospector.pair(
+                        new MarkedReferences(references),
+                        own.getSerializationConfig().getAnnotationIntrospector()))
+                .setFilterProvider(new ReferenceFilters());
+    }
+
+    /** Marks each relation of a body, so that its rows are written through ReferenceFilters. */
+    private static final class MarkedReferences extends NopAnnotationIntrospector {
+        private static final long serialVersionUID = 1L;
+
+        private final SentReferences references;
+
+        MarkedReferences(SentReferences references) {
+            this.references = references;
+        }
+
+        @Override
+        public Object findFilterId(Annotated annotated) {
+            return annotated instanceof AnnotatedMember member
+                    ? references.readBy(member.getDeclaringClass(), member.getName())
+                    : null;
+        }
+    }
+
+    /** Lets out of a row what the relation to it names. */
+    private static final class ReferenceFilters extends FilterProvider {
+
+        @Override
+        public PropertyFilter findPropertyFilter(Object relation, Object row) {
+            return relation instanceof SentReference reference
+                    ? SimpleBeanPropertyFilter.filterOutAllExcept(SentReferences.names(reference, row))
+                    : null;
+        }
+
+        @Override
+        @Deprecated
+        public com.fasterxml.jackson.databind.ser.BeanPropertyFilter findFilter(Object relation) {
+            throw new UnsupportedOperationException("replaced by findPropertyFilter");
+        }
     }
 
     /**
@@ -88,12 +179,97 @@ final class HttpCodecs {
         }
     }
 
+    /** Keeps a file in the tree as the object it is. */
+    private static final class FileKept extends StdSerializer<Object> {
+        private static final long serialVersionUID = 1L;
+
+        FileKept() {
+            super(Object.class);
+        }
+
+        @Override
+        public void serialize(Object file, JsonGenerator tree, SerializerProvider provider) throws IOException {
+            tree.writeEmbeddedObject(file);
+        }
+
+        @Override
+        public void serializeWithType(Object file, JsonGenerator tree, SerializerProvider provider, TypeSerializer type)
+                throws IOException {
+            serialize(file, tree, provider);
+        }
+    }
+
+    private static Module filesKept() {
+        SimpleModule files = new SimpleModule("elasticore-files");
+        for (Class<?> file : MultipartParts.FILES) {
+            files.addSerializer(file, new FileKept());
+        }
+        return files;
+    }
+
     /** Adds a form field for each property the JSON of an object holds, under the property's JSON name. */
-    static void addFormFields(MultiValueMap<String, String> form, Object source) {
-        JsonNode tree = FORM.valueToTree(source);
+    void addFormFields(MultiValueMap<String, String> fields, Object source) {
+        JsonNode tree = form.valueToTree(source);
         for (Iterator<String> names = tree.fieldNames(); names.hasNext(); ) {
             String name = names.next();
-            add(form, name, tree.get(name));
+            add(fields, name, tree.get(name));
+        }
+    }
+
+    /**
+     * Adds the parts of a multipart body: the fields a form of the same object has, each under the name of its Java
+     * field. A file is sent as it is, a byte array as its bytes, and an object inside the object as its JSON. A value
+     * that only a getter computes is no part, and a map's parts are its keys.
+     */
+    void addParts(MultiValueMap<String, Object> body, Object source) {
+        JsonNode tree = parts.valueToTree(source);
+        if (!tree.isObject()) {
+            throw new IllegalArgumentException("A multipart body is an object whose fields are the parts, and "
+                    + source.getClass().getName() + " has no named values. Put it in a DTO.");
+        }
+        Map<String, String> fields = source instanceof Map ? Collections.emptyMap() : fieldsByName(source.getClass());
+        for (Iterator<String> names = tree.fieldNames(); names.hasNext(); ) {
+            String name = names.next();
+            String field = fields.getOrDefault(name, name);
+            if (field != null) {
+                addPart(body, field, tree.get(name));
+            }
+        }
+    }
+
+    /** The Java field of each property, by the property's JSON name; null for a getter that reads no field. */
+    private static Map<String, String> fieldsByName(Class<?> type) {
+        Map<String, String> fields = new HashMap<>();
+        for (BeanPropertyDefinition property : PARTS.getSerializationConfig()
+                .introspect(PARTS.constructType(type))
+                .findProperties()) {
+            fields.put(
+                    property.getName(),
+                    property.getField() != null
+                            ? property.getField().getName()
+                            : MultipartParts.fieldRead(
+                                    type, property.getAccessor().getName()));
+        }
+        return fields;
+    }
+
+    /** A list is one part for each element, and null is no part, as in a form. */
+    private static void addPart(MultiValueMap<String, Object> parts, String name, JsonNode value) {
+        Object kept = value.isPojo()
+                ? ((POJONode) value).getPojo()
+                : value.isBinary() ? ((BinaryNode) value).binaryValue() : null;
+        if (value.isArray()) {
+            for (JsonNode element : value) {
+                addPart(parts, name, element);
+            }
+        } else if (MultipartParts.isFile(kept)) {
+            parts.add(name, MultipartParts.file(kept));
+        } else if (kept instanceof byte[]) {
+            parts.add(name, kept);
+        } else if (value.isObject()) {
+            parts.add(name, MultipartParts.json(json(value)));
+        } else if (!value.isNull()) {
+            parts.add(name, text(value));
         }
     }
 
@@ -137,8 +313,12 @@ final class HttpCodecs {
                 add(form, name, element);
             }
         } else if (!value.isNull()) {
-            form.add(name, value.isTextual() ? value.textValue() : content(json(value)));
+            form.add(name, text(value));
         }
+    }
+
+    private static String text(JsonNode value) {
+        return value.isTextual() ? value.textValue() : content(json(value));
     }
 
     /** A value's JSON text, a decimal in plain digits where Jackson writes it so. */
@@ -168,7 +348,17 @@ final class HttpCodecs {
         }
     }
 
-    static void configure(ClientCodecConfigurer configurer) {
+    /** The JSON of a part with a type of its own (@contentType). */
+    String partJson(Object value) throws JsonProcessingException {
+        return part.writeValueAsString(value);
+    }
+
+    /** The XML of a part with a type of its own. */
+    String partXml(Object value) throws JsonProcessingException {
+        return xml.writeValueAsString(value);
+    }
+
+    void configure(ClientCodecConfigurer configurer) {
         configurer.defaultCodecs().jackson2JsonDecoder(
                 new Jackson2JsonDecoder(JSON,
                         MediaType.APPLICATION_JSON,
@@ -177,17 +367,12 @@ final class HttpCodecs {
                         MediaType.TEXT_PLAIN,
                         new MediaType("text", "plain", StandardCharsets.UTF_8)
                 ));
-        configurer.defaultCodecs().jackson2JsonEncoder(
-                new Jackson2JsonEncoder(JSON, MediaType.APPLICATION_JSON));
+        configurer.defaultCodecs().jackson2JsonEncoder(new Jackson2JsonEncoder(json, MediaType.APPLICATION_JSON));
         configurer.customCodecs().register(
                 new Jackson2JsonDecoder(XML,
                         MediaType.APPLICATION_XML,
                         MediaType.TEXT_XML
                 ));
-        configurer.customCodecs().register(
-                new Jackson2JsonEncoder(XML,
-                        MediaType.APPLICATION_XML,
-                        MediaType.TEXT_XML
-                ));
+        configurer.customCodecs().register(new Jackson2JsonEncoder(xml, MediaType.APPLICATION_XML, MediaType.TEXT_XML));
     }
 }

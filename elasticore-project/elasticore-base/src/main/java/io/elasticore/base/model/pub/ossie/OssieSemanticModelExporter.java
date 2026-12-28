@@ -12,6 +12,7 @@ import io.elasticore.base.model.entity.EntityModels;
 import io.elasticore.base.model.entity.Field;
 import io.elasticore.base.model.enums.EnumConstant;
 import io.elasticore.base.model.enums.EnumModel;
+import io.elasticore.base.model.pub.rules.ClassLines;
 import io.elasticore.base.model.pub.rules.EntityTable;
 import io.elasticore.base.model.pub.rules.EnumLabelColumns;
 import io.elasticore.base.model.pub.rules.RulesConfig;
@@ -136,7 +137,11 @@ public final class OssieSemanticModelExporter {
         byName = RulesConfig.persistenceOfMode(u.model.getConfig("mode", "jpa")) != RulesConfig.Persistence.JPA;
     }
 
-    private OssieSemanticModelExporter() {
+    /** Whether the document is of the 3.0 code, whose classes have the lines ClassLines says; else of 2.x's. */
+    private final boolean threeZero;
+
+    private OssieSemanticModelExporter(boolean threeZero) {
+        this.threeZero = threeZero;
     }
 
     private void warn(String message) {
@@ -178,9 +183,14 @@ public final class OssieSemanticModelExporter {
         return false;
     }
 
-    /** Writes {@code semantic_model.yml} into the blueprint root. */
+    /** Writes {@code semantic_model.yml} of the code 2.x generates into the blueprint root. */
     public static void export(List<ECoreModelContext> contexts, String blueprintRootPath) {
-        OssieSemanticModelExporter exporter = new OssieSemanticModelExporter();
+        export(contexts, blueprintRootPath, false);
+    }
+
+    /** As export, of the 3.0 code or of 2.x's. */
+    public static void export(List<ECoreModelContext> contexts, String blueprintRootPath, boolean threeZero) {
+        OssieSemanticModelExporter exporter = new OssieSemanticModelExporter(threeZero);
         try {
             exporter.build(contexts);
             exporter.write(new File(blueprintRootPath, FILE_NAME));
@@ -202,8 +212,8 @@ public final class OssieSemanticModelExporter {
      *
      * @param warnings takes what the export says of the model
      */
-    public static String preview(List<ECoreModelContext> contexts, List<String> warnings) {
-        OssieSemanticModelExporter exporter = new OssieSemanticModelExporter();
+    public static String preview(List<ECoreModelContext> contexts, boolean threeZero, List<String> warnings) {
+        OssieSemanticModelExporter exporter = new OssieSemanticModelExporter(threeZero);
         String text = null;
         try {
             exporter.build(contexts);
@@ -217,7 +227,7 @@ public final class OssieSemanticModelExporter {
 
     /** The whole document, as text: for a test that reads it without a file. */
     static String render(List<ECoreModelContext> contexts) {
-        OssieSemanticModelExporter exporter = new OssieSemanticModelExporter();
+        OssieSemanticModelExporter exporter = new OssieSemanticModelExporter(false);
         exporter.build(contexts);
         return exporter.out.toString();
     }
@@ -424,7 +434,13 @@ public final class OssieSemanticModelExporter {
             EnumModel en = enumOf(f);
             Entity target = en == null ? entityOf(f) : null;
             if (f.getTypeInfo().isBaseType() || en != null) {
-                if (leftOutBy(columnOf(f), leftOut) == null) field(fields, f, columnOf(f), null, en);
+                if (leftOutBy(columnOf(f), leftOut) == null)
+                    field(
+                            fields,
+                            io.elasticore.base.model.pub.rules.verify.SpecFactory.asState(entity, f, model),
+                            columnOf(f),
+                            null,
+                            en);
             } else if (target != null && target.getMetaInfo().hasMetaAnnotation("embeddable")) {
                 embedded(fields, f, target, leftOut);
             } else if (target != null && isTable(target) && !leftOut(f)) {
@@ -491,20 +507,32 @@ public final class OssieSemanticModelExporter {
      */
     private String rowFilter(Entity entity, List<String> key) {
         String mode = model.getConfig("mode", "jpa");
-        if (RulesConfig.mybatis(mode) || RulesConfig.mongo(mode)) {
+        boolean jpa = !RulesConfig.mybatis(mode) && !RulesConfig.mongo(mode);
+        Entity root = EntityTable.root(entity, model, ctx);
+        String self = entity.getIdentity().getName();
+        String clause;
+        if (threeZero) {
+            // The line the generated class has; what of the model's does not hold the build has said (ClassLines).
+            String line = jpa
+                    ? ClassLines.of(root, EntityTable.above(root, model, ctx)).filter()
+                    : null;
+            clause = line == null ? null : clauseOf(Collections.singletonList(line), root, entity);
+        } else if (!jpa) {
             warnOfFilterNoStatementHas(entity, RulesConfig.mybatis(mode) ? "MyBatis" : "MongoDB");
             return null;
+        } else {
+            warnOfParentFilter(entity);
+            if (!root.equals(entity)) {
+                for (Matcher a : rowFilters(ClassLines.declared(entity))) {
+                    warn("[ossie] " + self + ": @" + a.group(1) + "(" + a.group(2)
+                            + ") is not exported - Hibernate takes"
+                            + " the row filter of a hierarchy from the entity it starts with, "
+                            + root.getIdentity().getName() + ", and reads none on " + self + ".");
+                }
+            }
+            clause = clauseOf(ClassLines.declared(root), root, entity);
         }
-        warnOfParentFilter(entity);
-        Entity root = EntityTable.root(entity, model, ctx);
-        if (root.equals(entity)) return clauseOf(entity, entity);
-        String self = entity.getIdentity().getName();
-        for (Matcher a : rowFilterAnnotations(entity)) {
-            warn("[ossie] " + self + ": @" + a.group(1) + "(" + a.group(2) + ") is not exported - Hibernate takes the"
-                    + " row filter of a hierarchy from the entity it starts with, "
-                    + root.getIdentity().getName() + ", and reads none on " + self + ".");
-        }
-        String clause = clauseOf(root, entity);
+        if (root.equals(entity)) return clause;
         if (clause == null || !"JOINED".equals(EntityTable.strategy(root))) return clause;
         // The columns the clause names are in the table of the entity above, which this dataset is not over.
         String above = table(root, models.containsKey(root) ? models.get(root) : model);
@@ -521,10 +549,10 @@ public final class OssieSemanticModelExporter {
                 + OssieSql.table(above) + " WHERE " + clause + ")";
     }
 
-    /** The clause on the class of an entity, SQLRestriction over Where; none, and said, where it is not one literal. */
-    private String clauseOf(Entity entity, Entity dataset) {
+    /** The clause among the lines of an entity's class, SQLRestriction over Where; none, and said, where it is no literal. */
+    private String clauseOf(List<String> lines, Entity entity, Entity dataset) {
         Map<String, String> clauses = new TreeMap<String, String>();
-        for (Matcher a : rowFilterAnnotations(entity)) {
+        for (Matcher a : rowFilters(lines)) {
             Matcher literal = LITERAL.matcher(a.group(2));
             if (!literal.matches()) {
                 String of = entity.equals(dataset)
@@ -540,15 +568,11 @@ public final class OssieSemanticModelExporter {
         return clauses.containsKey("SQLRestriction") ? clauses.get("SQLRestriction") : clauses.get("Where");
     }
 
-    /** The Where and SQLRestriction annotations of the entity's class, readable or not. */
-    private static List<Matcher> rowFilterAnnotations(Entity entity) {
+    /** The Where and SQLRestriction annotations among the lines of a class, readable or not. */
+    private static List<Matcher> rowFilters(List<String> lines) {
         List<Matcher> found = new ArrayList<Matcher>();
-        Map<String, Annotation> meta = entity.getMetaInfo().getMetaAnnotationMap();
-        if (meta == null) return found;
-        for (Map.Entry<String, Annotation> e : meta.entrySet()) {
-            // The two prefixes the generators write onto the class as given.
-            if (!e.getKey().contains("jpa:") && !e.getKey().contains("entity:")) continue;
-            Matcher a = ROW_FILTER.matcher(String.valueOf(e.getValue()).trim());
+        for (String line : lines) {
+            Matcher a = ROW_FILTER.matcher(line.trim());
             if (a.matches()) found.add(a);
         }
         return found;
@@ -563,7 +587,8 @@ public final class OssieSemanticModelExporter {
      */
     private void warnOfParentFilter(Entity entity) {
         for (Entity parent : EntityTable.above(entity, model, ctx)) {
-            if (!EntityTable.isFrame(parent) || rowFilterAnnotations(parent).isEmpty()) continue;
+            if (!EntityTable.isFrame(parent)
+                    || rowFilters(ClassLines.declared(parent)).isEmpty()) continue;
             String self = entity.getIdentity().getName();
             String of = parent.getIdentity().getName();
             warn("[ossie] " + self + ": its parent " + of + " has a row filter on its class,"
@@ -578,7 +603,7 @@ public final class OssieSemanticModelExporter {
         List<Entity> all = new ArrayList<Entity>(Collections.singletonList(entity));
         all.addAll(EntityTable.above(entity, model, ctx));
         for (Entity at : all) {
-            if (rowFilterAnnotations(at).isEmpty()) continue;
+            if (rowFilters(ClassLines.declared(at)).isEmpty()) continue;
             String of =
                     at.equals(entity) ? "" : " its parent " + at.getIdentity().getName() + " has";
             warn("[ossie] " + entity.getIdentity().getName() + ": the row filter" + of + " on its class is"
@@ -655,11 +680,11 @@ public final class OssieSemanticModelExporter {
     private String rowsOf(Entity entity, Entity root) {
         String column = "dtype";
         boolean number = false;
-        ModelComponentItems<Field> own = root.getItems();
-        for (int i = 0; own != null && i < own.size(); i++) {
-            if (!own.get(i).hasAnnotation("discriminator")) continue;
-            column = columnOf(own.get(i));
-            number = "Integer".equals(ossieType(own.get(i)));
+        // Its own, or that of an @abstract class above it, as the JPA class has it.
+        for (Field f : new ArrayList<Field>(root.getAllFieldListMap().values())) {
+            if (!f.hasAnnotation("discriminator")) continue;
+            column = columnOf(f);
+            number = "Integer".equals(ossieType(f));
         }
         String declared = nativeAnnotation(root, DISCRIMINATOR_COLUMN);
         if (declared != null) {
@@ -895,11 +920,13 @@ public final class OssieSemanticModelExporter {
     private List<List<String>> uniqueKeys(Entity entity, List<Field> all) {
         List<List<String>> keys = new ArrayList<List<String>>();
         for (Field f : all) {
-            if (!f.hasAnnotation("unique") || "false".equals(f.getAnnotationValue("unique"))) continue;
-            if (!f.getTypeInfo().isBaseType()) continue;
-            List<String> key = new ArrayList<String>();
-            key.add(columnOf(f));
-            if (!keys.contains(key)) keys.add(key);
+            Entity value = f.getTypeInfo().isBaseType() || f.getTypeInfo().isList() ? null : entityOf(f);
+            if (value != null && value.getMetaInfo().hasMetaAnnotation("embeddable")) {
+                for (ValuePart part : partsOf(value)) {
+                    if (isUnique(part.field)) addKey(keys, embeddedColumn(f, part));
+                }
+            }
+            if (isUnique(f) && f.getTypeInfo().isBaseType()) addKey(keys, columnOf(f));
         }
         Annotation index = entity.getMetaInfo().getMetaAnnotation("Index");
         if (index != null) {
@@ -918,6 +945,16 @@ public final class OssieSemanticModelExporter {
             }
         }
         return keys;
+    }
+
+    private static boolean isUnique(Field f) {
+        return f.hasAnnotation("unique") && !"false".equals(f.getAnnotationValue("unique"));
+    }
+
+    private static void addKey(List<List<String>> keys, String column) {
+        List<String> key = new ArrayList<String>();
+        key.add(column);
+        if (!keys.contains(key)) keys.add(key);
     }
 
     /** Whether the columns hold a key the dataset says already, so that they are unique without a key of their own. */

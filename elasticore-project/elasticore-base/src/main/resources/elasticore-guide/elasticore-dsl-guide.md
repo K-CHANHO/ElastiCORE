@@ -292,6 +292,7 @@ YAML read each of them differently. The annotation guide explains the reasons in
 | `@default(value)` | Default value |
 | `@search(like\|eq\|between\|in)` | Search condition (see annotation-guide). `@searchFlag(<name>, isNull)` adds a yes-or-no search property `<name>: Boolean` - also `isNotNull`, `isTrue`, `isFalse`, `isEmpty`, `isNotEmpty` (v3 bundles, annotation-guide 3.4.2; `@search(isnull)` is deprecated). `words:a, b.c` (no space after the colon) - one search box over several fields (annotation-guide 4.2.2) |
 | `@updatable(false)` | Field that cannot be updated |
+| `@transient` | Field in no column and no document: the class and the DTO have it, no row does (annotation guide) |
 | `@readonly` / `@noinput` | Field decided by the server: it goes out in the response and is not accepted from the request. v3 bundles also do not write it from DTO -> entity in the mapper and drop `@NotNull`/`@NotBlank` from the DTO (annotation-guide §2.2) |
 | `@ref(path)` | Refers to a field of a related entity. The path starts with a relation field of this entity (`model.id`, `customer.name`), not with an entity's name. The 3.0 code reads `@ref(Customer.name)` through `customer`, and copies `modelId @ref(Model.id)` as its own column when the entity has it, each with a warning; the 2.x code leaves such a field out of the mapper. A column that holds another entity's key without a relation is `@fk(Model.id)` |
 | `@dtype(type)` | Sets the DTO conversion type |
@@ -945,6 +946,9 @@ Ossie has only 10 DataTypes: `String`, `Integer`, `Decimal`, `Float`, `Boolean`,
 - **Which time type to use**: for dates and times that people look at (business day, reservation time), use `date` and `datetime`; for "when did it happen"
   (payment approval time, event occurrence, audit), use `timestamp`. Even if the time zones of the server and the DB differ, a `timestamp` is the same instant.
 - The JSON of `datetime` is `yyyy-MM-dd HH:mm:ss`, not the ISO format (`T`) (the ElastiCORE DTO convention).
+- **Several values in one field, over JPA**: `string[]` and `int[]` are kept in one text column with
+  `@jpa:Convert(converter=io.elasticore.springboot3.util.StringArrayConverter.class)` (`IntegerArrayConverter`; in Kotlin `::class`). Without it Hibernate makes an array column,
+  which the generated schema does not have - the build says so. `List<string>` is stored and answered too (3.1.0), in such a column. An array takes no length. MyBatis stops the build.
 - **Do not use types that are not in the table.** A type in the table already says the same thing: `short` and `byte` are `int`, `char` is `string(1)`,
   `OffsetDateTime` and `ZonedDateTime` are `timestamp`, and a UUID key is `string @id @genid` (without a length it is `UUID.randomUUID()`).
 - **A type's brackets and `!`**: a length is a whole number above 0 (`string(30)`), a precision and scale are `p.s` or `p,s` (`decimal(10.2)`, `money(14,2)`), and `!` comes last (`string(30)!`), with no space in between (`decimal(10,2)`). In the 3.0 code (`elcore3`; `elcoreValidate -Pstrict` fails on it) anything else is a DSL warning that names the field - `string(!00)`, a `1` typed with shift held, was read as a required string of length 0, which takes no value: `[shop] Product.memo: string(!00) - a ! inside the type is read as "required" and taken out; write it last, as in string(30)!`.
@@ -1040,7 +1044,7 @@ dto:
 |-----------|------|
 | `@template(Entity)` | Inherits the entity's fields. Several are allowed: `@template(A,B)` |
 | `@template(Entity[a, b])` | Takes only these fields of the entity; the DTO's own fields stay. With several: `@template(A[a, b], B)` |
-| `@searchable(entity=E, pageSize=n)` | Generates a search DTO (converted to a Specification automatically) |
+| `@searchable(entity=E, pageSize=n)` | Generates a search DTO (converted to a Specification automatically). Without `pageSize`, the `<Entity>SrchDTO` the entity's service searches by has the page size of `@expose`, else 20 (3.0 code) |
 | `@jsonview` / `@jsonview(auto)` | Turns on JsonView-based field visibility control |
 
 ### Field annotations
@@ -1492,7 +1496,7 @@ and the controller did not compile. The 3.0 code stops the build there:
 Key it by the value (`orderId: long @id` and `itemSeq: int @id`, a composite key as in the DSL guide's "Composite key"),
 or leave the entity unexposed. The same holds for `@service`, and for a relation that is the whole key (`person: Person @id @OneToOne`), there with `@repository` too: write `personId: long @id` and `person: Person @OneToOne @joinBy(personId)`.
 Without them such a key is written: in `OrderItemIdentity` the relation is its row's key (`Long order`). In ddd and hexagonal a reference to another aggregate in a key is held by its id and stands in its place: `order: Order @id` beside `itemSeq: int @id` gives `/{orderId}/{itemSeq}`, with these annotations too.
-A request cannot point at a row whose key has several fields, or is a relation in the layered code (`item: OrderItem @ManyToOne`): what it sends is not written, and from 3.1.0 a DSL warning says so with the fields to write in its place (`itemOrderId: long, itemItemSeq: int`).
+A request points at a row whose key has several fields by all of them together (from 3.1.0): `item: OrderItem @ManyToOne` takes `itemOrderId` and `itemItemSeq`. A row that is not there is a 404, some of them alone a 400 that names the missing ones, and an update without them keeps the reference. In the layered code a key that holds a relation, or is one, cannot be named: the DTO's fields are read-only there, and a DSL warning has the fields to write in its place.
 
 No field, constant, command, method, parameter or class can be called by a word of the language the code is written in: `long`, `default`, `return` ... in Java, `object`, `in`, `when` ... in Kotlin. From 3.1.0 the build stops there
 (before, the code did not compile): `[shop] Notice.default: default is a word of Java, and no field of a class can be called that - give it another name; @column(default) keeps the name of its column`.

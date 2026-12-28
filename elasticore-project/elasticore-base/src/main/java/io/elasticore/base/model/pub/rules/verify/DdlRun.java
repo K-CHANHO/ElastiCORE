@@ -143,6 +143,13 @@ final class DdlRun {
         this.enumCodes = codes;
     }
 
+    /** The references that are required though their class does not say so (SpecFactory.requiredByTheirKeys). */
+    private Set<String> required = java.util.Collections.emptySet();
+
+    void required(Set<String> references) {
+        this.required = references;
+    }
+
     /** The columns that hold one of these keys ({@code Topic.kind}), an enumeration, as the JPA sources have them. */
     EnumKeyCodes enumKeys(Set<String> keys) {
         JpaSchemaReader jpa = reader(false);
@@ -450,6 +457,7 @@ final class DdlRun {
                 .forOracle(oracle)
                 .readSettings(resources)
                 .enumCodes(enumCodes)
+                .required(required)
                 .without(going)
                 .read(roots());
         // A domain mapped in XML (mapping: xml) says it in orm.xml, which Hibernate reads too.
@@ -712,7 +720,7 @@ final class DdlRun {
                 }
             }
             if (dropped) {
-                Table copy = new Table(t.name, t.source).comments(t.comments());
+                Table copy = new Table(t.name, t.source).comments(t.comments()).list(t.list());
                 for (io.elasticore.base.model.pub.rules.schema.Column c : t.columns()) copy.column(c);
                 copy.primaryKey(t.primaryKey());
                 for (Table.ForeignKey fk : keep) copy.foreignKey(fk);
@@ -838,6 +846,7 @@ final class DdlRun {
         }
 
         String version = version();
+        io.elasticore.base.model.pub.rules.base.ServiceAccessRules.loginsToReview(schema);
         List<SchemaDiff.Change> changes = SchemaDiff.between(cased(state), cased(schema));
         Map<File, String> planned = new LinkedHashMap<File, String>();
         for (Database db : g.databases) {

@@ -171,6 +171,8 @@ Article:
 AuditEntity:
   meta: entity @abstract
 ```
+상속하는 엔티티(`@extend(AuditEntity)`)는 그 필드를 자기 필드로 가집니다: API, 테이블, 검사, 문서 모두에서 그렇고, 관계와 `@login`,
+`@stamp`, `states:` 의 필드도 같습니다 (3.1.0 부터; MyBatis 와 MongoDB 에서 키는 엔티티 자신의 것입니다, `@extend` 참고).
 
 **`@abstract(entity)` - 계층의 루트.**
 > **동작:** v3 (JPA), Kotlin · **안 됨:** MyBatis (mode: mybatis) (빌드 중단); 2.x-compatible output (output = 'v2') 와 2.x generator (일반 `@abstract` 로 읽음)
@@ -247,6 +249,9 @@ private String creditCardNumber;
 private CreditCard creditCard;
 ```
 
+값 객체가 `@abstract` 클래스에서 물려받은 필드에도 직접 선언한 필드와 같은 규칙이 붙고, 안에 담은 값 객체도 함께 검사됩니다(3.1.0).
+값 객체의 `datetime` 은 행의 필드와 같은 모양 `2026-12-25 10:11:12` 로, `date` 는 `@format` 대로 주고받습니다(3.1.0).
+
 layered JPA (Java, Kotlin) 에서는 DTO 가 값을 **그 embeddable 의 DTO** 로 담습니다. embeddable 에 `@dto` 를 붙이면
 `shipTo: Address @Embedded` 는 DTO 에서 `@dtype(AddressDTO)` 로 선언한 것처럼 `private AddressDTO shipTo;` 가 됩니다: DTO 와 함께
 검사되고(`@Valid`) 매퍼가 양쪽으로 복사하므로, 생성·수정 요청이 보낸 값이 저장됩니다 (3.1.0 부터). 수정은 보낸 부분을 저장된
@@ -255,6 +260,14 @@ layered JPA (Java, Kotlin) 에서는 DTO 가 값을 **그 embeddable 의 DTO** �
 DTO 와 embeddable 자신의 DTO 도 그렇게 담습니다. `@dto` 가 없으면 DTO 가 담을 수 없어 빠지고, DSL 경고가 그렇게 말합니다
 (`[shop] Order.shipTo is left out of OrderDTO: Address has no @dto`). 2.x
 코드(`output = 'v2'`)는 2.x 가 쓰는 대로 씁니다: 엔티티 자신의 DTO 가 읽기 전용으로 담고, 매퍼는 DTO 쪽으로만 복사합니다.
+
+DTO 가 값을 그대로 담는 곳(ddd, hexagonal, MyBatis, MongoDB)에서는 수정이 보낸 값을 통째로 씁니다. 보내지 않은 부분은 사라집니다.
+클라이언트가 보낼 수 없는 부분은 몇 단계 안쪽이든 남습니다(3.1.0): 보인 그대로 다시 보낸 `@Mask` 부분, 응답에 나오지 않거나 요청이 정하지 못하는 부분
+`@writeonly`, `@nooutput`, `@jsonignore`, `@readonly`, `@noinput`.
+
+**값 객체의 목록**(`spots: List<Pin>`)은 JPA 에서는 별도 테이블(`place_spots`)이고 MongoDB 에서는 문서의 일부입니다(3.1.0). MyBatis 에서는 빌드가 멈춥니다.
+값에 `@dto`, 필드에 `@dtype(List<PinDTO>)` 를 적으면 DTO 에 담깁니다. 응답이 목록을 보여 주고, 수정은 보낸 목록으로 바꿉니다. 보인 그대로 다시 보낸
+항목은 가려진 부분을 지킵니다. 적지 않으면 목록은 어느 DTO 에도 없고 DSL 경고가 나옵니다. 일부러 뺀 것이면 DTO 에 `spots: --` 를 적으세요.
 
 값 객체의 컬럼은 그것을 담는 엔티티의 테이블에 생깁니다. 그래서 어느 엔티티가 값 객체를 **선택으로**
 담으면(`shipTo: Address @Embedded`, `!` 없음) 그 값 객체의 `!` 필드는 컬럼에 `nullable = false` 를 붙이지
@@ -265,11 +278,26 @@ DTO 와 embeddable 자신의 DTO 도 그렇게 담습니다. `@dto` 가 없으�
   바깥 값이 없으면 안쪽 컬럼도 비기 때문입니다.
 - 필수로 담는 표시는 `!`, `@required`, `@nn` 입니다. 늘 필수로만 담는 값 객체(`card: Card! @Embedded`,
   `card: Card @Embedded @required`)는 지금처럼 NOT NULL 입니다.
+- 값 객체가 `@abstract` 클래스에서 물려받은 `!` 필드도 이 테이블에서는 NULL 을 허용합니다(3.1.0). 같은 클래스를 상속한 엔티티의
+  테이블에서는 그대로 NOT NULL 입니다.
+- 수정 요청도 검사합니다 (3.1.0 부터): 값이 없던 행에 새로 넣거나 있던 값을 통째로 바꾸는 값 객체에는 `!` 필드가 모두 있어야 하고, 빠지면
+  400 입니다 (`shipTo.zipCode: must not be null`). layered JPA 는 행에 있는 값 안에 보낸 부분만 쓰므로 나머지는 남습니다.
 
 **접두어.** `hall: Site @embedded(hall)` 은 값의 모든 컬럼 앞에 `hall_` 을 붙입니다. 그래서 한 엔티티가 같은 값 객체를 두 번
 가질 수 있습니다. 이때 컬럼 이름은 `@column` 과 상관없이 필드 이름을 따릅니다(`hall_zip_code`). 길이, 정밀도, 컬럼 정의는 그대로입니다
 (3.1.0. 전에는 Hibernate 가 테이블을 만드는 JPA 프로젝트에서 사라졌습니다). `@formula` 안까지는 접두어가 닿지 않습니다: 값의 컬럼을
-읽는 수식은 DSL 경고가 나오므로 엔티티에 두세요.
+읽는 수식은 DSL 경고가 나오므로 엔티티에 두세요. 값 객체 안 관계의 키 컬럼에도 접두어가 붙습니다: `hall_clerk` (3.1.0).
+
+**값 객체 안의 목록**은 값이 놓인 자리마다 테이블을 따로 가집니다(JPA, 3.1.0). 엔티티가 그 값을 한 번 가지면 테이블은 JPA 가 주는 이름을 씁니다.
+`helpers: List<Clerk> @ManyToMany` 는 `fair_helpers`, 코드 목록은 값 객체의 이름을 딴 `site_grades` 입니다. 값을 두 번 가지거나 엔티티 자신에게도 같은 이름의
+목록이 있으면 접두사가 이름에 들어갑니다: `fair_hall_helpers`, `fair_annex_helpers`. 마이그레이션을 쓰면 두 번째 자리가 생길 때 다음 마이그레이션이 테이블
+이름을 바꾸고 행은 그대로 남습니다. 목록을 가진 값 객체는 목록의 원소가 될 수 없습니다. Spring Boot 4 에서 `mapping: xml` 을 쓰면 두 번 가진 값에는 목록을
+하나만 둘 수 있습니다. Hibernate 7 이 `orm.xml` 에서 값 하나에 그런 테이블을 하나만 읽기 때문이고, 둘이면 빌드가 멈춥니다.
+테이블 이름을 직접 정하려면 코드, 단순 값, 값 객체의 목록에는 `@jpa:CollectionTable(name="own_grades")` 를, 참조 목록에는
+`@jpa:JoinTable(name="own_helpers")` 를 적으세요. 코드 목록에 적은 것은 3.1.0-rc6 전에는 컴파일되지 않았습니다.
+
+값 객체 필드의 **`@unique`** 는 그 값을 담는 자리마다 유일 인덱스를 만듭니다: `uk_fair_hall_zip_code` (3.1.0). MongoDB 에서는 문서의 인덱스입니다.
+값이 없는 행은 세지 않으며, 이미 있는 값이면 409 를 돌려줍니다. 값 객체의 목록에서는 모든 행의 항목에 걸친 인덱스 하나입니다: `uk_place_spots_no`.
 
 **다른 값 객체**나 `@abstract` 클래스를 **상속한 값 객체**는 물려받은 필드도 자기 필드처럼 저장하고, 접두어를 붙이고, 응답에 싣습니다. JPA,
 MyBatis, MongoDB, Java 와 Kotlin 모두 같습니다(3.1.0. 전에는 JPA 가 값 객체에서 물려받은 것을, MyBatis 가 물려받은 것 전부를 저장하지 않았습니다):
@@ -298,15 +326,19 @@ ddd·hexagonal Java 에서는 값 객체를 한 번에 만듭니다: `new Site(c
 **값 객체 안의 값 객체**(`Site` 의 `geo: Geo @Embedded`)는 JSON 에서는 객체 안의 객체이고, 테이블에서는 같은 행의 컬럼입니다. 두 접두어가
 모두 붙습니다: `hall_lat`, 그리고 `pos: Geo @embedded(pos)` 는 `hall_pos_lat`. JPA 와 MongoDB 에서 되고, MyBatis 는 빌드가 멈춥니다.
 
-> **주의**: 값 객체는 통째로 교체됩니다. 응답에 없는 `@writeonly` 필드를 가진 값 객체를 읽어서
-> 그대로 다시 저장하면 그 필드는 비어서 옵니다 - 필수면 400, 선택이면 null 로 저장됩니다.
-> 카드처럼 **생성할 때만 받는 값**에 쓰고, 수정이 필요하면 값 전체를 다시 받으세요.
+> **주의**: 값 객체의 `@writeonly` 필드는 응답에 없으므로, 읽은 값을 그대로 다시 보내면 그 필드가 빠져 있습니다. 선택 필드는 저장된
+> 값을 유지합니다(3.1.0. 이전에는 ddd, hexagonal, MyBatis, MongoDB 에서 null 로 저장됐습니다). 필수(`!`) 필드는 매번 보내야 하고, 없으면 400 입니다.
+> 필수 필드는 카드처럼 **생성할 때만 받는 값**에 쓰고, 수정이 필요하면 값 전체를 다시 받으세요.
 
 v3 매퍼는 `@writeonly` 값을 엔티티 -> DTO 로 복사하지 않습니다(`@password` 와 같음). 서버 코드가
 `findById` 한 DTO 를 `update` 에 다시 넘겨도 저장된 해시가 "새 비밀번호"로 들어가지 않습니다.
 
-DTO 에 실리는 값 객체에서 접근이나 값을 제한하는 엔티티(`@access`, `@owner`, `@password`, `@writeonly`)를 참조하면 안 됩니다. 응답에 그 엔티티의 DTO 대신
-엔티티 자체가 실리기 때문입니다. 이때는 빌드가 멈추므로, 참조는 값 객체를 가진 엔티티에 두세요.
+**엔티티를 참조하는 값 객체**(`Place` 의 `clerk: Clerk @ManyToOne`): DTO 가 값을 그대로 담는 곳(ddd, hexagonal, MongoDB)에서는 응답의 `clerk` 에 키와
+일반 필드만 실립니다. 일반 필드는 `Clerk` 의 API 가 값을 그대로 보여 주는 필드입니다. 마스킹, `@encrypt`, `@access(admin)`, 응답에서 빼는 표시가 붙은 필드와
+그런 필드를 가진 값 객체, 관계, 목록은 빠집니다. 메타 라인에 `@access` 나 `@owner` 가 있는 엔티티는 키만 실립니다.
+GraphQL, 내보내기, 값을 보내는 포트도 같습니다. 요청에서는 키로 엔티티를 가리키고, 나머지 필드는 저장하지 않습니다. ddd 와 hexagonal 에서는
+없는 행의 키면 404(`reference.Store.home.clerk`), 키가 빠졌으면 400 입니다. 응답에 더 실으려면 값 객체를 가진 엔티티에
+참조를 두세요. 응답에 나오지 않는 키라면 빌드가 멈춥니다. 키 자체가 관계라면 DSL 경고가 나옵니다.
 
 ### @table(name) / @tbl(name)
 테이블명 명시적 지정. 미지정시 엔티티명을 snake_case 변환.
@@ -373,6 +405,35 @@ Album:
 판별값(`@DiscriminatorValue`)은 `@rollup(discriminator=ALB)`(또는 `value=`·`type=`), 없으면 `@rollup(target=...)`(또는
 `entity=`), 그것도 없으면 엔티티 이름(`"Album"`)입니다. `@rollup(Item)` 처럼 이름 없이 쓴 값은 판별값이 아닙니다 - 2.x 와
 3.0 의 모든 번들이 같습니다.
+
+### @jpa:SQLRestriction 등 엔티티 클래스의 어노테이션
+> **동작:** v3 (JPA), Kotlin · **안 됨:** MyBatis (mode: mybatis), MongoDB (mode: mongo) - 생성되는 것이 없고, 대신 무엇을 쓸지 DSL 경고가 알려 줍니다
+
+`meta:` 의 `@jpa:` 는 Hibernate 나 JPA 의 어노테이션을 엔티티 클래스 위에 적은 그대로 씁니다. `@jpa:SQLRestriction("...")` 은 행 필터입니다: 걸러진 행은
+목록, 검색, 건수에 나오지 않고, 키로 읽으면 404 입니다. Spring Boot 3 까지는 `@jpa:Where(clause = "...")` 도 있습니다.
+```yaml
+Kept:
+  meta: entity @abstract @jpa:SQLRestriction("gone = 0")
+  fields:
+    gone: int! @column(gone)
+Note:
+  meta: entity @extend(Kept) @expose(20)
+  fields:
+    noteId: long @id @sequence
+```
+- `@abstract` 부모의 행 필터는 그 부모를 상속하는 엔티티마다 적용됩니다. `@Immutable`, `@OptimisticLocking`, `@Cache`, `@Cacheable`,
+  `@Check`, `@Synchronize` 도 같습니다(3.1.0-rc6 부터). Hibernate 는 클래스마다 필터를 하나만 읽습니다: 부모의 것보다 엔티티의 것, 먼 부모의 것보다
+  가까운 부모의 것을 씁니다. 빠지는 필터가 있으면 DSL 경고가 둘을 합친 조건을 알려 줍니다.
+- 자기 행이 있는 엔티티를 상속하는 엔티티에는 그 부모 엔티티의 필터가 적용됩니다. 직접 적은 필터는 빠지고, DSL 경고가 나옵니다.
+- 걸러지는 행을 참조하는 행은 키만 나오고 참조한 행은 빠진 채로 응답에 나오며, 다시 저장할 수 있습니다. 걸러지는 행으로 참조를 바꾸면 404 입니다. `@joinBy` 의 필드로 바꿔도 같습니다.
+  Hibernate 가 참조를 행과 함께 읽으면(layered) 이때 참조는 `null` 이고, 키는 그 클래스(엔티티나 값 객체)의 `card$cardId` 에 있습니다. 생성된 코드만 쓰는 필드입니다(env 가이드 6-9).
+- 삭제할 때는 걸러지는 행도 셉니다: 그 행의 멤버는 함께 삭제되고, `@onDelete` 도 걸러지는 행까지 봅니다(아래).
+- ddd 와 hexagonal 에서 엔티티 클래스에만 효과가 있는 것은 생성되는 `NoteBase` 가 아니라 개발자의 클래스(`Note`) 위에 씁니다. 행 필터는
+  두 클래스에 모두 씁니다. 직접 고친 클래스에는 빌드가 그 줄을 병합해 넣습니다. 클래스에 그 줄이 없는 동안에는 빌드마다 붙여 넣을 줄을 경고로
+  알립니다(Spring Boot 4 의 행 필터는 `NoteBase` 의 것으로 적용되므로 경고하지 않습니다).
+- MyBatis 에서는 `NoteRepository.xml` 의 `<sql id="from">` 에 필터를 씁니다: `(SELECT * FROM note WHERE gone = 0) t`.
+  걸러지는 행을 참조하는 행은 그 행의 매퍼(`<sql id="from">`)가 조인으로 읽으므로, 조건을 그 조인에도 넣습니다.
+  여기서도 참조를 바꾸지 않으면 그 행을 다시 저장할 수 있습니다. 다만 걸러지는 행에서 가져올 `@snapshot` 이 비어 있으면 저장할 때 그 값을 읽으므로 수정이 404 입니다.
 
 ### @terms(용어, 동의어, …)
 업무에서 이 엔티티를 부르는 이름과 동의어. 필드와 `metrics:` 의 지표에도 씁니다. 코드 생성에는 영향이 없고,
@@ -470,14 +531,15 @@ email: string(100) @notnull
 ```
 
 #### @updatable(false)
-수정 불가 필드. `@Column(updatable = false)` 생성.
+수정 불가 필드. `@Column(updatable = false)` 생성, 관계에는 `@JoinColumn(updatable = false)`.
 ```yaml
-createdDate: datetime @updatable(false)
+createdDate: datetime @updatable(false)   # 값 객체 목록의 항목은 키가 없으므로, 값이 다르면 다른 항목으로 봄
 item:        Item @ManyToOne @updatable(false)   # 리뷰는 처음 정한 상품에 남는다
 ```
 DDD·헥사고날 번들에서 다른 루트로 가는 참조는 식별자 필드(`itemId`)로 쓰이므로, 그 식별자 필드가 `@updatable(false)` 를
 물려받습니다: `@Column(name = "item_item_id", updatable = false)` 이고, 매퍼는 행에 값이 없을 때(생성)만 씁니다 - 수정
-요청이 다른 `itemId` 를 보내도 저장된 값과 응답은 처음 상품 그대로입니다.
+요청이 다른 `itemId` 를 보내도 저장된 값과 응답은 처음 상품 그대로입니다. 관계의 `@editable`, `@behavior`,
+`@access(admin)` 도 그 식별자 필드에 적용됩니다.
 
 #### @readonly / @noinput - 서버가 정하는 필드
 > **동작:** v3, Kotlin · **안 됨:** 2.x-compatible output (output = 'v2'), 2.x generator - JSON 의 `READ_ONLY` 뿐, 매퍼는 그 필드를 그대로 씀 (생성 안 됨)
@@ -650,6 +712,13 @@ boardTypeName: string @ref(board.boardType.name)
 DSL 경고가 납니다 (`... is left out: @ref(assignee.password) reads a @password ...`). DDD·헥사고날 번들은 다른 애그리거트로
 가는 `@ref` 를 원래 모두 읽기 전용으로 둡니다. 2.x 호환 번들(`jpa-springboot`)은 그대로입니다.
 
+값 객체의 한 부분도 같은 방법으로 읽습니다: `homeCity: string(30) @ref(home.city)`, `pinTel: string(20) @ref(box.pin.tel)`, `buyerCity: string(30) @ref(buyer.place.city)`. 3.1.0 부터 경로가 두 마디보다 길어도 됩니다.
+- layered: 요청이 보낸 부분을 값 객체에 씁니다. 행에 값 객체가 없으면 새로 만들어 쓰는데, 값 객체의 필수(`!`) 부분이 빠지면 400 입니다 (`homeSpotNo is required`). ddd·hexagonal 에서는 읽기 전용입니다: 값 객체는 통째로 바꾸므로 `home` 을 보내세요.
+- 값 객체 전체로 끝나는 필드(`buyerPlace: Spot @ref(buyer.place)`)는 값 객체에 `@dto` 가 있으면 읽기 전용입니다. 부분마다 `@ref` 필드를 두어 보내거나, 그 행 자체를 보내세요.
+- 관계된 행의 필드(`buyer.title`, `buyer.place.city`)는 JPA 에서만 씁니다: MyBatis 와 MongoDB 는 한 행만 수정하므로 요청이 보낸 다른 행의 값은 저장되지 않습니다. 두 번째 행을 지나는 경로(`@ref(order.customer.name)`)는 어디서나 읽기만 합니다. MyBatis 는 두 번째 행의 키만 읽으므로, 다른 필드라면 거기서는 빌드가 멈춥니다.
+- 관계된 행의 필드는 그 행의 API 가 받는 것만 씁니다. 다음은 읽기만 합니다: 그 행의 DTO 에서 뺀(`--`) 필드, `@readonly` 나 `@jsonignore` 필드(Jackson 의 `@dto:...JsonIgnore` 로 적어도 같습니다), 행을 만들 때 정하는 필드(`@updatable(false)`, `@view(create,read)`), `states:` 의 상태와 `@stamp`, `html` 필드, 수정 API 가 없는 엔티티(`@readonly`, `@expose(methods=...)`)의 모든 필드. 바꾸려면 그 행의 API 로 보내세요.
+- 요청이 관계를 그대로 둘 때만 씁니다(3.1.0): 행을 가리키는 값(`buyerNo`)이 없거나 `null` 이거나, 이미 가리키는 행의 키와 같을 때입니다. 다른 행을 가리키는 요청과 생성 요청은 어느 행인지만 말합니다. 키와 함께 보낸 값은 그 행에 쓰지 않습니다: 화면에서 `buyerNo` 를 바꾸면 이전 구매자의 `buyerTitle` 도 함께 돌아오기 때문입니다. 중첩 DTO(`buyer: {buyerId: 2}`)나 `@joinBy` 의 필드로 행을 가리켜도 같습니다. 응답은 지금 가리키는 행을 보여 줍니다. 구매자를 바꾸면서 새 구매자의 이름도 고치려면, 이름은 그 구매자의 API 로 보내세요.
+
 #### @forceupdate - 값 없이 온 필드도 씀
 수정(DTO -> 엔티티) 때 매퍼는 값 없이 온 필드를 건너뜁니다. `@forceupdate` 면 그래도 쓰므로 `null` 이 컬럼을 비웁니다. 관계의 키를 가리키는 `@ref` 에서는 관계를 뗍니다:
 ```yaml
@@ -744,7 +813,7 @@ Article:
 | 사용 시나리오 | 신규 객체지향 설계 | Legacy DB 마이그레이션/분석 |
 
 #### @dtype(ClassName)
-DTO 전환시 사용할 타입 명시.
+DTO 전환시 사용할 타입 명시. 애그리거트의 멤버라면 그 DTO 를 적는다: 엔티티 자체인 `@dtype(List<Article>)` 는 어떤 요청도 쓰지 않고, 빌드가 그렇다고 알려 준다.
 ```yaml
 articles: List<Article> @dtype(List<ArticleDTO>)
 ```
@@ -770,7 +839,6 @@ N+1 방지를 위한 JOIN FETCH. Service의 `withJoinFetches()`에서 적용 - �
 postMan: PostMan @fetchjoin
 category: Category @fetchjoin
 ```
-
 #### @formula(expression)
 > **동작:** JPA · **안 됨:** MyBatis (mode: mybatis) - 값은 null 이고 검색 조건에서 빠짐 (경고)
 읽기 전용 SQL 표현식 매핑. DB 컬럼이 아닌 계산값.
@@ -797,6 +865,18 @@ createdByNm: string(100) @formula("coalesce((select u.name from system_user u wh
 - 식은 그 Entity를 조회할 때마다(목록 조회 포함) SELECT 안의 서브쿼리로 실행된다.
   DTO로 바꿀 때만 따로 실행되는 것이 아니다.
 - `schema.yml`에는 `@Column` 대신 `@Formula`로 표시된다.
+
+#### @transient
+> **동작:** JPA, MyBatis (mode: mybatis), MongoDB (mode: mongo) - 2.x 코드(`output = 'v2'`)는 이 단어를 읽지 않고 필드를 저장
+컬럼에도 문서에도 없는 필드. 클래스와 DTO 에만 있고 행에는 없다(3.1.0. 전에는 JPA 와 MongoDB 가 저장했다).
+```yaml
+couponCode: string(20) @transient   # 주문과 함께 받아 서비스가 읽고, 저장하지 않음
+```
+- 요청이 보내고 서비스가 읽는 값이다. `!`, `@default` 같은 검사는 그대로 붙는다. 다시 읽은 행에는 없다.
+- 어느 필드에나 쓸 수 있다: 값, 관계, 값 객체와 그 안의 필드, `@abstract` 클래스의 필드.
+- 이 필드를 찾는 검색은 빌드를 멈춘다. 컬럼이 있어야 하는 단어 `@id`, `@unique`, `@encrypt`, `@deleted` 도 같다. `@sort` 에서는
+  경고와 함께 빠진다.
+- `schema.yml`에는 `@Transient`로 표시된다.
 
 ### 2.5 JPA 관계
 > **동작:** JPA, MyBatis (mode: mybatis) · **안 됨:** MyBatis (mode: mybatis) 에서 `@ManyToMany`, `mappedBy` 없는 컬렉션, 멤버 안의 컬렉션이나 다른 도메인 엔티티의 컬렉션, 그리고 layered 에서 자기 서비스 없이 to-one `@cascade` 로 잡힌 멤버 (빌드 중단)
@@ -898,6 +978,7 @@ Bookmark:
 - 행마다 순서: 그 행의 `restrict`, `setNull`, `cascade`. cascade 되는 행은 자기 `@onDelete` 를 먼저 처리하고(대댓글이 댓글과 함께) JPA 로 지웁니다: 그 행의 소프트 삭제·삭제 가드 적용. 도중의 거절은 삭제 전체를 취소합니다 - 같은 트랜잭션 안에서 직접 잡지 않는 한.
 - `restrict` 는 409 `"code": "restricted"`, `detail` `Post 7 is still pointed to by Report rows (Report.post @onDelete(restrict))`. 서로를 가리키는 행(부모의 부모가 된 대댓글)은 409 `"code": "cycle"`: 행마다 한 번만 방문합니다.
 - `setNull` 은 JPQL update 한 문장입니다(도메인 엔티티는 참조를 밖에서 바꾸지 못하게 함): `@Version` 은 올라가고(`update versioned` - 이어서 지울 행은 먼저 다시 읽음), 감사 필드·Envers 리비전은 남지 않습니다. 소프트 삭제된 행은 `restrict`·`cascade` 에서 빠지지만 외래 키는 그대로라, 대상을 진짜로 지우면 DB 가 막습니다(진짜 삭제되는 대상에서 소프트 삭제 엔티티로의 cascade 는 빌드 경고). 소프트 삭제되는 대상은 행이 남지만, 가리키던 것들은 이미 비워지거나 지워집니다.
+- 행 필터(`@jpa:SQLRestriction`)에 걸러지는 행도 가리키는 행입니다: `cascade` 는 그 행을 지우고, `setNull` 은 참조를 비우고, `restrict` 는 그 행까지 셉니다 - `Post 7 is still pointed to by 3 Report rows, 2 of them hidden (Report.post @onDelete(restrict))`. 여러 테이블에 저장되는 엔티티(`InheritanceType.JOINED`)는 예외입니다: `cascade` 가 걸러지는 행을 남기고, 외래 키가 삭제를 막습니다(409 `referenced`).
 - 지워지는 루트의 CoreService 에 생성됩니다: `onDeletePost(em, row)` (Java 는 static, Kotlin 은 클래스 멤버 - companion object 와 함께), 참조의 id 로 JPQL(`x.postId`), layered 는 관계를 통해(`x.post.postId`). 행마다 참조마다 쿼리 하나: 수천 행 삭제는 수천 번의 쿼리입니다.
 - 잘못 쓰면 빌드가 멈춥니다: 다른 값; 도메인 엔티티 한 행을 가리키는 참조가 아닌 필드; 필수(`!`) 참조의 `setNull`; 일대일의 `mappedBy` 쪽; 복합 키 대상; aggregate 멤버인 대상(루트를 가리키세요) 또는 멤버에서의 `cascade`. cascade 되는 행의 도메인 이벤트는 없고 DDL 의 `ON DELETE` 도 쓰지 않습니다. 고친 적 있는 Kotlin 생성 서비스 테스트는 entity manager 의 `createQuery` 스텁이 필요합니다. `elasticore-template-ddd` `BoardOnDeleteTest`(HTTP)·`CatalogApiTest`(layered, versioned setNull), `elasticore-template-kt` `OnDeleteTest`·`Ticket.agent`(`@access` 대상).
 
@@ -944,7 +1025,7 @@ private String batchBatchId;         // 저장/수정 입력용 (FK id)
 - **FK id 필드(`batchBatchId`)**: 저장/수정 시 관계를 지정하는 입력 필드입니다
   (`필드명 + 참조엔티티 @id 필드명` 네이밍, 내부적으로 `em.getReference()`로 연결).
   참조 엔티티의 키가 `id`이면 `batchId`가 됩니다.
-- `@writeonly`를 붙인 관계는 받기만 하고 응답에 싣지 않습니다. 중첩 DTO도 FK id 필드도 응답에 나오지 않습니다.
+- `@writeonly`를 붙인 관계는 받기만 하고 응답에 싣지 않습니다. 중첩 DTO도 FK id 필드도 응답에 나오지 않습니다. `@jsonignore` 를 붙인 관계는 중첩 DTO 로도 키로도 응답에 나오지 않고 요청에서 받지도 않습니다. 관계에 붙인 Jackson 어노테이션(`@dto:...JsonIgnore`, `JsonProperty(access = ...)`)도 같은 뜻으로 적용됩니다(3.1.0).
 - 중첩 DTO 자체를 생성에서 제외하려면 `dto.yml`에 `@template`로 DTO를 직접 선언하세요
   (관계 필드는 자동 제외되며, 필요한 필드만 `@ref(관계필드.대상필드)`로 평탄화 선언 —
   blueprint `hr/model/dto.yml`의 `EmployeeDTO` 참고).
@@ -1183,6 +1264,10 @@ customName: string @search(like,comName)   # comName 필드에 like 검색
   DSL 경고를 냅니다
 
 ### 3.3 auto 조건 동작
+
+검색 요청에는 정렬과 페이지를 위한 이름이 있습니다: `sortCode`, `sortColumn`, `sortAscending`, `sort`, `pageNumber`, `pageSize`, `maxPageSize`,
+`pageable`. 엔티티 필드의 이름이 이와 같으면 그 이름으로는 검색하지 않습니다(DSL 경고. `@search` 를 적었으면 빌드가 멈춤, 3.1.0). 검색 DTO 에
+다른 이름으로 선언하세요: `sheetSize: int @ref(pageSize) @search(eq)`.
 
 `@expose` 엔티티에서 개별 필드에 `@search` 미지정시 타입 기반 자동 할당:
 - **String** -> `auto` (런타임에 값에 `%` 포함시 like, 아니면 eq)
@@ -1426,13 +1511,16 @@ return join.in(items);
 ```
 
 ### 3.7 @ref와 검색 조건 조합
-> **동작:** JPA, MyBatis (mode: mybatis) · **안 됨:** MyBatis (mode: mybatis) 에서 조인한 행보다 먼 경로(`@ref(shop.region.name)`) (빌드 중단)
+> **동작:** JPA, MyBatis (mode: mybatis), MongoDB (mode: mongo) · **안 됨:** MyBatis (mode: mybatis) 에서 조인한 행보다 먼 경로(`@ref(shop.region.name)`), MongoDB 에서 다른 문서의 값(`@ref(company.name)`) (빌드 중단)
 
 `@ref(parentEntity.childField)` 사용시 nested get 생성:
 ```yaml
 companyName: string @search(like) @ref(company.name)
 # -> r.get("company").get("name")
+pinTel: string @search(eq) @ref(box.pin.tel)          # 값 객체 안의 값 객체 (JPA, MongoDB)
+# -> r.get("box").get("pin").get("tel")
 ```
+값 객체가 물려받은 필드도 자기 필드처럼 적습니다(`@ref(home.auto)`). 3.1.0 부터 JPA 와 MongoDB 에서는 경로가 두 마디보다 길어도 되고, 조건 없는 `@search` 는 경로 끝의 필드와 비교합니다. enum 상수에 딸린 값(`@ref(member.grade.label)`)은 컬럼이 아닙니다: 상수로 검색하세요, `grade: Grade @search(eq) @ref(member.grade)`.
 
 ### 3.8 실용 예시
 
@@ -1515,7 +1603,9 @@ pageSize 지정시 `PageableObject` 인터페이스 구현. 자동 생성 필드
 요청의 `pageSize` 는 엔티티의 `@expose(maxPageSize=N)`, 없으면 도메인의 `config: maxPageSize`, 그것도 없으면 1000 까지입니다 (3.0 코드. [@expose(maxPageSize=N)](#exposemaxpagesizen---검색이-답하는-가장-큰-페이지) 참고).
 엔티티의 도메인에 선언하세요: 검색 DTO 는 그 도메인에서만 검색됩니다. `entity` 가 다른 도메인에 있는 것은 `toSpec` 을 받지 못하고,
 빌드가 그렇게 알립니다(v3): `[search] OrderSearchDTO @searchable(entity=PurchaseOrder): PurchaseOrder is declared in domain 'shop', ... Declare OrderSearchDTO in domain 'shop'.`
-검색하는 필드(`@service` 엔티티의 검색 DTO 도 같습니다): 선언한 필드, 엔티티 자신의 필드는 그 필드에 `@search` 가 있을 때만, 엔티티가 `@extend` 로 상속한 필드는 어느 도메인이든 `@expose` 엔티티의 검색 DTO 에 같은 필드가 있을 때입니다 - 그래서 같은 부모를 상속한 다른 엔티티에 `@expose` 를 붙이면 그 필드들이 더해집니다. `@expose` 엔티티의 검색 DTO 는 모든 필드를 검색합니다. 부모의 필드를 빼려면 부모의 그 필드에 `@searchBypass` 를 적습니다. 그러면 `@expose` 의 것을 포함한 모든 검색 DTO 에서 빠집니다.
+검색하는 필드(`@service` 엔티티의 검색 DTO 도 같습니다): 선언한 필드, 엔티티 자신의 필드는 그 필드에 `@search` 가 있을 때만(`@dto` 를 적은 엔티티의 필드는 모두 있는 것으로 봅니다. 2.x 코드는 아닙니다), 엔티티가 `@extend` 로 상속한 필드는 어느 도메인이든 `@expose` 엔티티의 검색 DTO 에 같은 필드가 있을 때입니다 - 그래서 같은 부모를 상속한 다른 엔티티에 `@expose` 를 붙이면 그 필드들이 더해집니다. `@expose` 엔티티의 검색 DTO 는 모든 필드를 검색합니다. 부모의 필드를 빼려면 부모의 그 필드에 `@searchBypass` 를 적습니다. 그러면 `@expose` 의 것을 포함한 모든 검색 DTO 에서 빠집니다.
+관계 전체(`buyer: Buyer`)나 값 객체 전체(`home: Spot`)로 검색하는 것은 행과 행을 비교하는 JPA 에서만 됩니다. MyBatis 와 MongoDB 의 검색 DTO 는 엔티티나 그 부모에게서 이런 필드를 가져오지 않습니다(3.1.0).
+모델이 직접 요청하면(그 필드의 `@search`, 검색 DTO 에 선언한 필드) 거기서는 빌드가 멈춥니다. 키나 값의 한 부분으로 검색하세요: `buyerId: long @search(eq) @ref(buyer.buyerId)`, `homeCity: string(30) @search(eq) @ref(home.city)`.
 
 ### 4.2.1 @sort - 기본 정렬
 > **동작:** v3, Kotlin · **안 됨:** 2.x generator (생성 안 됨)
@@ -1563,6 +1653,7 @@ entity:
   `@sort(buyer.phone)` 와 그것을 가진 값 객체로 정한 `@sort(buyer)` 도 같습니다.
 - 엔티티에 없는 속성도 같은 답을 받으므로, 거절만으로는 숨긴 속성과 없는 속성을 구별할 수 없습니다. JPA 는 전에도 그 경우
   `no-such-property` 로 답했고, MyBatis 와 MongoDB 는 `bad-request` 와 `X cannot be sorted by ...` 로 답했습니다.
+- 값 객체는 그 부분으로 정렬합니다. 물려받은 것과 안쪽 값 객체의 것(`box.pin.tel`)도 됩니다. 값 객체 전체(`box`, `box.pin`)로는 정렬하지 않습니다. layered JPA 는 `@dto` 가 있는 값 객체를 응답에 담고, 3.1.0 부터 그 부분으로 정렬합니다.
 - 응답이 보여 주지 않는 조인 값으로 정렬하려면 보여 주십시오: DTO 에 `customerEmail: string @ref(customer.email)` 를 두면
   `customer.email` 로 정렬됩니다. 순서가 말하는 것과 응답이 말하는 것이 같아집니다.
 - 검사는 검색 DTO 자신의 `getSort()` 이므로 검색을 부르는 모든 곳에 적용됩니다: `POST .../search`, `POST .../export`(본문의
@@ -1708,11 +1799,11 @@ fields:
 - `@view` 없는 필드: 셋 모두에 쓰임 (기본 동작)
 - `@jsonview` 없는 DTO: 기존과 100% 동일한 코드 생성. 여기에 쓴 `@view`는 효과가 없고 빌드가 이를 알림 (`@jsonview(false)`라고 쓰면 일부러 끈 것으로 봄)
 - `read`가 없으면 어떤 응답에도 나오지 않음 - 조회, 검색, 생성·수정·커맨드의 응답, `/me`, `/signin`, 내보내기, GraphQL
-- `create`나 `update`가 없으면 그 작업은 요청에 그 필드가 없는 것처럼 읽음(REST, GraphQL). 요청에 함께 담긴 멤버(주문의 라인)의 필드도 같고, 수정이 새로 추가하는 멤버는 생성처럼 읽음. 수정이 읽지 않는 필드는 `@primitive`, `@forceupdate`여도 저장된 값을 유지함. 생성이 읽지 않는 필수 필드 때문에 생성이 거절되지는 않으므로, `@default`를 주거나 서비스에서 채움
+- `create`나 `update`가 없으면 그 작업은 요청에 그 필드가 없는 것처럼 읽음(REST, GraphQL). 요청에 함께 담긴 멤버(주문의 라인)의 필드도 같고, 수정이 새로 추가하는 멤버는 생성처럼 읽음. 수정이 읽지 않는 필드는 `@primitive`, `@forceupdate`여도 저장된 값을 유지함. 둘 다 없는 필드(`@view(read)`)는 GraphQL 입력 타입에 없음. 생성이 읽지 않는 필수 필드 때문에 생성이 거절되지는 않으므로, `@default`를 주거나 서비스에서 채움
 - 뷰 이름이 아닌 값(`@view(admin)`)은 빌드를 멈춤. 누가 저장할 수 있는지는 `@access(admin)`으로 씀
 - Entity 필드를 다시 선언한 DTO 필드, 관계의 중첩 DTO와 그 키(`teamTeamId`)는 따로 쓰지 않으면 Entity 필드의 `@view`를 따름
 - 키와 버전(`@jpa:Version`)은 `@view`와 상관없이 수정이 읽음. 수정할 행을 찾고 확인하는 값이기 때문이며, 둘 다 `@view(read)`로 쓰면 됨
-- `@jsonview`를 쓴 값 객체(`@embeddable`)를 DTO가 그대로 담는 곳(ddd, hexagonal, MyBatis, MongoDB)에서는 그 필드의 `read`만 의미가 있음(값 객체는 통째로 보내므로). 값 객체의 DTO(레이어드 JPA의 `AddressDTO`, 또는 `@dtype`으로 지정한 것)는 셋 모두를 따름. 응답에 나오지 않는 필드를 수정 요청이 빠뜨리면 저장된 값을 유지하고, 그런 DTO에서 수정이 읽지 않는 필드도 같음
+- `@jsonview`를 쓴 값 객체(`@embeddable`)를 DTO가 그대로 담는 곳(ddd, hexagonal, MyBatis, MongoDB)에서는 그 필드의 `read`만 의미가 있음(값 객체는 통째로 보내므로). 값 객체의 DTO(레이어드 JPA의 `AddressDTO`, 또는 `@dtype`으로 지정한 것)는 셋 모두를 따름. 응답에 나오지 않는 필드(`@writeonly` 포함, `@embeddable` 항목 참고)를 수정 요청이 빠뜨리면 저장된 값을 유지하고, 그런 DTO에서 수정이 읽지 않는 필드도 같음
 - TypeScript 클라이언트와 `GET /schema/info`(`schemaInfo: model`)도 같게 알려 줌: 어떤 요청도 읽지 않는 필드는 `readOnly`이고, 생성이 읽지 않는 필드는 `required`가 아님
 
 ### 자동 추론 규칙 (@jsonview(auto))
@@ -1983,7 +2074,7 @@ entity:
 
 키를 값으로 두거나(`orderId: long @id` 와 `itemSeq: int @id`, DSL 가이드의 "복합 키"), 엔티티를 노출하지 마세요.
 `@service` 도 같습니다. 관계 하나가 키 전체일 때(`person: Person @id @OneToOne`)는 `@repository` 도 안 됩니다. `personId: long @id` 와 `person: Person @OneToOne @joinBy(personId)` 로 쓰세요. 이 어노테이션들이 없으면 관계가 든 키도 생성됩니다. `OrderItemIdentity` 에는 관계 대신 그 행의 키가 들어갑니다 (`Long order`). ddd 와 hexagonal 에서는 키에 든 다른 애그리거트 참조를 id 로 저장하고, id 는 관계가 있던 자리에 들어갑니다. `order: Order @id` 와 `itemSeq: int @id` 면 경로는 `/{orderId}/{itemSeq}` 이고, 이때는 위 어노테이션을 써도 됩니다.
-키 필드가 여럿인 행, 그리고 레이어드에서 키가 관계인 행은 요청으로 가리킬 수 없습니다(`item: OrderItem @ManyToOne`). 보낸 값은 저장되지 않습니다. 3.1.0 부터 DSL 경고가 이를 알리고 대신 쓸 필드를 보여 줍니다 (`itemOrderId: long, itemItemSeq: int`).
+키 필드가 여럿인 행은 그 필드를 모두 보내 가리킵니다 (3.1.0 부터). `item: OrderItem @ManyToOne` 이면 `itemOrderId` 와 `itemItemSeq` 입니다. 그런 행이 없으면 404, 일부만 보내면 빠진 필드를 알리는 400 이고, 보내지 않은 수정은 참조를 그대로 둡니다. 레이어드에서 키에 관계가 들어 있거나 키가 관계 하나인 행은 가리킬 수 없습니다. 이때 DTO 의 필드는 읽기 전용이고, DSL 경고가 대신 쓸 필드를 보여 줍니다.
 
 ### 8.4 @audited 엔티티와 연관관계
 
@@ -2570,9 +2661,10 @@ role included - until it expires. Say @signin(refresh=request) to end it with it
   the request chooses ...` DSL 경고를 냅니다. 키를 생성되게 해도 됩니다.
 - **로그인은 유일.** 엔티티 줄에 `@signin` 이 있으면 `@login` 컬럼에 `unique = true` 가 붙습니다 - 위 조건에 걸려 로그인
   API 를 만들지 않을 때도 붙어서, `@access` 를 고쳐도 테이블은 바뀌지 않습니다 (이미 `@unique` 이거나, 키이거나,
-  그 컬럼 하나만의 unique `@Index` 가 있으면 그대로). 이미 있는 로그인으로 가입하거나 로그인을 바꾸면 다른 제약 위반처럼
-  409 입니다. 같은 로그인이 두 행이면 `authenticate` 가 둘 다 거절하므로, 남의 로그인으로 행을 만들어 그 사람을 못 들어오게
+  그 컬럼 하나만의 unique `@Index` 가 있으면 그대로). 이미 있는 로그인으로 가입하거나 그런 로그인으로 바꾸면 409 입니다.
+  3.1.0 부터 서비스가 저장하기 전에 먼저 찾아보므로, 제약이 없는 테이블에서도 같습니다. 같은 로그인이 두 행이면 `authenticate` 가 둘 다 거절하므로, 남의 로그인으로 행을 만들어 그 사람을 못 들어오게
   하는 일을 DB 가 막습니다. 이미 운영 중인 DB 는 마이그레이션으로 unique 제약을 더합니다 (중복이 있으면 먼저 정리).
+  MyBatis 는 3.1.0 부터 DDL 에 유일 인덱스가 있습니다. MongoDB 에서는 같은 로그인을 가진 문서가 없을 때 로그인 필드에 `@unique` 를 직접 붙입니다. 빌드가 알려 줍니다(env 가이드, MongoDB).
 - **애플리케이션에 `@signin` 엔티티는 하나만.** 세션은 맨 키만 들고 있어, 둘이면 판매자 7 이 고객 7 로 읽힙니다. 한 번의
   생성 안에서 컨트롤러가 같은 애플리케이션에 생기는 엔티티끼리 셉니다: 단일 모듈 프로젝트는 모든 도메인이 하나의
   애플리케이션이고, 멀티 모듈(`elasticore.modules`)에서는 컨트롤러가 생기는 모듈(`control` 의 `모듈명://` 이 가리키는 모듈,

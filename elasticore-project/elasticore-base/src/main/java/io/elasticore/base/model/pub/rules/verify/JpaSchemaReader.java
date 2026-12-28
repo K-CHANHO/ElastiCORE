@@ -91,6 +91,14 @@ public final class JpaSchemaReader {
         return this;
     }
 
+    /** The references, Loan.card, that are required though their class does not say so (SpecFactory.requiredByTheirKeys). */
+    private java.util.Set<String> required = Collections.emptySet();
+
+    JpaSchemaReader required(java.util.Set<String> references) {
+        this.required = references;
+        return this;
+    }
+
     /** Envers' names, which an application may change (org.hibernate.envers.audit_table_suffix ...). */
     private String auditPrefix = "";
     private String auditSuffix = "_aud";
@@ -242,6 +250,7 @@ public final class JpaSchemaReader {
                                 "DiscriminatorValue",
                                 "value",
                                 x.getTextContent().trim()));
+                    if (x.getTagName().equals("association-override")) c.annos.add(associationOverrideAnno(x));
                     if (!x.getTagName().equals("attributes")) continue;
                     for (org.w3c.dom.Element a : children(x)) attribute(c, a);
                 }
@@ -288,7 +297,11 @@ public final class JpaSchemaReader {
             case "embedded": f.annos.add(anno("Embedded")); break;
             case "element-collection": f.annos.add(anno("ElementCollection")); break;
             case "many-to-one": f.annos.add(anno("ManyToOne", "optional", token(a.getAttribute("optional")))); break;
-            case "one-to-one": f.annos.add(anno("OneToOne", "mappedBy", a.getAttribute("mapped-by"))); break;
+            case "one-to-one":
+                OrmMapping.Anno one = anno("OneToOne", "mappedBy", a.getAttribute("mapped-by"));
+                put(one, "optional", token(a.getAttribute("optional")), false);
+                f.annos.add(one);
+                break;
             case "one-to-many": f.annos.add(anno("OneToMany", "mappedBy", a.getAttribute("mapped-by"))); break;
             case "many-to-many": f.annos.add(anno("ManyToMany", "mappedBy", a.getAttribute("mapped-by"))); break;
             default: return;
@@ -323,9 +336,23 @@ public final class JpaSchemaReader {
                     f.annos.add(ov);
                     break;
                 }
+                case "association-override":
+                    f.annos.add(associationOverrideAnno(x));
+                    break;
                 default: break;
             }
         }
+    }
+
+    private static OrmMapping.Anno associationOverrideAnno(org.w3c.dom.Element x) {
+        OrmMapping.Anno ov = anno("AssociationOverride", "name", x.getAttribute("name"));
+        List<Object> joined = new ArrayList<Object>();
+        for (org.w3c.dom.Element c : children(x)) {
+            if (c.getTagName().equals("join-column")) joined.add(columnAnno("JoinColumn", c));
+            if (c.getTagName().equals("join-table")) ov.args.put("joinTable", joinTableAnno(c));
+        }
+        ov.args.put("joinColumns", joined);
+        return ov;
     }
 
     /** The join table with the columns it names for each side. */
@@ -479,7 +506,7 @@ public final class JpaSchemaReader {
     // final among the modifiers: the Kotlin rules write a relation read through
     // its id as "final var", and a line not matched is a field not read.
     private static final Pattern KT_PROP = Pattern.compile(
-            "^\\s*(?:(?:private|protected|internal|public|open|final|override|lateinit)\\s+)*(var|val)\\s+(\\w+)\\s*:\\s*([\\w.<>?, ]+?)\\s*(?:=.*)?$");
+            "^\\s*(?:(?:private|protected|internal|public|open|final|override|lateinit)\\s+)*(var|val)\\s+`?([\\w$]+)`?\\s*:\\s*([\\w.<>?, ]+?)\\s*(?:=.*)?$");
     private static final java.util.Set<String> KT_PRIMITIVES = new java.util.HashSet<String>(java.util.Arrays.asList(
             "Int", "Long", "Short", "Byte", "Boolean", "Double", "Float", "Char"));
     private static final Pattern KT_CONVERTER =
@@ -574,6 +601,11 @@ public final class JpaSchemaReader {
                 if (pm.find()) {
                     boolean skip = false;
                     for (OrmMapping.Anno a : pending) skip |= a.simple.equals("Transient") && a.fqcn == null;
+                    // A property read by a get() of its own, and given no value, has no field: a value's, over the
+                    // one it takes from an @abstract class.
+                    skip |= t.indexOf('=') < 0
+                            && i + 1 < lines.length
+                            && lines[i + 1].trim().startsWith("get()");
                     JField f = new JField();
                     f.name = pm.group(2);
                     String declared = pm.group(3).trim();
@@ -640,7 +672,8 @@ public final class JpaSchemaReader {
                         s.table(new Table(tableName(root), source(root))).of(root.simple);
                 tell(root, c, rootTable);
                 List<Mapped> own = columnsOf(c);
-                for (Mapped m : own) addTo(rootTable, m.column.nullable(true), m);
+                for (Mapped m : own) rootTable.column(m.column.nullable(true));
+                foreignKeys(rootTable, own);
                 read(c, own, rootTable);
                 joinTables(c, rootTable, s);
                 indexes(c, rootTable);
@@ -670,9 +703,10 @@ public final class JpaSchemaReader {
             cols.addAll(columnsOf(c));
             List<String> pk = new ArrayList<String>();
             for (Mapped m : cols) {
-                addTo(t, m.column, m);
+                t.column(m.column);
                 if (m.key) pk.add(m.column.name);
             }
+            foreignKeys(t, cols);
             read(c, cols, t);
             if (joined) {
                 // JOINED: the subclass's key is its root's, and points at the table of the entity it extends.
@@ -754,6 +788,16 @@ public final class JpaSchemaReader {
         return c.isAbstract && "TABLE_PER_CLASS".equals(strategy(inheritanceRoot(c)));
     }
 
+    /**
+     * Whether a row of the class may lie in another table than the class's own: in that of a class below it, under
+     * TABLE_PER_CLASS. A foreign key to the one table would refuse the rows of the others; Hibernate makes none either.
+     */
+    private boolean inOtherTablesToo(JClass c) {
+        return noTableOfItsOwn(c)
+                || ("TABLE_PER_CLASS".equals(strategy(inheritanceRoot(c)))
+                        && !entitiesBelow(c).isEmpty());
+    }
+
     /** A column with where it came from: a key, a relation's foreign key. */
     private static final class Mapped {
         final Column column;
@@ -762,6 +806,10 @@ public final class JpaSchemaReader {
         final String fkColumn;
         final String attribute;
         final boolean audited;
+        /** The relation the column is a part of, the same for each of its columns; null for a value's. */
+        final Object relation;
+        /** Whether no two rows hold the same: @Column(unique = true), and a one-to-one's key. */
+        final boolean unique;
 
         /** The field, of the class or of the value object it holds. */
         String field;
@@ -777,21 +825,53 @@ public final class JpaSchemaReader {
             return this;
         }
 
-        Mapped(Column column, boolean key, String fkTable, String fkColumn, String attribute, boolean audited) {
+        Mapped(
+                Column column,
+                boolean key,
+                String fkTable,
+                String fkColumn,
+                String attribute,
+                boolean audited,
+                Object relation,
+                boolean unique) {
             this.column = column;
             this.key = key;
             this.fkTable = fkTable;
             this.fkColumn = fkColumn;
             this.attribute = attribute;
             this.audited = audited;
+            this.relation = relation;
+            this.unique = unique;
         }
     }
 
-    private static void addTo(Table t, Column c, Mapped m) {
-        t.column(c);
-        if (m.fkTable != null) {
-            t.foreignKey(new Table.ForeignKey(Table.constraintName("fk_", t.name, m.attribute), Collections.singletonList(c.name),
-                    m.fkTable, Collections.singletonList(m.fkColumn)));
+    /**
+     * A foreign key for each relation among the columns, over all the columns of the key it points at: a database takes
+     * none that names a part of a key.
+     */
+    private static void foreignKeys(Table t, List<Mapped> columns) {
+        Map<Object, List<Mapped>> relations = new LinkedHashMap<Object, List<Mapped>>();
+        for (Mapped m : columns) {
+            if (m.fkTable == null) continue;
+            if (!relations.containsKey(m.relation)) relations.put(m.relation, new ArrayList<Mapped>());
+            relations.get(m.relation).add(m);
+        }
+        for (List<Mapped> relation : relations.values()) {
+            List<String> from = new ArrayList<String>();
+            List<String> to = new ArrayList<String>();
+            for (Mapped m : relation) {
+                from.add(m.column.name);
+                to.add(m.fkColumn);
+            }
+            String name = Table.constraintName("fk_", t.name, relation.get(0).attribute);
+            // A value embedded twice has its relation twice: the second key is named after its columns.
+            for (Table.ForeignKey k : t.foreignKeys()) {
+                if (k.name.equals(name) && !k.columns.equals(from)) {
+                    name = Table.constraintName("fk_", t.name, String.join("_", from));
+                    break;
+                }
+            }
+            t.foreignKey(new Table.ForeignKey(name, from, relation.get(0).fkTable, to));
         }
     }
 
@@ -801,9 +881,19 @@ public final class JpaSchemaReader {
         for (JClass x = c; x != null && !(x != c && "entity".equals(x.kind)); x = superOf(x)) chain.add(0, x);
         List<Mapped> out = new ArrayList<Mapped>();
         for (JClass x : chain) {
-            for (JField f : x.fields) out.addAll(columns(x, f, "", null));
+            for (JField f : x.fields) out.addAll(columns(x, f, null));
         }
         return enumKeyOf(c, out);
+    }
+
+    /** Whether the field is the key of a reference once more (card$cardId, HiddenReference): the column is the reference's. */
+    private static boolean isKeyOnceMore(JClass c, JField f) {
+        int mark = f.name.indexOf('$');
+        if (mark <= 0) return false;
+        for (JField r : c.fields) {
+            if (r.name.equals(f.name.substring(0, mark)) && (r.has("ManyToOne") || r.has("OneToOne"))) return true;
+        }
+        return false;
     }
 
     /**
@@ -818,7 +908,8 @@ public final class JpaSchemaReader {
             List<String> codes = m.enumKey == null ? null : enumCodes.get(m.enumKey);
             if (codes == null || (parts > 1 && m.codedInKey)) continue;
             Column marked = m.column.enumKey(new EnumKeyCodes.Key(entity.simple, m.field, codes));
-            columns.set(i, new Mapped(marked, true, null, null, m.attribute, m.audited).of(m.field));
+            columns.set(
+                    i, new Mapped(marked, true, null, null, m.attribute, m.audited, m.relation, m.unique).of(m.field));
         }
         return columns;
     }
@@ -840,7 +931,7 @@ public final class JpaSchemaReader {
         for (JClass x = root; x != null; x = superOf(x)) {
             for (JField f : x.fields) {
                 if (!f.has("Id") && !f.has("EmbeddedId")) continue;
-                for (Mapped m : columns(x, f, "", null)) if (m.key) out.add(m);
+                for (Mapped m : columns(x, f, null)) if (m.key) out.add(m);
             }
         }
         readingKeys.remove(entity);
@@ -851,10 +942,14 @@ public final class JpaSchemaReader {
     private final java.util.Set<JClass> readingKeys = new java.util.HashSet<JClass>();
 
     /** The columns one field maps to; an embedded value gives several, a collection none. */
-    private List<Mapped> columns(JClass owner, JField f, String prefix, Map<String, String> overrides) {
+    private List<Mapped> columns(JClass owner, JField f, Map<String, List<OrmMapping.Anno>> overrides) {
         List<Mapped> out = new ArrayList<Mapped>();
-        if (f.has("Transient") || f.has("Formula") || f.has("OneToMany") || f.has("ManyToMany")
-                || f.has("ElementCollection")) return out;
+        if (f.has("Transient")
+                || f.has("Formula")
+                || f.has("OneToMany")
+                || f.has("ManyToMany")
+                || f.has("ElementCollection")
+                || isKeyOnceMore(owner, f)) return out;
         boolean audited = !f.has("NotAudited");
         if ((f.has("OneToOne") && f.anno("OneToOne").arg("mappedBy") != null)) return out;
 
@@ -865,6 +960,7 @@ public final class JpaSchemaReader {
                 return out;
             }
             List<Mapped> keys = keyColumns(target);
+            Object relation = new Object();
             OrmMapping.Anno jc = f.anno("JoinColumn");
             for (Mapped k : keys) {
                 String name = jc != null && jc.arg("name") != null && keys.size() == 1
@@ -873,13 +969,22 @@ public final class JpaSchemaReader {
                 boolean required = (jc != null && "false".equals(String.valueOf(jc.arg("nullable"))))
                         || "false".equals(String.valueOf(anyArg(f, "optional")))
                         || f.has("NotNull")
-                        || f.has("Id");
+                        || f.has("Id")
+                        || this.required.contains(owner.simple + "." + f.name);
                 Column col = k.column.named(name).nullable(!required);
                 // Hibernate puts a relation's @Comment on its join column when there is one.
                 if (keys.size() == 1) col = col.comment(comment(f));
                 // Rows of several tables: no one table for a foreign key to point at.
-                String fkTable = noTableOfItsOwn(target) ? null : tableName(target);
-                out.add(new Mapped(col, f.has("Id"), fkTable, k.column.name, physical(f.name), audited));
+                String fkTable = inOtherTablesToo(target) ? null : tableName(target);
+                out.add(new Mapped(
+                        col,
+                        f.has("Id"),
+                        fkTable,
+                        k.column.name,
+                        physical(f.name),
+                        audited,
+                        relation,
+                        f.has("OneToOne")));
             }
             return out;
         }
@@ -889,16 +994,9 @@ public final class JpaSchemaReader {
                 warnings.add(owner.simple + "." + f.name + ": the embedded type " + f.type + " was not read");
                 return out;
             }
-            Map<String, String> names = new HashMap<String, String>();
-            for (OrmMapping.Anno ov : overrideAnnos(f)) {
-                Object col = ov.arg("column");
-                String attr = text(ov.arg("name"), null);
-                if (attr != null && col instanceof OrmMapping.Anno) {
-                    names.put(attr, text(((OrmMapping.Anno) col).arg("name"), attr));
-                }
-            }
+            Map<String, List<OrmMapping.Anno>> given = overridden(f);
             // What the value around it says of its columns (geo.lat) comes before its own.
-            if (overrides != null) names.putAll(overrides);
+            if (overrides != null) given.putAll(overrides);
             boolean required = f.has("NotNull") || f.has("EmbeddedId");
             // Its own fields and those of the mapped superclasses above it, the uppermost first, as an entity's.
             List<JClass> chain = new ArrayList<JClass>();
@@ -908,14 +1006,30 @@ public final class JpaSchemaReader {
             for (JClass x : chain) {
                 for (JField p : x.fields) {
                     OrmMapping.Anno pc = p.anno("Column");
-                    // The part's own @Column(nullable = false) is Hibernate's NOT NULL wherever the value is;
-                    // its Bean Validation @NotNull only where the value itself is required.
+                    // The part's own @Column(nullable = false) is Hibernate's NOT NULL wherever the value is, unless
+                    // an override says otherwise for an optional value; its Bean Validation @NotNull only where the
+                    // value itself is required.
                     boolean explicit = pc != null && "false".equals(String.valueOf(pc.arg("nullable")));
-                    for (Mapped m : columns(x, p, "", within(names, p.name))) {
-                        String name = names.containsKey(p.name) ? physical(names.get(p.name)) : m.column.name;
+                    List<OrmMapping.Anno> by = given.get(p.name);
+                    int at = 0;
+                    for (Mapped m : columns(x, p, within(given, p.name))) {
+                        // A relation to a key of several columns is overridden by as many.
+                        OrmMapping.Anno column = by != null && at < by.size() ? by.get(at) : null;
+                        at++;
+                        String name = column == null ? m.column.name : physical(text(column.arg("name"), p.name));
                         Column col = m.column.named(name);
-                        if (!required && !explicit) col = col.nullable(true);
-                        out.add(new Mapped(col, f.has("EmbeddedId"), m.fkTable, m.fkColumn, m.attribute, audited)
+                        boolean lifted = column != null && "true".equals(String.valueOf(column.arg("nullable")));
+                        if (!required && (!explicit || lifted)) col = col.nullable(true);
+                        boolean unique = (column == null || m.relation != null) ? m.unique : isUnique(column);
+                        out.add(new Mapped(
+                                        col,
+                                        f.has("EmbeddedId"),
+                                        m.fkTable,
+                                        m.fkColumn,
+                                        m.attribute,
+                                        audited,
+                                        m.relation,
+                                        unique)
                                 .of(m.field));
                     }
                 }
@@ -933,7 +1047,7 @@ public final class JpaSchemaReader {
         c = c.nullable(!required).comment(comment(f));
         OrmMapping.Anno gv = f.anno("GeneratedValue");
         if (key && gv != null && String.valueOf(gv.arg("strategy")).endsWith("IDENTITY")) c = c.identity(true);
-        Mapped m = new Mapped(c, key, null, null, name, audited).of(f.name);
+        Mapped m = new Mapped(c, key, null, null, name, audited, null, column != null && isUnique(column)).of(f.name);
         String type = simpleType(f.type);
         String converter = key ? enumKeyConverter(f, type) : null;
         if (converter != null) {
@@ -943,6 +1057,10 @@ public final class JpaSchemaReader {
         }
         out.add(m);
         return out;
+    }
+
+    private static boolean isUnique(OrmMapping.Anno column) {
+        return "true".equals(String.valueOf(column.arg("unique")));
     }
 
     /**
@@ -955,26 +1073,27 @@ public final class JpaSchemaReader {
         return text == null || text.trim().isEmpty() ? null : text.replaceAll("\\\\([\"\\\\$])", "$1");
     }
 
-    /** The columns an override names inside the field, by their path from it: lat for geo.lat. */
-    private static Map<String, String> within(Map<String, String> names, String field) {
-        Map<String, String> out = new HashMap<String, String>();
-        for (Map.Entry<String, String> e : names.entrySet()) {
-            if (e.getKey().startsWith(field + ".")) out.put(e.getKey().substring(field.length() + 1), e.getValue());
+    /** The columns the overrides of a value say, by the path of the attribute: one, or a relation's join columns. */
+    private static Map<String, List<OrmMapping.Anno>> overridden(JField f) {
+        Map<String, List<OrmMapping.Anno>> out = new HashMap<String, List<OrmMapping.Anno>>();
+        for (String kind : new String[] {"AttributeOverride", "AssociationOverride"}) {
+            for (OrmMapping.Anno ov : OrmMapping.overrides(f.annos, kind)) {
+                List<OrmMapping.Anno> columns = new ArrayList<OrmMapping.Anno>();
+                for (Object c : list(ov.arg(kind.equals("AttributeOverride") ? "column" : "joinColumns"))) {
+                    if (c instanceof OrmMapping.Anno) columns.add((OrmMapping.Anno) c);
+                }
+                String path = text(ov.arg("name"), null);
+                if (path != null && !columns.isEmpty()) out.put(path, columns);
+            }
         }
         return out;
     }
 
-    private static List<OrmMapping.Anno> overrideAnnos(JField f) {
-        List<OrmMapping.Anno> out = new ArrayList<OrmMapping.Anno>();
-        for (OrmMapping.Anno a : f.annos) {
-            if (a.simple.equals("AttributeOverride")) out.add(a);
-            if (a.simple.equals("AttributeOverrides")) {
-                Object v = a.arg("value");
-                if (v instanceof OrmMapping.Anno) out.add((OrmMapping.Anno) v);
-                if (v instanceof List) {
-                    for (Object o : (List<?>) v) if (o instanceof OrmMapping.Anno) out.add((OrmMapping.Anno) o);
-                }
-            }
+    /** The columns an override names inside the field, by their path from it: lat for geo.lat. */
+    private static Map<String, List<OrmMapping.Anno>> within(Map<String, List<OrmMapping.Anno>> given, String field) {
+        Map<String, List<OrmMapping.Anno>> out = new HashMap<String, List<OrmMapping.Anno>>();
+        for (Map.Entry<String, List<OrmMapping.Anno>> e : given.entrySet()) {
+            if (e.getKey().startsWith(field + ".")) out.put(e.getKey().substring(field.length() + 1), e.getValue());
         }
         return out;
     }
@@ -1091,7 +1210,8 @@ public final class JpaSchemaReader {
             case "byte[]": case "Byte[]":
                 return lob ? Column.of(name, ColumnType.LONG_BINARY) : Column.of(name, ColumnType.BINARY).length(length > 0 ? length : 255);
             default:
-                warnings.add(owner.simple + "." + f.name + ": no column type for " + f.type + " - left out");
+                warnOnce(
+                        owner.simple + "." + f.name + ": no column type for " + f.type + " - left out" + instead(type));
                 leftOut.put(owner.simple + "." + f.name, name);
                 return null;
         }
@@ -1120,6 +1240,21 @@ public final class JpaSchemaReader {
         return named.find() ? named.group(1) : type + ".EntityConverter";
     }
 
+    /**
+     * What to write for several values in one field, which no type of all four databases holds: Hibernate alone would make
+     * an array column on H2 and PostgreSQL, a type of its own on Oracle, and 255 bytes on SQL Server.
+     */
+    private static String instead(String type) {
+        String converter = type.equals("String[]") || type.equals("Array<String>")
+                ? "StringArrayConverter"
+                : type.equals("Integer[]") || type.equals("Array<Int>") ? "IntegerArrayConverter" : null;
+        if (converter != null) {
+            return " (keep it in one text column: @jpa:Convert(converter=io.elasticore.springboot3.util." + converter
+                    + ".class), in Kotlin ::class)";
+        }
+        return type.endsWith("[]") || type.contains("<") ? " (keep the values in rows of their own, an entity)" : "";
+    }
+
     /** The column type a converter declares (AttributeConverter&lt;X, Y&gt;): the runtime's known ones, or one read. */
     private String converterColumn(JClass owner, String converter) {
         String s = converter.replace("::class.java", "").replace("::class", "").replace(".class", "").trim();
@@ -1145,67 +1280,175 @@ public final class JpaSchemaReader {
         return c == null ? null : c.converterColumn;
     }
 
-    /** The join tables of the entity's many-to-many and unmapped one-to-many collections. */
-    private void joinTables(JClass c, Table owner, Schema s) {
+    /** A field, the class that declares it, and the join table an override around it names. */
+    private static final class Held {
+        final JClass by;
+        final JField field;
+        final OrmMapping.Anno table;
+
+        /** The path of the field from the entity: home.helpers. */
+        final String path;
+
+        Held(JClass by, JField field, OrmMapping.Anno table, String path) {
+            this.by = by;
+            this.field = field;
+            this.table = table;
+            this.path = path;
+        }
+    }
+
+    /**
+     * The fields of a class and of the @MappedSuperclass classes above it, and of the values embedded in it.
+     * {@code tables}: the join tables what embeds the class names, by the path from it.
+     */
+    private void heldBy(JClass c, List<Held> out, Map<String, OrmMapping.Anno> tables, int depth, String at) {
         for (JClass x = c; x != null && !(x != c && "entity".equals(x.kind)); x = superOf(x)) {
             for (JField f : x.fields) {
-                boolean m2m = f.has("ManyToMany") && f.anno("ManyToMany").arg("mappedBy") == null;
-                boolean o2m = f.has("OneToMany") && f.anno("OneToMany").arg("mappedBy") == null && !f.has("JoinColumn");
-                if (f.has("OneToMany") && f.anno("OneToMany").arg("mappedBy") == null && f.has("JoinColumn")) {
-                    // The target's table holds the key back.
-                    JClass target = resolve(x, generic(f.type));
-                    if (target == null) continue;
-                    Table tt = s.table(new Table(tableName(target), source(target)));
-                    for (Mapped k : keyColumns(c)) {
-                        String col = physical(text(f.anno("JoinColumn").arg("name"), f.name + "_" + k.column.name));
-                        tt.column(k.column.named(col).nullable(true).identity(false));
-                        tt.foreignKey(new Table.ForeignKey(Table.constraintName("fk_", tt.name, f.name),
-                                Collections.singletonList(col), owner.name, Collections.singletonList(k.column.name)));
-                    }
-                    continue;
-                }
-                if (!m2m && !o2m) continue;
-                JClass target = resolve(x, generic(f.type));
-                if (target == null) {
-                    warnings.add(c.simple + "." + f.name + ": " + f.type + " is no entity read here - its join table is left out");
-                    continue;
-                }
-                OrmMapping.Anno jt = f.anno("JoinTable");
-                String name = jt != null && jt.arg("name") != null ? physical(text(jt.arg("name"), null))
-                        // The owner's table name without its schema: the join table is in the default one.
-                        : physical(owner.name.substring(owner.name.lastIndexOf('.') + 1) + "_" + f.name);
-                Table t = s.table(new Table(name, source(c) + "." + f.name));
-                List<String> pk = new ArrayList<String>();
-                // The owner's side: the attribute that maps it back (the entity's name when none does) and its key;
-                // the other: the attribute and the target's key.
-                String back = m2m ? inverseOf(target, x, f.name) : null;
-                for (Mapped k : keyColumns(c)) {
-                    String col = joinColumn(
-                            jt, "joinColumns", pk.size(), (back != null ? back : entityName(c)) + "_" + k.column.name);
-                    t.column(k.column.named(col).nullable(false));
-                    pk.add(col);
-                    t.foreignKey(new Table.ForeignKey(Table.constraintName("fk_", name, entityName(c)),
-                            Collections.singletonList(col), owner.name, Collections.singletonList(k.column.name)));
-                }
-                List<String> other = new ArrayList<String>();
-                for (Mapped k : keyColumns(target)) {
-                    String col = joinColumn(jt, "inverseJoinColumns", other.size(), f.name + "_" + k.column.name);
-                    t.column(k.column.named(col).nullable(false));
-                    other.add(col);
-                    if (noTableOfItsOwn(target)) continue;
-                    t.foreignKey(new Table.ForeignKey(Table.constraintName("fk_", name, f.name),
-                            Collections.singletonList(col), tableName(target), Collections.singletonList(k.column.name)));
-                }
-                if (!m2m) {
-                    t.index(new Table.Index(Table.constraintName("uk_", name, f.name), other, true));
-                } else if (isSet(f.type)) {
-                    // A set's pairs are unique and key the table; a list's may repeat.
-                    pk.addAll(other);
-                    t.primaryKey(pk);
-                }
-                if (audited(c) && !f.has("NotAudited")) auditCollection(t, s);
+                out.add(new Held(x, f, tables.get(f.name), at + f.name));
+                if (depth > 5 || f.has("Transient") || f.has("ElementCollection") || f.has("EmbeddedId")) continue;
+                if (!f.has("Embedded") && !isEmbeddable(x, f.type)) continue;
+                JClass value = resolve(x, f.type);
+                if (value == null) continue;
+                heldBy(value, out, joinTablesIn(f, tables), depth + 1, at + f.name + ".");
             }
         }
+    }
+
+    /** The join tables said of a value's lists, on the field that holds it and further out, which comes first. */
+    private static Map<String, OrmMapping.Anno> joinTablesIn(JField f, Map<String, OrmMapping.Anno> around) {
+        Map<String, OrmMapping.Anno> inside = joinTablesSaid(f.annos);
+        for (Map.Entry<String, OrmMapping.Anno> said : around.entrySet()) {
+            if (said.getKey().startsWith(f.name + "."))
+                inside.put(said.getKey().substring(f.name.length() + 1), said.getValue());
+        }
+        return inside;
+    }
+
+    /** Those a class says itself, or one above it. */
+    private Map<String, OrmMapping.Anno> joinTablesOf(JClass c) {
+        Map<String, OrmMapping.Anno> said = new HashMap<String, OrmMapping.Anno>();
+        for (JClass x = c; x != null; x = superOf(x)) {
+            for (Map.Entry<String, OrmMapping.Anno> table :
+                    joinTablesSaid(x.annos).entrySet()) {
+                if (!said.containsKey(table.getKey())) said.put(table.getKey(), table.getValue());
+            }
+        }
+        return said;
+    }
+
+    /** The join tables the overrides of a value, or of a class, name, by the path of the relation. */
+    private static Map<String, OrmMapping.Anno> joinTablesSaid(List<OrmMapping.Anno> annos) {
+        Map<String, OrmMapping.Anno> out = new HashMap<String, OrmMapping.Anno>();
+        for (OrmMapping.Anno ov : OrmMapping.overrides(annos, "AssociationOverride")) {
+            Object table = ov.arg("joinTable");
+            if (table instanceof OrmMapping.Anno) out.put(text(ov.arg("name"), ""), (OrmMapping.Anno) table);
+        }
+        return out;
+    }
+
+    /**
+     * Each list read so far, by its entity and path, {@code Store.home.helpers}. Two lists in one table are one table of
+     * the schema, which says the first alone.
+     */
+    private final Map<String, ListTables.Read> listsRead = new LinkedHashMap<String, ListTables.Read>();
+
+    Map<String, ListTables.Read> listsRead() {
+        return listsRead;
+    }
+
+    /** The join tables of the entity's many-to-many and unmapped one-to-many collections. */
+    private void joinTables(JClass c, Table owner, Schema s) {
+        List<Held> held = new ArrayList<Held>();
+        heldBy(c, held, joinTablesOf(c), 0, "");
+        for (Held each : held) joinTable(c, each, owner, s);
+    }
+
+    private void joinTable(JClass c, Held held, Table owner, Schema s) {
+        JClass x = held.by;
+        JField f = held.field;
+        boolean m2m = f.has("ManyToMany") && f.anno("ManyToMany").arg("mappedBy") == null;
+        boolean o2m = f.has("OneToMany") && f.anno("OneToMany").arg("mappedBy") == null && !f.has("JoinColumn");
+        if (f.has("OneToMany") && f.anno("OneToMany").arg("mappedBy") == null && f.has("JoinColumn")) {
+            // The target's table holds the key back.
+            JClass target = resolve(x, generic(f.type));
+            if (target == null) return;
+            Table tt = s.table(new Table(tableName(target), source(target)));
+            List<String> back = new ArrayList<String>();
+            List<Mapped> keys = keyColumns(c);
+            for (Mapped k : keys) {
+                String named = keys.size() == 1 ? text(f.anno("JoinColumn").arg("name"), null) : null;
+                String col = physical(named != null ? named : f.name + "_" + k.column.name);
+                tt.column(k.column.named(col).nullable(true).identity(false));
+                back.add(col);
+            }
+            if (!inOtherTablesToo(c)) {
+                tt.foreignKey(new Table.ForeignKey(
+                        Table.constraintName("fk_", tt.name, f.name), back, owner.name, namesOf(keys)));
+            }
+            return;
+        }
+        if (!m2m && !o2m) return;
+        JClass target = resolve(x, generic(f.type));
+        if (target == null) {
+            warnings.add(
+                    c.simple + "." + f.name + ": " + f.type + " is no entity read here - its join table is left out");
+            return;
+        }
+        OrmMapping.Anno jt = held.table != null ? held.table : f.anno("JoinTable");
+        String name = jt != null && jt.arg("name") != null
+                ? physical(text(jt.arg("name"), null))
+                // The owner's table name without its schema: the join table is in the default one.
+                : physical(owner.name.substring(owner.name.lastIndexOf('.') + 1) + "_" + f.name);
+        Table t = s.table(new Table(name, source(c) + "." + f.name).list(held.path));
+        List<String> pk = new ArrayList<String>();
+        // The owner's side: the attribute that maps it back (the entity's name when none does) and its key;
+        // the other: the attribute and the target's key.
+        String back = m2m ? inverseOf(target, x, f.name) : null;
+        List<Mapped> ownKeys = keyColumns(c);
+        for (Mapped k : ownKeys) {
+            String col = joinColumn(
+                    jt, "joinColumns", pk.size(), (back != null ? back : entityName(c)) + "_" + k.column.name);
+            t.column(k.column.named(col).nullable(false));
+            pk.add(col);
+        }
+        if (!pk.isEmpty() && !inOtherTablesToo(c)) {
+            t.foreignKey(new Table.ForeignKey(
+                    Table.constraintName("fk_", name, entityName(c)), pk, owner.name, namesOf(ownKeys)));
+        }
+        List<String> other = new ArrayList<String>();
+        List<Mapped> targetKeys = keyColumns(target);
+        for (Mapped k : targetKeys) {
+            String col = joinColumn(jt, "inverseJoinColumns", other.size(), f.name + "_" + k.column.name);
+            t.column(k.column.named(col).nullable(false));
+            other.add(col);
+        }
+        listsRead.put(
+                c.simple + "." + held.path,
+                new ListTables.Read(
+                        name,
+                        jt != null && jt.arg("name") != null,
+                        owner.name,
+                        new ArrayList<String>(pk),
+                        other,
+                        target.simple));
+        if (!other.isEmpty() && !inOtherTablesToo(target)) {
+            t.foreignKey(new Table.ForeignKey(
+                    Table.constraintName("fk_", name, f.name), other, tableName(target), namesOf(targetKeys)));
+        }
+        if (!m2m) {
+            t.index(new Table.Index(Table.constraintName("uk_", name, f.name), other, true));
+        } else if (isSet(f.type)) {
+            // A set's pairs are unique and key the table; a list's may repeat.
+            pk.addAll(other);
+            t.primaryKey(pk);
+        }
+        if (audited(c) && !f.has("NotAudited")) auditCollection(t, s);
+    }
+
+    private static List<String> namesOf(List<Mapped> columns) {
+        List<String> out = new ArrayList<String>();
+        for (Mapped m : columns) out.add(m.column.name);
+        return out;
     }
 
     /** A column of a join table: the one its side names (@JoinTable(joinColumns = ...)), or Hibernate's. */
@@ -1233,7 +1476,10 @@ public final class JpaSchemaReader {
         return raw.endsWith("Set");
     }
 
-    /** @Table(indexes, uniqueConstraints), @Column(unique = true) and an owning one-to-one's join column. */
+    /**
+     * What @Table(indexes, uniqueConstraints), @Column(unique = true) and an owning one-to-one's join column say, of the
+     * entity and of a value it embeds.
+     */
     private void indexes(JClass c, Table t) {
         OrmMapping.Anno table = c.anno("Table");
         if (table != null) {
@@ -1262,14 +1508,18 @@ public final class JpaSchemaReader {
                 if (f.has("OneToOne") && f.anno("OneToOne").arg("mappedBy") == null && !f.has("Id") && !f.has("MapsId")) {
                     // Hibernate keeps a one-to-one one: its join column is unique.
                     List<String> cols = new ArrayList<String>();
-                    for (Mapped m : columns(x, f, "", null)) cols.add(m.column.name);
+                    for (Mapped m : columns(x, f, null)) cols.add(m.column.name);
                     if (!cols.isEmpty()) {
                         t.index(new Table.Index(Table.constraintName("uk_", t.name, String.join("_", cols)), cols, true));
                     }
                     continue;
                 }
+                if (f.has("Embedded") || isEmbeddable(x, f.type)) {
+                    uniques(t, columns(x, f, null));
+                    continue;
+                }
                 OrmMapping.Anno col = f.anno("Column");
-                if (col == null || !"true".equals(String.valueOf(col.arg("unique"))) || f.has("Id")) continue;
+                if (col == null || !isUnique(col) || f.has("Id")) continue;
                 String name = physical(col.arg("name") != null ? text(col.arg("name"), f.name) : f.name);
                 t.index(new Table.Index(Table.constraintName("uk_", t.name, name), Collections.singletonList(name), true));
             }
@@ -1365,16 +1615,24 @@ public final class JpaSchemaReader {
 
     private void elementCollections(JClass c, Table owner, Schema s) {
         for (JClass x = c; x != null && !(x != c && "entity".equals(x.kind)); x = superOf(x)) {
-            elementCollections(c, x, owner, s, new java.util.HashSet<String>());
+            elementCollections(c, x, owner, s, new java.util.HashSet<String>(), noOverrides(), joinTablesOf(c), "");
         }
     }
 
     /** Those of one class, and of the values its fields hold: a list in a value object has a table of its own too. */
-    private void elementCollections(JClass c, JClass x, Table owner, Schema s, java.util.Set<String> around) {
+    private void elementCollections(
+            JClass c,
+            JClass x,
+            Table owner,
+            Schema s,
+            java.util.Set<String> around,
+            Map<String, List<OrmMapping.Anno>> given,
+            Map<String, OrmMapping.Anno> tables,
+            String at) {
         for (JField f : x.fields) {
             if (f.has("Transient")) continue;
             if (f.has("ElementCollection")) {
-                elementCollection(c, x, f, owner, s);
+                elementCollection(c, x, f, owner, s, given.get(f.name), tables.get(f.name), at);
                 continue;
             }
             if (f.type.contains("<") || !(f.has("Embedded") || isEmbeddable(x, f.type))) continue;
@@ -1382,24 +1640,51 @@ public final class JpaSchemaReader {
             if (value == null || around.contains(value.fqcn)) continue;
             java.util.Set<String> inside = new java.util.HashSet<String>(around);
             inside.add(value.fqcn);
+            Map<String, List<OrmMapping.Anno>> said = overridden(f);
+            said.putAll(within(given, f.name));
             for (JClass v = value; v != null; v = superOf(v)) {
-                if (v == value || "mapped".equals(v.kind)) elementCollections(c, v, owner, s, inside);
+                if (v == value || "mapped".equals(v.kind))
+                    elementCollections(c, v, owner, s, inside, said, joinTablesIn(f, tables), at + f.name + ".");
             }
         }
     }
 
-    private void elementCollection(JClass c, JClass x, JField f, Table owner, Schema s) {
+    private static Map<String, List<OrmMapping.Anno>> noOverrides() {
+        return Collections.<String, List<OrmMapping.Anno>>emptyMap();
+    }
+
+    /** {@code column}, {@code table}: what an override around the list says of its values' column and of its table, or null. */
+    private void elementCollection(
+            JClass c,
+            JClass x,
+            JField f,
+            Table owner,
+            Schema s,
+            List<OrmMapping.Anno> column,
+            OrmMapping.Anno table,
+            String at) {
         String raw = simpleType(f.type.contains("<") ? f.type.substring(0, f.type.indexOf('<')) : f.type);
         if (raw.endsWith("Map")) {
             warnings.add(c.simple + "." + f.name + ": a Map element collection is not read - its table is left out");
             return;
         }
-        OrmMapping.Anno ct = f.anno("CollectionTable");
+        // Hibernate asks the list's own annotation first, then the join table of an override.
+        OrmMapping.Anno ct = f.has("CollectionTable") ? f.anno("CollectionTable") : table;
         String name = ct != null && ct.arg("name") != null
                 ? physical(text(ct.arg("name"), null))
                 : physical(entityName(c) + "_" + f.name);
-        Table t = s.table(new Table(name, source(c) + "." + f.name)).of(c.simple);
+        Table t = s.table(new Table(name, source(c) + "." + f.name).list(at + f.name))
+                .of(c.simple);
         List<String> key = new ArrayList<String>();
+        listsRead.put(
+                c.simple + "." + at + f.name,
+                new ListTables.Read(
+                        name,
+                        ct != null && ct.arg("name") != null,
+                        owner.name,
+                        key,
+                        Collections.<String>emptyList(),
+                        null));
         List<Mapped> ownerKeys = keyColumns(c);
         Object jc = ct == null ? null : ct.arg("joinColumns");
         List<?> joinColumns = list(jc);
@@ -1414,8 +1699,10 @@ public final class JpaSchemaReader {
         }
         List<String> referenced = new ArrayList<String>();
         for (Mapped k : ownerKeys) referenced.add(k.column.name);
-        t.foreignKey(
-                new Table.ForeignKey(Table.constraintName("fk_", name, entityName(c)), key, owner.name, referenced));
+        if (!inOtherTablesToo(c)) {
+            t.foreignKey(new Table.ForeignKey(
+                    Table.constraintName("fk_", name, entityName(c)), key, owner.name, referenced));
+        }
         boolean set = raw.endsWith("Set");
         List<String> values = new ArrayList<String>();
         JField element = new JField();
@@ -1423,16 +1710,21 @@ public final class JpaSchemaReader {
         element.type = generic(f.type);
         // The mapping of the value; Bean Validation on the collection is about the collection, not its values.
         for (OrmMapping.Anno a : f.annos) {
-            if (!ELEMENT_SKIPS.contains(a.simple)) element.annos.add(a);
+            if (!ELEMENT_SKIPS.contains(a.simple) && (column == null || !a.simple.equals("Column")))
+                element.annos.add(a);
         }
+        if (column != null) element.annos.addAll(column);
         // Hibernate makes the value's columns nullable unless they say otherwise, and a set's key only of
         // columns that are all required.
         boolean allRequired = true;
-        for (Mapped m : columns(x, element, "", null)) {
+        List<Mapped> held = columns(x, element, null);
+        for (Mapped m : held) {
             t.column(m.column.identity(false));
             values.add(m.column.name);
             allRequired &= !m.column.nullable;
         }
+        foreignKeys(t, held);
+        uniques(t, held);
         set &= allRequired && !values.isEmpty();
         OrmMapping.Anno oc = f.anno("OrderColumn");
         List<String> pk = new ArrayList<String>(key);
@@ -1448,9 +1740,24 @@ public final class JpaSchemaReader {
         if (audited(c) && !f.has("NotAudited")) auditCollection(t, s);
     }
 
+    /** The unique indexes of a value's columns, one over all of a relation's. */
+    private static void uniques(Table t, List<Mapped> columns) {
+        Map<Object, List<String>> uniques = new LinkedHashMap<Object, List<String>>();
+        for (Mapped m : columns) {
+            if (!m.unique) continue;
+            Object of = m.relation == null ? m : m.relation;
+            if (!uniques.containsKey(of)) uniques.put(of, new ArrayList<String>());
+            uniques.get(of).add(m.column.name);
+        }
+        for (List<String> cols : uniques.values()) {
+            t.index(new Table.Index(Table.constraintName("uk_", t.name, String.join("_", cols)), cols, true));
+        }
+    }
+
     /** Envers' audit table of a join or collection table: every column, the revision and its type, keyed by all but the type. */
     private void auditCollection(Table t, Schema s) {
-        Table at = s.table(new Table(auditName(t.name), t.source + " (audit)")).of(t.entity());
+        Table at = s.table(new Table(auditName(t.name), t.source + " (audit)").list(t.list() + " (audit)"))
+                .of(t.entity());
         at.column(Column.of(physical(revisionField), ColumnType.INTEGER).nullable(false));
         for (Column col : t.columns()) at.column(col.nullable(false));
         at.column(Column.of(physical(revisionTypeField), ColumnType.TINYINT));

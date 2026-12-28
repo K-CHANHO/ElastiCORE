@@ -1085,12 +1085,7 @@ public class EncryptFieldTest {
                     assertTrue(srch.contains("city"), at + "\n" + srch);
                     List<String> listed = sortable(found(project, "EnOrderSrchDTO" + ext));
                     java.util.Collections.sort(listed);
-                    assertEquals(
-                            "jpa".equals(mode) && "layered".equals(architecture)
-                                    ? Arrays.asList("orderId")
-                                    : Arrays.asList("buyer.city", "orderId", "receiver.city"),
-                            listed,
-                            at);
+                    assertEquals(Arrays.asList("buyer.city", "orderId", "receiver.city"), listed, at);
                 }
             }
         }
@@ -1574,10 +1569,9 @@ public class EncryptFieldTest {
                     false,
                     0,
                     new String[1]);
-            // JPA alone compares a whole value with one: what only the loader says is searched, no other store carries
-            // over.
+            // JPA alone compares a whole value with one: no other store carries over one nobody asked for.
             assertEquals(
-                    "jpa".equals(m[0]) || !"auto".equals(row),
+                    "jpa".equals(m[0]),
                     found(twin, "EnOrderFind." + ext).contains("EnContact buyer")
                             || found(twin, "EnOrderFind." + ext).contains("buyer: EnContact"),
                     said + ": the twin searches the value");

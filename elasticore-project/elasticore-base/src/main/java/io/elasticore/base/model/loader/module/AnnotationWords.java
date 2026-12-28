@@ -133,6 +133,7 @@ public final class AnnotationWords {
             "join",
             "joinby",
             "joinfield",
+            "joinkey",
             "json",
             "jsondeserialize",
             "jsonignore",
@@ -190,6 +191,7 @@ public final class AnnotationWords {
             "protobug",
             "put",
             "putmapping",
+            "readlate",
             "readonly",
             "ref",
             "reference",
@@ -452,6 +454,10 @@ public final class AnnotationWords {
         }
         if (inside.matches("[0-9]{1,10}")) {
             long n = Long.parseLong(inside);
+            // string(20)[]: the length is read, and the array is not.
+            if (bare.endsWith("[]"))
+                return bare + " - an array takes no length, and this is read as one " + base + "(" + inside
+                        + "): write " + base + "[]";
             if (n > 0 && n <= Integer.MAX_VALUE) return null;
         }
         return bare + " - a length is a whole number above 0, as in " + base + "(30)";

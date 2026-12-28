@@ -531,7 +531,7 @@ as in JPA. Only the storage side differs; the project declares `spring-boot-star
 
 | File | Content |
 |---|---|
-| `<Entity>.java` | `@Document(collection = "<table name>")`, `@Id`, `@Version`, `@CreatedDate`..., `@Indexed(unique = true, sparse = true)` for `@unique` (not for the key of a `@OneToOne`), `@CompoundIndex` for `@index`, `@Field` only for a named `@column` |
+| `<Entity>.java` | `@Document(collection = "<table name>")`, `@Id`, `@Version`, `@CreatedDate`..., `@Indexed(unique = true, sparse = true)` for `@unique` (not for the key of a `@OneToOne`; on a field of a value object or an `@abstract` class a `@CompoundIndex` of the document), `@CompoundIndex` for each `@index`, `@Field` only for a named `@column` |
 | `<Entity>Repository.java` | `extends MongoRepository<Entity, Id>`, and the search: `criteria(searchDTO, owner)`, `hasCondition`, `sort` (only `SORT_FIELDS`) |
 | `<Entity>CoreService.java` | The **same method names and signatures** as the JPA version, over the repository and `MongoTemplate` (a search is a `Query` of the Criteria, paged) |
 
@@ -558,12 +558,14 @@ allOpen { annotation 'org.springframework.data.mongodb.core.mapping.Document' }
 
 Search conditions: `eq`, `!=`, `>` `>=` `<` `<=`, `between`, `in`, `isnull`, `@searchFlag` (`isNull` also finds a missing field, `isEmpty` a missing array), text (`like`, prefix, suffix, ignoring case) as
 a regular expression with the value's own characters escaped. A search path is a value of the document, of an embedded
-value, or a reference's id (`customer.customerId`); one further (`customer.name`) stops the build. The id of a relation
+value (`home.city`, `box.pin.tel`), or a reference's id (`customer.customerId`); one further (`customer.name`) stops the build. The id of a relation
 the document does not store - the other side of a one-to-one (`mappedBy`), which the search DTO still flattens
 (`cardCardId`) - is left out of the search, and a request that sends it is refused (400); the build warns only when
 you wrote `@search` on that relation.
 
 Indexes are created only with `spring.data.mongodb.auto-index-creation=true` (Spring Data's default is off).
+The `@login` of a `@signin` entity has a unique one only where you write `@unique` on it: MongoDB does not make it while two documents share a value, and with that setting the application would not start. The service refuses a
+taken login (409) without it; the index is for two sign-ups at the same moment. Find the documents that share one first: `db.member.aggregate([{$group: {_id: "$mail", n: {$sum: 1}}}, {$match: {n: {$gt: 1}}}])`.
 A write is one document - there is no transaction around several (a batch update is its documents one by one), except below.
 
 **ddd and hexagonal** (since 3.1): `architecture = 'ddd'` or `'hexagonal'` with `mode: mongo` writes the domain model over Spring
@@ -723,7 +725,7 @@ config:
 
 **Scope prefixes of an annotation:**
 - `@entity:` - applied only when generating the Entity class
-- `@dto:` - applied only when generating the DTO class
+- `@dto:` - applied only when generating the DTO class. `JsonProperty` and `JsonIgnore` of Jackson's work with the marks (3.1.0): the class has one annotation that says what all of them do. `points: int @readonly @dto:com.fasterxml.jackson.annotation.JsonProperty("points_now")` becomes `@JsonProperty(value="points_now", access=JsonProperty.Access.READ_ONLY)`; a field one hides and the other closes to requests is `@JsonIgnore`. `@json` comes before a native name.
 - no prefix - applied to all generated code
 
 **Use in a model file:**
@@ -759,7 +761,7 @@ config:
 - The runtime registers the Jackson module by itself (Jackson 2 on Boot 3, Jackson 3 on Boot 4), and the generated DTO is the same on both. Every Jackson converter of the web layer has it, whatever format it writes (JSON, XML, YAML, CBOR, Smile) and whoever made it: Spring Boot, Spring MVC, or you with a converter, an `ObjectMapper`/`JsonMapper` bean or `@EnableWebMvc` of your own. Your mapper bean itself stays as it is; to write DTOs with it elsewhere as the answers show them, register `MaskJackson.module()` on it.
 - `MaskType`: `PHONE` (the middle one of three groups; written another way, all but the first three and last four digits), `EMAIL` (two letters of the local part shown), `NAME` (the first and last letter shown), `PLATE` (the last four digits), `CARD` (all but the first and last four digits), `RRN` (all but the first seven digits). Blanks, separators and full-width digits do not change what is hidden.
 - The answers are masked - REST, the export and GraphQL; a request is read as sent. Everyone gets the masked value - the owner and the admin too.
-- A client may send a read DTO back unchanged: the 3.0 code's update (`PUT` and `PUT /batch`; JPA, MyBatis, MongoDB, Java and Kotlin) compares a masked field's text with the stored value masked - with `@encrypt`, the decrypted value - and keeps the stored value when they are the same. Any other text is written, and a create writes what it is sent. The field is found by the class name `io.elasticore.springboot3.mask.Mask` (or the name `runtimePackages` gives it). Not kept: an update by condition (`updateBySpecification`), and code of your own that calls the mapper. A masked text of a member (a line's phone) is compared with the member its entry names by the key, wherever the mapper writes it. A `@Mask` whose argument is not a `MaskType` constant is a DSL warning (`... names no MaskType constant - an update writes the field as sent, masked text included`), and the update writes that field as sent.
+- A client may send a read DTO back unchanged: the 3.0 code's update (`PUT` and `PUT /batch`; JPA, MyBatis, MongoDB, Java and Kotlin) compares a masked field's text with the stored value masked - with `@encrypt`, the decrypted value - and keeps the stored value when they are the same. Any other text is written, and a create writes what it is sent. The field is found by the class name `io.elasticore.springboot3.mask.Mask` (or the name `runtimePackages` gives it). An update by condition (`updateBySpecification`) compares with each row's own value (3.1.0). Not kept: code of your own that calls the mapper. A masked text of a member (a line's phone) is compared with the member its entry names by the key, wherever the mapper writes it. A `@Mask` whose argument is not a `MaskType` constant is a DSL warning (`... names no MaskType constant - an update writes the field as sent, masked text included`), and the update writes that field as sent.
 
 **Shapes with options, a class of your own, and lists only** (since 3.1; issues 355 and 392 - runtime options of `@Mask`, no DSL word; JPA, MyBatis, MongoDB; Java and Kotlin; every architecture):
 ```yaml
@@ -907,6 +909,7 @@ config:
 - Also moved: the DB converter of an enum -> `XxxConverter` in the `persistence` namespace, the query meta class
   `Q` -> the `persistence` namespace. The proxy unwrapping in the member delete check uses the runtime `Proxies.real()`.
 - It also removes `@Entity`/`@Table`/`@DynamicUpdate` from the developer-owned behavior class (`SalesOrder`) (the rest of the code stays).
+- `@IdClass` stays on an entity whose key has several fields, beside the `<id-class>` of the file: Spring Data reads the key's class off the entity, and without it no such row is saved through the API.
 - Hibernate-only features: `@DynamicUpdate` has no XML form, so it is dropped (UPDATE of all columns). `@Formula`, Envers
   (`@Audited`) and the like stay on the class, with a warning.
 - **Remaining dependencies** (metadata level): the auditing annotations of Spring Data (`@CreatedDate` and so on), publishing of domain events
@@ -1225,6 +1228,7 @@ config:
 - `referenceColumn: field` - the column is the relation field's name + `_id`, for every reference by id: `author: Member` ->
   `author_id`, `editor: Member` -> `editor_id`, and a root's reference to its own kind too (`parent: Post` -> `parent_id`).
   A field's own `@db(...)` still wins. Only the table changes: the id field keeps its name (`authorMemberId`). Also for new projects.
+- A relation an `@abstract` class declares keeps the default column (`customer_customer_id`) under either setting: its `@column` names another.
 - In layered, `referenceColumn` is not read, and the build says so: `[shop] referenceColumn: short is read by architecture = 'ddd'
   and 'hexagonal' only - ...` (since 3.0.261120). It is a DSL warning, so `elcoreValidate -Pstrict` fails until you remove the setting.
 - `adminRole` - if the roles put in at sign-in, as in `SessionCurrentUser.signIn(request, id, "ADMIN")`, include this name,
@@ -1459,6 +1463,26 @@ config:
   `[shop] ApprovalStatus: with enumInputByName the constant APPROVED is also read by its name, which is the code of PENDING`.
 - Not covered: a `@json` field that is a number, and an enumeration with a `@json` or `@db` field called `json`.
 - Written in the domain's `env.yml`, or in `blueprint/env.yml` for every domain of the folder (section 1-1); the domain's own value wins. A value other than `true` or `false` is a `DSL_WARN` and read as `false`.
+
+## 6-9. The key of a hidden row (`HiddenKeys`, 3.1)
+> **Works in:** the 3.0 code over JPA - Java, Kotlin, layered, ddd, hexagonal, Spring Boot 3 and 4 · **Not in:** MyBatis, MongoDB, 2.x-compatible output (output = 'v2')
+
+With a row filter on `Card` (`@jpa:SQLRestriction`), Hibernate reads `loan.card` of a hidden card as `null`. The generated `Loan` has that column once more, read-only: `card$cardId`. So has a value object with such a reference, wherever the value is. The listener
+`io.elasticore.springboot3.entity.HiddenKeys` keeps it the key of a hidden card and of nothing else, and an update writes it in place of the `null`: one of every column (`@dynamicupdate(false)`), of any field of the value, of any entry in a list of values.
+
+- There is nothing to switch on. Hibernate finds the listener in the runtime's jar, by `META-INF/services/org.hibernate.integrator.spi.Integrator`, and it listens only where a class has such an attribute.
+- A session factory you build yourself finds it the same way, unless it takes no services of the class path. Give it the listener then:
+  `new BootstrapServiceRegistryBuilder().applyIntegrator(new HiddenKeys())`. Without it the application works as before 3.1.0-rc6 - a hidden card's key is not answered - and says so once at the start:
+  `HiddenKeys is not registered with the session factory of Loan`.
+- An update by a query (`update Loan l set l.name = ...`) writes its own columns, and the key stays. A `StatelessSession` passes the listener by up to Hibernate 6.6: its `update` writes every column, `null` for a hidden card, as before.
+- To take a hidden card away in your own code, `loan.setCard(null)` is not enough, since it is `null` already: `HiddenRows.none(em, loan, "card")`, in a value object `HiddenRows.none(em, visit.getPlace(), "keeper")`.
+- A reference to an entity whose key is a relation, or holds one (`seat: Seat @id @OneToOne`), has no such field. In layered it is read lazily then, and the build says so: write `@fetch(LAZY)`.
+- Under ddd and hexagonal the API holds a value object as it is. The answer has `"keeper": null` for a hidden card, without its key, and an update that sends the value without a keeper keeps the key.
+  So a client cannot take a hidden card away by sending `null`, since it cannot tell it from none. It can name another card. A shown card is taken away by `null` as before.
+  In your own code `place.withStreet("...")` keeps the key. A value you make with the constructor has none, and is stored without the card.
+- Kotlin: not yet in a value object under ddd and hexagonal. An update that changes any part of the value stores `null` for a hidden card, and a row with a required reference (`keeper: Card!`) cannot be read: 404 or 500, and a search page
+  with such a row fails. Put the reference on the entity that holds the value. The build warns with the line of the model: `Place.keeper: Card has a row filter, and a value object of ddd and hexagonal has in Kotlin no field for the key of a hidden one`.
+- `card$cardId` is not part of any API, table, client or query class. In JPQL say `l.card.cardId`, which knows the key of a hidden card too.
 
 ## 7. apiPath setting
 
@@ -2152,9 +2176,9 @@ defaults:                  # what a name that ends in no class word gets from it
 - **Words** begin at a capital letter or after `_`; an acronym is one word (`customerID` is `customer id`). A digit belongs to the
   word before it: `address1` is `ADDR1` where `address` is `ADDR`, unless `address1` has an entry of its own.
 - **Everything reads the same names**: the JPA annotations or `orm.xml`, the mapper XML, the DDL and migrations, `schema.yml`, the diagrams
-  and the semantic model. Also named: the prefix of `@embedded(ship)`, and the table of a `@ManyToMany` or a list of
-  codes (the owner's table, then the field). An audit table is named after its table (`pl_quot_aud`). The outbox and `revinfo` keep their own names, and so does
-  the table of a collection declared in an `@abstract` class or a `@rollup` entity: a DSL warning says so.
+  and the semantic model. Also named: the prefix of `@embedded(ship)`, and the table of a `@ManyToMany`, a list of codes or
+  one of value objects (the owner's table, then the field). An audit table is named after its table (`pl_quot_aud`). The outbox and `revinfo` keep their own names, and so does
+  the table of a collection declared in an `@abstract` class or a `@rollup` entity: a DSL warning says so. Of the lists a value object has, those of references are named.
 - **`@table` and `@column` win.** An `@Index` names the fields (`columnList="phoneNumber"`) or the columns as they are without a
   dictionary (`phone_number`). SQL you write yourself (`@formula`, a native query) has to use the names of the database.
 - **`unknownWord`**: `fail` stops the build and lists every field with its missing words in one run. With `warn` such a name stays whole,

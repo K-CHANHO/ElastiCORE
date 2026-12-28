@@ -5,25 +5,38 @@ area:
   depot: DP
   yard: YD
 
+# The parts of a value object keep their words (day, turn, rank): Stored.set names them as they are.
 words:
   active: ACTV
   address: ADDR
+  aisle: AISL
   alloy: ALOY
   amount: AMNT
   approved by: APRV_USR
   badge: BDG
   barrel: BRRL
+  behavior: BHVR
   berth: BRTH
   bin: BIN
   board: BRD
   boat: BOAT
   body: BDY
+  bond: BND
+  bookcase: BKCS
+  booklet: BKLT
+  boom: BOOM
   booth: BTH
+  box: BOX
   breaker: BRKR
+  brim: BRIM
   buddy: BDDY
+  bunk: BNK
+  buoy: BUOY
+  c: C
   cabin: CBN
   card: CARD
   card number: CARD_NO
+  care: CARE
   census: CNSS
   chalet: CHLT
   charter: CHTR
@@ -34,17 +47,21 @@ words:
   clipper: CLPR
   closed: CLSD
   coin: COIN
+  colour: CLOR
   content: CTNT
   counted: CNTD
   craft: CRFT
+  coupon: CPN
   crane: CRN
   crate: CRT
   crew: CREW
   cupboard: CPBD
   cut: CT
   cuts: CTS
+  day: DAY
   deck: DECK
   decks: DCKS
+  deed: DEED
   degree: DGR
   depth: DPTH
   desk: DSK
@@ -53,13 +70,16 @@ words:
   door: DOOR
   dose: DOSE
   drill: DRLL
+  dto: DTO
   e: E
   email: EML
   engine: ENG
+  entity: ENTT
   exact: EXCT
   fare: FAR
   favorite: FAV
   feast: FST
+  fee: FEE
   ferry: FRRY
   finish: FNSH
   flagged: FLGD
@@ -70,21 +90,35 @@ words:
   gone: GONE
   goods: GDS
   grade: GRD
+  grant: GRNT
+  guide: GUID
   hammer: HMMR
   hand: HND
   harbor: HRBR
   held: HLD
+  helper: HLPR
   hidden: HDN
   holder: HLDR
+  hood: HOOD
   hook: HOOK
   huge: HUGE
+  hush: HUSH
   ingot: INGT
+  inside: INSD
+  io: IO
   issued: ISSU
+  issuer: ISSR
+  item: ITM
+  java: JAVA
+  jetty: JTTY
+  keeper: KPR
   kind: KIND
   kit: KIT
   label: LBL
   lane: LANE
   lead: LEAD
+  leaflet: LFLT
+  lease: LSE
   length: LEN
   level: LVL
   licence: LIC
@@ -105,12 +139,16 @@ words:
   mint: MINT
   mooring: MRNG
   motif: MTF
+  night: NIGHT
   note: NOTE
   office: OFC
   open: OPN
   order: ORD
+  org: ORG
   origin: ORGN
   owner: OWNR
+  p: P
+  pamphlet: PMPH
   paper: PPR
   part: PRT
   pass: PASS
@@ -122,6 +160,8 @@ words:
   pieces: PCS
   pier: PIER
   pin: PIN
+  pitch: PTCH
+  place: PLCE
   plan: PLN
   plot: PLOT
   post: POST
@@ -131,7 +171,14 @@ words:
   pupil: PUPL
   purse: PRS
   pylon: PYLN
+  q: Q
   quantity: QTY
+  quay: QUAY
+  query: QRY
+  r: R
+  rack: RACK
+  raft: RAFT
+  rank: RANK
   ratio: RTO
   reach: RCH
   reading: RDNG
@@ -139,45 +186,68 @@ words:
   report: RPT
   resort: RSRT
   rigging: RGNG
+  rim: RIM
   role: ROLE
+  root: ROOT
   rotor: RTR
   sample: SMPL
   score: SCR
   secret: SCRT
   seen: SEEN
   serial: SRL
+  series: SRS
   share: SHR
+  sheet: SHT
+  shelf: SHLF
+  shelves: SHLS
+  shift: SHFT
   ship: SHIP
   side: SIDE
+  sign: SIGN
   signal: SGNL
+  signer: SGNR
   size: SZ
+  sleeper: SLPR
   slot: SLOT
   sold: SOLD
+  sp: SP
   spare: SPR
   speed: SPD
   stall: STL
   start: STRT
   state: STT
+  status: STAT
+  statute: STTE
   step: STP
   stock: STCK
   storey: STRY
+  stub: STUB
   summed: SMD
+  tags: TAGS
   talk: TALK
   tel: TEL
+  tent: TNT
   text: TXT
   textual: TXTL
   ticket: TCKT
   title: TTL
   toll: TLL
   tool: TOOL
+  total: TOT
   trail: TRL
+  trunk: TRUNK
   turbo: TRB
+  turn: TURN
   turns: TRN
   twin: TWIN
   version: VER
   vessel: VSSL
+  voucher: VCHR
   voyage: VYG
   weight: WGHT
+  withdrawn: WTHD
+  withheld: WHLD
+  word: WORD
   worth: WRTH
   writer: WRTR
   zone: ZN

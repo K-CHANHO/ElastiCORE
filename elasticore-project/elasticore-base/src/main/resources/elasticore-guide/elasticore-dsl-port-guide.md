@@ -149,6 +149,10 @@ port:
   - a null field is left out, and a `@writeonly` field is sent - a form is a request - written as the others are:
     under its JSON name, and a `@writeonly` `datetime` is `2026-12-12 10:15:30` too;
   - a parameter declared as `org.springframework.util.MultiValueMap` is the form itself and is sent as it is.
+- An entity as the body (`body: Store @body`, `body: List<Store> @body`) is the request: its own fields are sent, and so are the members of its
+  aggregate. A row it refers to is not: the relation to another entity (`clerk: Clerk @ManyToOne`, `clerks: List<Clerk> @ManyToMany`), and one of a
+  member, of a value object or of a search DTO, is sent as the key and the plain fields of the row, in JSON, XML, a form and a multipart body alike.
+  A row that is not read from the database yet is its key alone. Where the other system needs more of it, write a DTO of the port's own.
 
 ### 2.3 Runtime properties (application.yml / application.properties)
 
@@ -324,6 +328,18 @@ port:
           file: org.springframework.core.io.FileSystemResource
         return: UploadResponse
 ```
+
+**A parameter without `@contentType`** is sent this way:
+
+- A file (`FileSystemResource`, any `Resource`, a `MultipartFile`) is a part under the parameter's name; a list of files is one part for each. A simple
+  value, `description` above, goes in the query.
+- An object is taken apart: its fields are the parts, and they are the fields a form of the same object has (2.2). A `@writeonly` field is sent, a
+  `@jsonignore` field and a null are not, and a date, a decimal and an enum are the text a form has. A list is one part for each element, an object
+  inside the object is JSON (`application/json`), and a file in the object is sent as the file.
+- The objects inside are the request too, in a form and here: their `@writeonly`, `@password` and `@nooutput` fields are sent as the body's own are. An
+  entity a value object refers to (`clerk: Clerk @ManyToOne`) is not: of it only the key and the plain fields are sent.
+- The part is called as the field is in the DSL, also where `@json(other_name)` gives the field another name in JSON and in a form. The build says so.
+- Of several objects the last one alone is sent. Write `@contentType` on one of them, and each is a part of its own, as below.
 
 #### Per-field Content-Type (Postman style)
 
@@ -501,6 +517,7 @@ the configuration gives under either key.
 
 **These ports stay the old way** (the build log shows `stays on the ElastiCORE port runtime` and the reason). These are the cases where a Spring client cannot send the same request as the runtime:
 - `application/x-www-form-urlencoded` (the object is expanded into form fields)
+- A body that refers to a row: an entity with a relation, a search DTO with one (the runtime sends the key and the plain fields of the row, 2.2)
 - `multipart/form-data` without `@contentType` (each field of the object as a part)
 - Not GET, and more than one object parameter (the runtime sends only the last one)
 - Array parameter (the runtime sends it as the one value `ids=1,2,3`)

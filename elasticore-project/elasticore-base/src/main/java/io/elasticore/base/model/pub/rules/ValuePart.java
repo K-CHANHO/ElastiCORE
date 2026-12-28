@@ -4,6 +4,7 @@ import io.elasticore.base.model.core.ListMap;
 import io.elasticore.base.model.entity.Entity;
 import io.elasticore.base.model.entity.EntityAnnotation;
 import io.elasticore.base.model.entity.Field;
+import io.elasticore.base.model.pub.rules.base.RuleText;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -30,8 +31,12 @@ public final class ValuePart {
     /** The fields that hold the values inside, on the way to the field: {@code geo} for {@code geo.lat}. */
     public final List<Field> through;
 
-    private ValuePart(Field field, Deque<Field> through) {
+    /** The class that declares the field: the value object, or one it extends. */
+    public final String declaredBy;
+
+    private ValuePart(Field field, Deque<Field> through, String declaredBy) {
         this.field = field;
+        this.declaredBy = declaredBy;
         this.through = Collections.unmodifiableList(new ArrayList<Field>(through));
         StringBuilder path = new StringBuilder();
         for (Field inside : through) path.append(inside.getName()).append('.');
@@ -41,6 +46,13 @@ public final class ValuePart {
     /** The field as the rules read it, for the entity that embeds the value. */
     public FieldSpec in(EntitySpec holder) {
         return new FieldSpec(field, holder);
+    }
+
+    /** The fields that hold the values inside, on the way to the field, as the rules read them. */
+    public List<FieldSpec> throughIn(EntitySpec holder) {
+        List<FieldSpec> out = new ArrayList<FieldSpec>();
+        for (Field inside : through) out.add(new FieldSpec(inside, holder));
+        return out;
     }
 
     /**
@@ -60,11 +72,41 @@ public final class ValuePart {
                 : before.append(field.getEmbeddedColumn()).toString();
     }
 
-    /** The fields of a value object, its own first and in the order it declares them; {@code entities} finds an entity by name. */
+    /** Whether the row has the field: neither it nor a value on the way to it is @transient. */
+    public boolean stored() {
+        for (Field inside : through) if (inside.hasAnnotation(FieldSpec.TRANSIENT)) return false;
+        return !field.hasAnnotation(FieldSpec.TRANSIENT);
+    }
+
+    /** The fields the row has of a value object; {@code entities} finds an entity by name. */
     public static List<ValuePart> of(Entity value, Function<String, Entity> entities) {
+        return stored(all(value, entities));
+    }
+
+    static List<ValuePart> stored(List<ValuePart> parts) {
+        List<ValuePart> out = new ArrayList<ValuePart>();
+        for (ValuePart part : parts) if (part.stored()) out.add(part);
+        return out;
+    }
+
+    /** The fields of a value object, its own first and in the order it declares them, those no row has included. */
+    public static List<ValuePart> all(Entity value, Function<String, Entity> entities) {
         List<ValuePart> out = new ArrayList<ValuePart>();
         add(out, value, entities, new ArrayDeque<Field>(), new HashSet<String>());
         return out;
+    }
+
+    private static String declaring(Entity value, Field f, Function<String, Entity> entities) {
+        Set<String> seen = new HashSet<String>();
+        for (Entity x = value; x != null && seen.add(x.getIdentity().getName()); ) {
+            for (int i = 0; i < x.getItems().size(); i++) {
+                if (x.getItems().get(i).getName().equals(f.getName()))
+                    return x.getIdentity().getName();
+            }
+            String above = RuleText.simpleModelName(x.getMetaInfo().getMetaAnnotationValue("extend"));
+            x = above == null ? null : entities.apply(above);
+        }
+        return value.getIdentity().getName();
     }
 
     private static void add(
@@ -84,7 +126,7 @@ public final class ValuePart {
                     ? null
                     : entities.apply(f.getTypeInfo().getCoreItemType());
             if (inner == null || !inner.getMetaInfo().hasMetaAnnotation("embeddable")) {
-                out.add(new ValuePart(f, through));
+                out.add(new ValuePart(f, through, declaring(value, f, entities)));
                 continue;
             }
             through.addLast(f);

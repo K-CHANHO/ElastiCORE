@@ -86,11 +86,12 @@ public class DtoBaseRules implements CodeRules {
         return false;
     }
 
-    /** Annotations the DSL hands to the DTO as written. */
+    /** Annotations the DSL hands to the DTO as written; Jackson's access and name are dto-json's, one for all it is told. */
     @Rule(value = "dto-native-annotation", target = "dto", order = 55)
     void nativeAnnotation(EntitySpec e, FieldSpec f) {
         boolean kotlin = ctx(e).syntax() == io.elasticore.base.model.pub.rules.Syntax.KOTLIN;
         for (String line : f.dtoNativeAnnotationLines()) {
+            if (!ctx(e).compatible() && FieldAccess.isJacksons(line)) continue;
             String written = kotlin ? kotlinClassLiterals(line) : line;
             ctx(e).field(f).ensure(AnnoCode.raw(String.format("native:%s", written), "%s", written));
         }
@@ -347,9 +348,17 @@ public class DtoBaseRules implements CodeRules {
      */
     @Rule(value = "dto-validation", target = "dto", order = 20)
     void validation(EntitySpec e, FieldSpec f) {
-        // A field whose row starts with a default may be left out of a create, '!' or not.
-        boolean mayBeLeftOut = DtoDefaults.mayBeLeftOut(e, f, ctx(e).compatible());
-        if (f.required() && !mayBeLeftOut && !f.hasDsl("dto:jakarta.validation.constraints.NotNull")) {
+        // A field whose row starts with a default may be left out of a create, '!' or not. One the server sets is in no
+        // request: of a DTO the write guard takes it back (v3-dto-system-managed), a value object a DTO holds has none.
+        boolean mayBeLeftOut = DtoDefaults.mayBeLeftOut(e, f, ctx(e).compatible())
+                || (!ctx(e).compatible() && WriteGuardRules.serverSet(f));
+        // A reference to a row a filter may hide is null in an answer while its key is kept: a request that sends what
+        // it read back names none there, so the row is not demanded here.
+        boolean hiddenReference = f.isEntityRef() && e.mayBeHidden(f.coreItemType());
+        if (f.required()
+                && !mayBeLeftOut
+                && !hiddenReference
+                && !f.hasDsl("dto:jakarta.validation.constraints.NotNull")) {
             ctx(e).field(f).ensure(AnnoCode.of(VALIDATION, "NotNull"));
         }
         if (f.hasDsl("notblank") && !mayBeLeftOut) {
@@ -472,7 +481,12 @@ public class DtoBaseRules implements CodeRules {
         String[] maxBound = maxSize == null ? null : Bound.split(maxSize);
         // A collection that must hold a member is required as well: @Size lets a missing list
         // through, and the request then reached the entity's invariant (422) instead of 400.
-        if (!ctx(e).compatible() && f.isList() && !f.required() && minBound != null && atLeastOne(minBound[0])) {
+        if (!ctx(e).compatible()
+                && f.isList()
+                && !f.required()
+                && minBound != null
+                && atLeastOne(minBound[0])
+                && !io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.isUnstoredOfValue(e, f)) {
             ctx(e).field(f).ensure(minBound[1] == null
                     ? AnnoCode.of(VALIDATION, "NotNull")
                     : AnnoCode.raw(String.format(VALIDATION, "NotNull"), "@NotNull(message=%s)", RuleText.quote(minBound[1])));
@@ -531,22 +545,46 @@ public class DtoBaseRules implements CodeRules {
                 .qualified().val("message", message));
     }
 
-    /** Mirrors setJsonInfo: @JsonProperty, @JsonIgnore, @JsonSerialize. */
+    /** Mirrors setJsonInfo: @JsonProperty, @JsonIgnore, @JsonSerialize. The 3.0 output says what FieldAccess does. */
     @Rule(value = "dto-json", target = "dto", order = 25)
     void json(EntitySpec e, FieldSpec f) {
-        String jsonName = f.dslValueAny("jsonproperty", "json");
-        boolean readOnly = f.hasDslAny("readonly", "noinput") && !MembersByKey.namesTheMember(ctx(e), e, f);
-        boolean writeOnly = f.hasDslAny("writeonly", "nooutput")
-                // A password is written and never read back - clean output only.
-                || (!ctx(e).compatible() && f.hasDsl("password"));
-        // And what @view leaves out of the answers, the field says itself (JsonViews): the answers of a controller that
-        // names no view, a command, a sign-in, the export and GraphQL read it here.
-        java.util.Set<String> views = ctx(e).compatible() ? null : JsonViews.of(e, f);
-        if (views != null && !views.contains(JsonViews.READ)) {
-            writeOnly = true;
-            readOnly = false;
+        boolean namesTheMember = MembersByKey.namesTheMember(ctx(e), e, f);
+        if (ctx(e).compatible()) {
+            jsonAs2x(e, f, namesTheMember);
+        } else {
+            // What @view leaves out of the answers, the field says itself (JsonViews): the answers of a controller that
+            // names no view, a command, a sign-in, the export and GraphQL read it here.
+            FieldAccess access = FieldAccess.of(f, JsonViews.of(e, f));
+            (namesTheMember ? access.named() : access).writeOn(ctx(e), f);
         }
 
+        // The @JsonSerialize pair uses the 2.x constants verbatim, which means
+        // it never fires: JSON_SERIALIZE_USE is {"jsonSerialize.using"} while
+        // the annotation keys are stored lowercase, so the lookup misses. Kept
+        // in this shape so the compatibility mode emits exactly what 2.x emits.
+        // See DtoGapCoverageTest#jsonSerialize_isUnreachableIn2x.
+        String serialize = f.dslValueAny("jsonSerialize.using");
+        if (serialize != null) {
+            ctx(e).field(f)
+                    .add(AnnoCode.of("com.fasterxml.jackson.databind.annotation.JsonSerialize")
+                            .qualified()
+                            .valRaw("using", serialize));
+        }
+        // 2.x emits JsonSerialize for the deserialize setting too, and that
+        // lookup misses for the same reason.
+        String deserialize = f.dslValueAny("jsonDeserialize.using");
+        if (deserialize != null) {
+            ctx(e).field(f)
+                    .add(AnnoCode.of("com.fasterxml.jackson.databind.annotation.JsonSerialize")
+                            .qualified()
+                            .valRaw("using", deserialize));
+        }
+    }
+
+    private static void jsonAs2x(EntitySpec e, FieldSpec f, boolean namesTheMember) {
+        String jsonName = f.dslValueAny("jsonproperty", "json");
+        boolean readOnly = f.hasDslAny("readonly", "noinput") && !namesTheMember;
+        boolean writeOnly = f.hasDslAny("writeonly", "nooutput");
         if (jsonName != null || readOnly || writeOnly) {
             String line;
             if (!readOnly && !writeOnly) {
@@ -567,24 +605,16 @@ public class DtoBaseRules implements CodeRules {
         if (f.hasDslAny("jsonignore", "ignore")) {
             ctx(e).field(f).ensure(AnnoCode.of("com.fasterxml.jackson.annotation.JsonIgnore"));
         }
+    }
 
-        // The @JsonSerialize pair uses the 2.x constants verbatim, which means
-        // it never fires: JSON_SERIALIZE_USE is {"jsonSerialize.using"} while
-        // the annotation keys are stored lowercase, so the lookup misses. Kept
-        // in this shape so the compatibility mode emits exactly what 2.x emits.
-        // See DtoGapCoverageTest#jsonSerialize_isUnreachableIn2x.
-        String serialize = f.dslValueAny("jsonSerialize.using");
-        if (serialize != null) {
-            ctx(e).field(f).add(AnnoCode.of("com.fasterxml.jackson.databind.annotation.JsonSerialize")
-                    .qualified().valRaw("using", serialize));
-        }
-        // 2.x emits JsonSerialize for the deserialize setting too, and that
-        // lookup misses for the same reason.
-        String deserialize = f.dslValueAny("jsonDeserialize.using");
-        if (deserialize != null) {
-            ctx(e).field(f).add(AnnoCode.of("com.fasterxml.jackson.databind.annotation.JsonSerialize")
-                    .qualified().valRaw("using", deserialize));
-        }
+    /** A field the domain writes - a lifecycle's state, one a root guards: an answer shows it, and no request sets it. */
+    public static void writtenByTheDomain(EntitySpec e, FieldSpec f) {
+        FieldAccess.writtenByTheDomain(ctx(e), e, f);
+    }
+
+    /** The field's name in the JSON as its annotation has it, or null where it is the field's own. The 3.0 code. */
+    public static String jsonName(FieldSpec f) {
+        return FieldAccess.nameOf(f);
     }
 
     // ---- JsonView (setJsonViewInfo) ------------------------------------

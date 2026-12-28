@@ -36,6 +36,7 @@ abstract class Behavior {
 
     static final String STORE = System.getProperty("behavior.store");
     static final boolean LAYERED = "layered".equals(System.getProperty("behavior.architecture"));
+    static final boolean JAVA = !"kotlin".equals(System.getProperty("behavior.language"));
 
     static final Caller VISITOR = new Caller(null, null);
     static final Caller ADMIN = new Caller(1L, "ADMIN");
@@ -52,7 +53,7 @@ abstract class Behavior {
     private MockMvc mvc;
 
     @Autowired
-    private ObjectMapper json;
+    ObjectMapper json;
 
     @Autowired
     Stored stored;
@@ -216,7 +217,8 @@ abstract class Behavior {
      * blueprint-native-page is not in its combinations.
      */
     static void nativePagesAreAnswered() {
-        Assumptions.assumeTrue("jpa".equals(STORE), "a native query that answers a Page stops the build under mode: mybatis");
+        Assumptions.assumeTrue(
+                "jpa".equals(STORE), "a native query that answers a Page stops the build under mode: mybatis");
     }
 
     /**
@@ -265,6 +267,14 @@ abstract class Behavior {
     /** A key of several fields is JPA's: MyBatis and MongoDB stop the build (env guide, "Not yet written"). */
     static void keysOfSeveralFields() {
         Assumptions.assumeTrue("jpa".equals(STORE), "a key of several fields is written over JPA");
+    }
+
+    /**
+     * A row filter of the model ({@code @jpa:SQLRestriction}) is Hibernate's. Over MyBatis the application writes it into
+     * the mapper of the entity itself (annotation guide), and what a row naming a hidden one shows is the mapper's.
+     */
+    static void rowsAreHiddenByTheModel() {
+        Assumptions.assumeTrue("jpa".equals(STORE), "a row filter of the model is read by Hibernate");
     }
 
     /** {@code @snapshot} and {@code @invariant} are the domain model's: ddd and hexagonal. */

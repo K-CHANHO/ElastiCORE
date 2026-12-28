@@ -24,7 +24,7 @@ public final class SourceCode {
 
     SourceCode(EntitySpec entity) {
         this.entity = entity;
-        for (FieldSpec f : entity.fields()) {
+        for (FieldSpec f : entity.ownFields()) {
             fieldCodes.put(f.name(), new FieldCode(f));
         }
     }
@@ -32,6 +32,34 @@ public final class SourceCode {
     /** The code being built for the given field. */
     public FieldCode field(FieldSpec spec) {
         return fieldCodes.get(spec.name());
+    }
+
+    /**
+     * What the rules say of a field the class does not declare - one it takes over - as it would be written on it, with
+     * their imports. The field itself is not written.
+     */
+    public java.util.List<String> annotationsOf(FieldSpec spec, Runnable rules) {
+        FieldCode beside = new FieldCode(spec);
+        FieldCode before = fieldCodes.put(spec.name(), beside);
+        try {
+            rules.run();
+        } finally {
+            if (before == null) fieldCodes.remove(spec.name());
+            else fieldCodes.put(spec.name(), before);
+        }
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        for (AnnoCode anno : beside.annotations()) {
+            addImport(anno.getFqcn());
+            out.add(anno.render(nameStyle()));
+        }
+        return out;
+    }
+
+    /** Takes the annotations the test accepts, by their full names, off the field. */
+    public SourceCode removeFieldAnnotations(FieldSpec spec, java.util.function.Predicate<String> fqcn) {
+        FieldCode code = fieldCodes.get(spec.name());
+        if (code != null) code.annotations().removeIf(a -> a.getFqcn() != null && fqcn.test(a.getFqcn()));
+        return this;
     }
 
     /** Excludes the field from the generated source entirely. */
@@ -685,6 +713,9 @@ public final class SourceCode {
                 && (!excludedMethods.isEmpty() || unusedImportsDropped)) {
             rendered = withoutUnusedImports(rendered);
         }
+        if (templateSet != TemplateSet.COMPATIBLE && templateSet.syntax() != Syntax.TYPESCRIPT) {
+            rendered = HiddenPackages.shown(rendered, templateSet.syntax());
+        }
         // A package segment Kotlin reserves - the "in" of adapter.in.web,
         // the hexagon's own naming - has to be quoted in Kotlin source, or
         // not one file of the layer compiles.
@@ -872,6 +903,35 @@ public final class SourceCode {
     /** Whether a rule has declined the write-back for this DTO field. */
     public boolean isRefReadOnly(String dtoFieldName) {
         return readOnlyRefs.contains(dtoFieldName);
+    }
+
+    private final java.util.Set<String> onceRefs = new java.util.HashSet<String>();
+
+    /** States that a part of a value object a DTO field with @ref reads is written only where the row has none yet. */
+    public SourceCode refOnce(String dtoFieldName) {
+        onceRefs.add(dtoFieldName);
+        return this;
+    }
+
+    /** Whether a rule said the part is written only where the row has none yet. */
+    public boolean isRefOnce(String dtoFieldName) {
+        return onceRefs.contains(dtoFieldName);
+    }
+
+    // ---- what a request writes of the entity --------------------------------
+
+    private final java.util.Map<String, Boolean> taken = new java.util.HashMap<String, Boolean>();
+
+    /** States that the mapper writes this entity field from a DTO: when the row is made and, or not, when it changes. */
+    public SourceCode taken(String entityFieldName, boolean onUpdate) {
+        taken.put(entityFieldName, onUpdate);
+        return this;
+    }
+
+    /** Whether a request writes this entity field: any request, or one that changes a row there is. */
+    public boolean takes(String entityFieldName, boolean onUpdate) {
+        Boolean update = taken.get(entityFieldName);
+        return update != null && (update || !onUpdate);
     }
 
     private final java.util.Set<String> hiddenRefs = new java.util.HashSet<String>();
@@ -1135,6 +1195,12 @@ public final class SourceCode {
     }
 
     /** Removes a class-level annotation by type. */
+    /** Whether the class has an annotation whose full name starts so: "jakarta.persistence." for any of JPA's. */
+    public boolean hasClassAnnotation(String prefix) {
+        for (AnnoCode a : classAnnotations) if (a.getFqcn().startsWith(prefix)) return true;
+        return false;
+    }
+
     public SourceCode removeClassAnnotation(String fqcn) {
         java.util.Iterator<AnnoCode> it = classAnnotations.iterator();
         while (it.hasNext()) {

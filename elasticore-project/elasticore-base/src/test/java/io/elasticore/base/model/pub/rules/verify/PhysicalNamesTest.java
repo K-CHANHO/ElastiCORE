@@ -271,6 +271,7 @@ public class PhysicalNamesTest {
             "    fields:",
             "      memo: string(50)",
             "      home: Home @embedded(created)",
+            "      parent: CrmQuote @ManyToOne",
             "  CrmQuote:",
             "    meta: entity @root @editable @expose(20) @index(columnList=\"home_zip_code\")",
             "    fields:",
@@ -293,6 +294,11 @@ public class PhysicalNamesTest {
             assertTrue(entity.contains("columnList = \"hm_zip_cd\""), entity);
             String ddl = p.named("schema-h2.sql");
             assertTrue(ddl.contains("    hm_zip_cd VARCHAR(10)") && ddl.contains("    hm_crt_city VARCHAR(50)"), ddl);
+            // The relation's words and the key's column behind the prefix, as a relation of the entity has them.
+            assertTrue(
+                    entity.contains("name = \"parent\", joinColumns = {@JoinColumn(name = \"hm_prnt_quot_id\")}"),
+                    entity);
+            assertTrue(ddl.contains("    hm_prnt_quot_id BIGINT"), ddl);
         }
         // Two fields on one column, one of them inherited by the value.
         String twice = VALUES.replace(
@@ -301,6 +307,104 @@ public class PhysicalNamesTest {
                 .replace(" @index(columnList=\"home_zip_code\")", "");
         try (GeneratedProject p = GeneratedProject.of("layered", "java", "jpa", "3", "", twice)) {
             assertTrue(p.failures.toString().contains("are both the column zip_cd"), p.failures.toString());
+        }
+    }
+
+    @Test
+    @DisplayName(
+            "the table of a list of value objects is named as one of codes, its key apart from a field of the value")
+    public void theTableOfAListOfValues() throws Exception {
+        System.setProperty(DdlConfig.DATABASES, "h2");
+        naming(WORDS);
+        String list = VALUES.replace("home: Address @embedded(home)\n", "tags: List<Home>\n")
+                .replace(" @index(columnList=\"home_zip_code\")", "");
+        try (GeneratedProject p = GeneratedProject.ok("layered", "java", "jpa", "", list)) {
+            String entity = p.file("CrmQuote");
+            assertTrue(
+                    entity.contains(
+                            "@CollectionTable(name = \"cr_quot_tag\", joinColumns = {@JoinColumn(name = \"quot_id\")})"),
+                    entity);
+            String ddl = p.named("schema-h2.sql");
+            assertTrue(
+                    ddl.contains("CREATE TABLE cr_quot_tag (\n    quot_id BIGINT NOT NULL,\n    city VARCHAR(50)\n);"),
+                    ddl);
+        }
+        String both = list.replace("      city: string(50)\n", "      quoteId: long\n");
+        try (GeneratedProject p = GeneratedProject.ok("hexagonal", "kotlin", "jpa", "", both)) {
+            assertTrue(p.file("CrmQuote").contains("joinColumns = [JoinColumn(name = \"quot_quot_id\")])"));
+            String ddl = p.named("schema-h2.sql");
+            assertTrue(ddl.contains("    quot_quot_id BIGINT NOT NULL,\n    quot_id BIGINT\n);"), ddl);
+        }
+        // A table the DSL names itself, and a build without a dictionary: as they are said.
+        String own = list.replace("List<Home>", "List<Home> @jpa:CollectionTable(name=\"own_tags\")");
+        try (GeneratedProject p = GeneratedProject.ok("layered", "java", "jpa", "", own)) {
+            assertTrue(p.named("schema-h2.sql").contains("CREATE TABLE own_tags ("), p.named("schema-h2.sql"));
+        }
+        unset();
+        try (GeneratedProject p = GeneratedProject.ok("layered", "java", "jpa", "", list)) {
+            assertFalse(p.file("CrmQuote").contains("CollectionTable"), p.file("CrmQuote"));
+        }
+    }
+
+    @Test
+    @DisplayName(
+            "JPA: the join table of a list of references in a value is named where the value is, by the dictionary")
+    public void theJoinTableOfAValuesList() throws Exception {
+        System.setProperty(DdlConfig.DATABASES, "h2");
+        naming(WORDS);
+        String list = VALUES.replace(
+                                "      city: string(50)\n",
+                                "      city: string(50)\n      tags: List<Tag> @ManyToMany\n")
+                        .replace(" @index(columnList=\"home_zip_code\")", "")
+                + "  Tag:\n    meta: entity @root @dto\n    fields:\n      tagId: long @id @sequence\n";
+        String field = "      home: Address @embedded(home)\n";
+        assertTrue(list.contains(field), list);
+        try (GeneratedProject p = GeneratedProject.ok("layered", "java", "jpa", "", list)) {
+            String named =
+                    "joinTable = @JoinTable(name = \"cr_quot_tag\", joinColumns = {@JoinColumn(name = \"quot_id\")},"
+                            + " inverseJoinColumns = {@JoinColumn(name = \"tag_id\")})";
+            assertTrue(p.file("CrmQuote").contains(named), p.file("CrmQuote"));
+            assertTrue(p.named("schema-h2.sql")
+                    .contains("CREATE TABLE cr_quot_tag (\n    quot_id BIGINT NOT NULL,\n    tag_id"));
+        }
+        // Beside the entity's own list the prefixes are in the name, as in a column.
+        String own = list.replace(field, field + "      tags: List<Tag> @ManyToMany\n");
+        try (GeneratedProject p = GeneratedProject.ok("hexagonal", "kotlin", "jpa", "", own)) {
+            String ddl = p.named("schema-h2.sql");
+            assertTrue(ddl.contains("CREATE TABLE cr_quot_tag ("), ddl);
+            assertTrue(ddl.contains("CREATE TABLE cr_quot_hm_crt_tag ("), ddl);
+        }
+    }
+
+    @Test
+    @DisplayName("JPA: a list of plain values has a table and columns by the dictionary, as one of value objects")
+    public void theTableOfAListOfPlainValues() throws Exception {
+        System.setProperty(DdlConfig.DATABASES, "h2");
+        naming(WORDS);
+        String list = VALUES.replace(
+                        "home: Address @embedded(home)\n",
+                        "tags: List<String> @jpa:ElementCollection\n      roles: List<String>\n")
+                .replace(" @index(columnList=\"home_zip_code\")", "");
+        for (String language : new String[] {"java", "kotlin"}) {
+            try (GeneratedProject p = GeneratedProject.ok("hexagonal", language, "jpa", "", list)) {
+                String entity = p.file("CrmQuote");
+                assertTrue(entity.contains("@CollectionTable(name = \"cr_quot_tag\", joinColumns = "), entity);
+                assertTrue(entity.contains("JoinColumn(name = \"quot_id\")"), entity);
+                assertEquals(2, entity.split("@CollectionTable", -1).length, entity);
+                String ddl = p.named("schema-h2.sql");
+                assertTrue(ddl.contains("CREATE TABLE cr_quot_tag (\n    quot_id BIGINT NOT NULL,\n    tag"), ddl);
+                assertFalse(ddl.contains("crm_quote"), ddl);
+            }
+        }
+        // One the DSL names itself, and a build without a dictionary.
+        String own = list.replace(
+                "@jpa:ElementCollection", "@jpa:ElementCollection @jpa:CollectionTable(name=\"own_tags\")");
+        try (GeneratedProject p = GeneratedProject.ok("layered", "java", "jpa", "", own)) {
+            assertTrue(p.named("schema-h2.sql").contains("CREATE TABLE own_tags ("), p.named("schema-h2.sql"));
+        }
+        unset();
+        try (GeneratedProject p = GeneratedProject.ok("layered", "java", "jpa", "", list)) {
+            assertFalse(p.file("CrmQuote").contains("CollectionTable"), p.file("CrmQuote"));
         }
     }
 
@@ -352,6 +456,13 @@ public class PhysicalNamesTest {
                             + " inverseJoinColumns = [JoinColumn(name = \"tag_id\")])"),
                     entity);
             assertTrue(entity.contains("joinColumns = [JoinColumn(name = \"quot_id\")])"), entity);
+        }
+        // The table of a list of codes the DSL names itself.
+        String own = APART.replace("List<UserRole>", "List<UserRole> @jpa:CollectionTable(name=\"own_roles\")");
+        try (GeneratedProject p = GeneratedProject.ok("layered", "java", "jpa", "", own)) {
+            assertEquals(2, p.file("CrmQuote").split("@CollectionTable", -1).length, p.file("CrmQuote"));
+            String ddl = p.named("schema-h2.sql");
+            assertTrue(ddl.contains("CREATE TABLE own_roles (") && !ddl.contains("cr_quot_role"), ddl);
         }
     }
 
@@ -795,6 +906,41 @@ public class PhysicalNamesTest {
                             at(5) + "[crm] Line.roles: the table of a collection of an @abstract class keeps the names"
                                     + " JPA gives it and its columns, not the dictionary's"),
                     p.log);
+        }
+    }
+
+    @Test
+    @DisplayName(
+            "of an @abstract class above a value object the dictionary names the lists of references, and the build says the others")
+    public void theCollectionsAboveAValue() throws Exception {
+        naming(WORDS);
+        System.setProperty(DdlConfig.DATABASES, "h2");
+        String model = "entity:\n  Line:\n    meta: entity @abstract\n    fields:\n      roles: List<UserRole>\n"
+                + "      tags: List<Tag> @ManyToMany\n"
+                + "  Tag:\n    meta: entity @root\n    fields:\n      tagId: long @id @sequence\n"
+                + "  Place:\n    meta: entity @embeddable @extend(Line)\n    fields:\n      city: string(20)\n"
+                + "  Product:\n    meta: entity @root @expose(20) @access(*=public)\n    fields:\n"
+                + "      productId: long @id @sequence\n      home: Place @embedded(home)\n%s" + ENUM;
+        String above =
+                "Line.%s: the table of a collection of an @abstract class keeps the names JPA gives it and its columns,"
+                        + " not the dictionary's - declare the collection on the ";
+        String tags = String.format(above, "tags");
+        String roles = String.format(above, "roles");
+        try (GeneratedProject p = GeneratedProject.ok("hexagonal", "java", "jpa", "", String.format(model, ""))) {
+            assertTrue(p.log.contains(roles + "entity that holds the value where they matter"), p.log);
+            assertFalse(p.log.contains(tags), p.log);
+            String ddl = p.named("schema-h2.sql");
+            assertTrue(
+                    ddl.replaceAll("\\s+", " ")
+                            .contains("CREATE TABLE cr_prdt_tag ( prdt_id BIGINT NOT NULL, tag_id BIGINT NOT NULL )"),
+                    ddl);
+        }
+        // An entity that takes them over too has a table of its own for each.
+        String policy =
+                "  Policy:\n    meta: entity @root @extend(Line)\n    fields:\n      policyId: long @id @sequence\n";
+        try (GeneratedProject p = GeneratedProject.ok("hexagonal", "java", "jpa", "", String.format(model, policy))) {
+            for (String list : new String[] {tags, roles})
+                assertTrue(p.log.contains(list + "entities that extend it where they matter"), p.log);
         }
     }
 

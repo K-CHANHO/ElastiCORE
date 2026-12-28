@@ -15,9 +15,10 @@ import io.elasticore.base.model.entity.EntityAnnotation;
 import io.elasticore.base.model.entity.Field;
 import io.elasticore.base.model.pub.rules.ModelCheck;
 import io.elasticore.base.model.pub.rules.SourceCode;
+import io.elasticore.base.model.pub.rules.base.FieldAccess;
 import io.elasticore.base.model.pub.rules.base.JsonViews;
 import io.elasticore.base.model.pub.rules.base.MaskedFields;
-import io.elasticore.base.model.pub.rules.base.ServiceAccessRules;
+import io.elasticore.base.model.pub.rules.base.ReferenceInValue;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -63,9 +64,6 @@ final class GuardMarks {
 
     /** What keeps a value out of every answer. */
     private static final String[] WRITE_ONLY = {"password", "writeonly", "nooutput"};
-
-    /** What leaves a value out of the JSON, both ways. */
-    private static final String[] IGNORED = {"jsonignore", "ignore"};
 
     private static final Pattern COMMAS = Pattern.compile(",");
 
@@ -247,26 +245,31 @@ final class GuardMarks {
 
     /**
      * A value object is written with the entity that holds it, whose service hashes and checks its own fields. And a
-     * DTO carries it as it is: a row it refers to is answered as the entity, past what that entity's DTO and service
-     * keep back.
+     * DTO carries it as it is: of a row it refers to an answer has the key and the plain fields (ReferenceInValue), so
+     * the key has to be one an answer shows.
      */
     private static void valueObject(Entity entity, ECoreModel carriedIn) {
         ListMap<String, Field> fields = entity.getAllFieldListMap();
         if (fields == null) return;
         for (Field f : fields.getList()) {
             Entity row = carriedIn == null ? null : rowOf(f, carriedIn);
-            if (row != null && !row.getMetaInfo().hasMetaAnnotation("embeddable") && keepsBack(row)) {
+            String key = row == null || row.getMetaInfo().hasMetaAnnotation("embeddable")
+                    ? null
+                    : ReferenceInValue.keyKeptBack(entity, f.getName(), row);
+            if (key != null) {
                 String name = row.getIdentity().getName();
-                ModelCheck.fail(String.format(
-                        "%s: a DTO carries a value object whole, and with it the %s it refers to, past what %s keeps back"
-                                + " (@access, @owner, @password, @writeonly). Put the reference on the entity that holds"
-                                + " the value object.",
+                String said = String.format(
+                        "%s: a DTO carries a value object whole, and says which %s it refers to by its key - and no answer"
+                                + " shows %s.%s as it is. Put the reference on the entity that holds the value object.",
                         at(
                                 entity.getIdentity().getDomainId(),
                                 entity.getIdentity().getName(),
                                 f),
                         name,
-                        name));
+                        name,
+                        key);
+                if (ReferenceInValue.isARow(row, key)) SourceCode.dslWarnOnce(said);
+                else ModelCheck.fail(said);
             }
             boolean password = f.hasAnnotation("password");
             if (!password && !adminOnly(f)) continue;
@@ -290,15 +293,13 @@ final class GuardMarks {
                 model);
     }
 
-    /** Whether an entity says who may read or write it, or has a value no answer shows. */
-    private static boolean keepsBack(Entity row) {
-        if (ServiceAccessRules.guarded(row)) return true;
-        ListMap<String, Field> fields = row.getAllFieldListMap();
-        if (fields == null) return false;
-        for (Field f : fields.getList()) {
-            if (marked(f)) return true;
+    /** The name of the identity field the entity holds a relation by (IdReferences), or null. */
+    static String identityOf(Entity entity, Field relation) {
+        ListMap<String, Field> all = entity.getAllFieldListMap();
+        for (Field f : all.getList()) {
+            if (relation.getName().equals(f.getAnnotationValue("idof"))) return f.getName();
         }
-        return false;
+        return null;
     }
 
     private static void dto(DataTransfer dto, ECoreModel model) {
@@ -327,11 +328,15 @@ final class GuardMarks {
             String at = at(dto.getIdentity().getDomainId(), name, f);
             fieldAccess(f, at);
             Field stored = null;
+            Field relation = null;
+            Entity holder = null;
             boolean related = false;
             String of = null;
             for (Entity entity : entities) {
+                holder = entity;
                 Field read = through(entity, f, model);
                 related = read != null;
+                relation = related && read.hasAnnotation("id", "pk") ? through(entity, f, 1, model) : null;
                 stored = related ? read : entityField(entity, f.getName());
                 of = related
                         ? f.getAnnotationValue("ref").trim()
@@ -355,23 +360,29 @@ final class GuardMarks {
             if (related) {
                 // Read through a relation: written only, whichever mark says so.
                 if (!marked(f) && marked(stored)) mark(f, "writeonly");
-                continue;
+                if (relation == null) continue;
+                // Held by an identity, the relation has that in the DTO in place of a key the DTO names otherwise.
+                String identity = identityOf(holder, relation);
+                if (identity != null && !identity.equals(f.getName())) continue;
+                // Its key says which row that is: it stands for the relation, by whatever name.
+                stored = relation;
+                of = of.substring(0, of.lastIndexOf('.'));
             }
             if (answers) {
-                masked(f, stored);
-                if (stored.hasAnnotation(IGNORED)
-                        && !marked(stored)
-                        && !SortablePaths.hidden(f, JsonViews.mode(dto, model))) {
+                if (!related) masked(f, stored);
+                String by = marked(stored) ? null : FieldAccess.leftOutBy(stored);
+                if (by != null && !SortablePaths.hidden(f, JsonViews.mode(dto, model))) {
                     SourceCode.dslWarnOnce(String.format(
-                            "%s shows a value %s leaves out of the JSON (@jsonignore): a field the DTO declares again is its"
+                            "%s shows a value %s leaves out of the JSON (%s): a field the DTO declares again is its"
                                     + " own. @writeonly on it hides it in the answers and still reads it; @jsonignore leaves"
                                     + " it out of both.",
-                            at, of));
+                            at, of, by));
                 }
             }
             for (String m : WRITE_ONLY) {
                 if (stored.hasAnnotation(m) && !f.hasAnnotation(m)) mark(f, m);
             }
+            if (related) continue;
             if (adminOnly(stored) && !f.hasAnnotation("access")) {
                 f.getAnnotationMap().put("access", Annotation.create("access", "admin"));
             }
@@ -410,6 +421,11 @@ final class GuardMarks {
 
     /** The field a dotted @ref reads: its first part a relation of the entity, as the 3.0 mapper reads it. */
     private static Field through(Entity entity, Field f, ECoreModel model) {
+        return through(entity, f, 0, model);
+    }
+
+    /** The same, so many steps before the last. */
+    private static Field through(Entity entity, Field f, int before, ECoreModel model) {
         String ref = f.getAnnotationValue("ref");
         if (ref == null || ref.indexOf('.') < 0) return null;
         String[] path = DOTS.split(ref.trim(), -1);
@@ -420,7 +436,7 @@ final class GuardMarks {
             if (read == null && i == 0 && !part.isEmpty()) {
                 read = entityField(at, Character.toLowerCase(part.charAt(0)) + part.substring(1));
             }
-            if (read == null || i == path.length - 1) return read;
+            if (read == null || i == path.length - 1 - before) return read;
             at = rowOf(read, model);
         }
         return null;

@@ -49,17 +49,26 @@ public final class MyBatisSql {
      *
      * The parent is the entity's related spec of that name, which the runner
      * hands over; without it only the entity's own fields are known.
+     *
+     * Without those the row does not have (@transient).
      */
     public static List<FieldSpec> fields(EntitySpec e) {
+        List<FieldSpec> all = withParents(e);
+        List<FieldSpec> out = new ArrayList<FieldSpec>();
+        for (FieldSpec f : all) if (!f.isTransient()) out.add(f);
+        return out.size() == all.size() ? all : out;
+    }
+
+    private static List<FieldSpec> withParents(EntitySpec e) {
         EntitySpec parent = abstractParent(e);
-        if (parent == null) return e.fields();
+        if (parent == null) return e.ownFields();
         List<FieldSpec> out = new ArrayList<FieldSpec>();
         java.util.Set<String> own = new java.util.HashSet<String>();
-        for (FieldSpec f : e.fields()) own.add(f.name());
-        for (FieldSpec f : fields(parent)) {
+        for (FieldSpec f : e.ownFields()) own.add(f.name());
+        for (FieldSpec f : withParents(parent)) {
             if (!own.contains(f.name())) out.add(f);
         }
-        out.addAll(e.fields());
+        out.addAll(e.ownFields());
         return out;
     }
 
@@ -135,8 +144,7 @@ public final class MyBatisSql {
 
     /** A field whose value lies in one column of the row: neither a collection, a relation nor an embedded value. */
     public static boolean isValue(EntitySpec e, FieldSpec f) {
-        return !f.isList() && !f.isEntityRef() && !f.hasDsl("formula") && !f.hasDsl("transient")
-                && !isEmbedded(e, f);
+        return !f.isList() && !f.isEntityRef() && !f.hasDsl("formula") && !f.isTransient() && !isEmbedded(e, f);
     }
 
     /** A to-one relation the row holds the key of. */
@@ -252,13 +260,51 @@ public final class MyBatisSql {
         if (type == null) return out;
         String prefix = f.dslValueAny("embedded.prefix", "embedded");
         for (FieldSpec p : fields(type)) {
-            if (p.hasDsl("formula") || p.hasDsl("transient")) continue;
+            if (p.hasDsl("formula") || isUnstoredFromAbove(type, p)) continue;
             String column = prefix != null && !prefix.isEmpty()
                     ? springName(prefix + "_" + p.raw().getEmbeddedColumn())
                     : column(p);
             out.add(new Part(p, column));
         }
         return out;
+    }
+
+    private static boolean isReference(EntitySpec value, FieldSpec p) {
+        return p.isEntityRef() && !p.isList() && !isEmbedded(value, p);
+    }
+
+    /**
+     * The same, asked of the value's class or of its DTO, whose fields are named by their DTOs. A value another one
+     * extends asks it of its own field too: what its class says of the field, the other one inherits.
+     */
+    public static boolean isUnstoredOfValue(EntitySpec value, FieldSpec p) {
+        return applies(value)
+                && value.isEmbeddableType(value.getName())
+                && (p.isList() || isTypeless(value, p))
+                && (!isDeclaredBy(value, p) || value.isAboveValue());
+    }
+
+    private static boolean isDeclaredBy(EntitySpec value, FieldSpec p) {
+        return value.getName().equals(p.declaringName());
+    }
+
+    private static boolean isTypeless(EntitySpec e, FieldSpec p) {
+        return !isEnum(e, p) && "OTHER".equals(jdbcType(e, p));
+    }
+
+    /** Whether a value object has such a reference from a class it extends. */
+    public static boolean isReferenceFromAbove(EntitySpec value, FieldSpec p) {
+        return isReference(value, p) && isUnstoredFromAbove(value, p);
+    }
+
+    /**
+     * Whether a value object has from a class it extends - an audit base entities have too - what its columns cannot
+     * hold: a reference, a collection, another value, a type without a JDBC one. It was never stored, without a word, so the model goes on
+     * building and is told; one the value declares itself is refused.
+     */
+    private static boolean isUnstoredFromAbove(EntitySpec value, FieldSpec p) {
+        if (!p.isList() && !isEmbedded(value, p) && !p.isEntityRef() && !isTypeless(value, p)) return false;
+        return !isDeclaredBy(value, p);
     }
 
     /** What an embedded value holds that its columns cannot: another embedded value, a relation, a collection. */
@@ -277,10 +323,25 @@ public final class MyBatisSql {
                     + ", which is no value object (@embeddable) and not @abstract");
         }
         for (FieldSpec p : fields(type)) {
-            if (p.hasDsl("formula") || p.hasDsl("transient")) continue;
-            if (p.isList() || isEmbedded(e, p) || p.isEntityRef()) {
+            if (p.hasDsl("formula")) continue;
+            if (isUnstoredFromAbove(type, p)) {
+                io.elasticore.base.model.pub.rules.SourceCode.dslWarnOnce(String.format(
+                        "[%s] %s.%s: mode: mybatis does not store %s, which the value object %s takes from a class above:"
+                                + " it has no column. %s.",
+                        e.domainClassName(),
+                        e.getName(),
+                        f.name(),
+                        p.name(),
+                        type.getName(),
+                        isTypeless(type, p) && !p.isList() && !p.isEntityRef() && !isEmbedded(type, p)
+                                ? "Declare it with a type MyBatis stores, not " + p.typeName()
+                                : "Put it on the entity that holds the value, " + e.getName()));
+            } else if (isReference(type, p)) {
+                out.add(f.name() + "." + p.name() + ": an embedded value holds only values (put the reference on "
+                        + e.getName() + ", the entity that holds the value)");
+            } else if (p.isList() || isEmbedded(e, p) || p.isEntityRef()) {
                 out.add(f.name() + "." + p.name() + ": an embedded value holds only values");
-            } else if (!isEnum(e, p) && "OTHER".equals(jdbcType(e, p))) {
+            } else if (isTypeless(e, p)) {
                 out.add(f.name() + "." + p.name() + ": type " + p.typeName());
             }
         }

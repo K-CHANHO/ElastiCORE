@@ -814,7 +814,7 @@ final class ContractTestSource {
             if (d != null) {
                 EntitySpec made = SpecFactory.fromDto(d, m, m.getInternalDomainName());
                 // A list left out for the @access of its rows is in no request: nothing to send, nothing to check.
-                made.fields().removeIf(f -> ServiceAccessRules.listLeftOut(made, f));
+                made.ownFields().removeIf(f -> ServiceAccessRules.listLeftOut(made, f));
                 found = made;
             }
         }
@@ -881,9 +881,9 @@ final class ContractTestSource {
         return dot >= 0 ? t.substring(dot + 1) : t;
     }
 
-    /** What the request names the field by: @json / @jsonproperty, or its name. */
+    /** What the request names the field by: @json / @jsonproperty, a native @JsonProperty's name, or its own. */
     private static String json(FieldSpec f) {
-        String named = f.dslValueAny("jsonproperty", "json");
+        String named = io.elasticore.base.model.pub.rules.base.DtoBaseRules.jsonName(f);
         if (named != null) {
             String n = named.trim();
             if (n.length() >= 2 && (n.charAt(0) == '"' || n.charAt(0) == '\'')) n = n.substring(1, n.length() - 1);
@@ -1326,7 +1326,7 @@ final class ContractTestSource {
 
         /** Whether @view keeps a field a request may write out of a create, an update or the answers (JsonViews). */
         private boolean narrowed(EntitySpec dto) {
-            for (FieldSpec f : dto.fields()) {
+            for (FieldSpec f : dto.ownFields()) {
                 if (f.hasDslAny("id", "pk", "writeonly", "nooutput", "password") || !writable(e, f)) continue;
                 java.util.Set<String> views = io.elasticore.base.model.pub.rules.base.JsonViews.of(dto, f);
                 if (views != null && views.size() < 3) return true;
@@ -1399,7 +1399,7 @@ final class ContractTestSource {
 
         private boolean declaresAnything(EntitySpec e) {
             if (!e.stateMachines().isEmpty() || e.hasMeta("invariant") || ControllerBaseRules.exports(e)) return true;
-            for (FieldSpec f : e.fields()) {
+            for (FieldSpec f : e.allFields()) {
                 if (f.required()
                         || f.validationMaxLength() >= 0
                         || f.hasDslAny(
@@ -1592,7 +1592,7 @@ final class ContractTestSource {
             List<String[]> out = new ArrayList<String[]>();
             FieldSpec pk = target.servedKey().size() == 1 ? target.servedKey().get(0) : null;
             Set<String> derivedThrough = derivedThrough(target);
-            for (FieldSpec f : targetDto.fields()) {
+            for (FieldSpec f : targetDto.ownFields()) {
                 if (removedKey(targetDto, f)) continue;
                 boolean isKey = pk != null && f.name().equals(pk.name());
                 String ref = reference(f);
@@ -1620,6 +1620,16 @@ final class ContractTestSource {
                     String keyName = ref.substring(dot + 1);
                     if (keyName.isEmpty() && other.served())
                         keyName = other.servedKey().get(0).name();
+                    // A row named by several fields together: none is made here for one.
+                    if (other.served()
+                            && other.servedKey().size() > 1
+                            && field(other, keyName) != null
+                            && field(other, keyName).hasDsl("id")) {
+                        if (!needed) continue;
+                        into.problem = relation.name() + " names a " + other.getName() + " by "
+                                + other.servedKey().size() + " fields together";
+                        return out;
+                    }
                     // itemName @ref(item.name) shows the row; only its key sets the reference.
                     if (!other.served()
                             || !keyName.equals(other.servedKey().get(0).name())) continue;
@@ -1659,7 +1669,7 @@ final class ContractTestSource {
         /** The references a @snapshot or @compute of the entity reads through: item for @snapshot(item.unitCost). */
         private Set<String> derivedThrough(EntitySpec target) {
             Set<String> out = new java.util.HashSet<String>();
-            for (FieldSpec f : target.fields()) {
+            for (FieldSpec f : target.allFields()) {
                 for (String key : new String[] {"snapshot", "compute"}) {
                     String v = f.dslValue(key);
                     if (v == null) continue;
@@ -2087,7 +2097,7 @@ final class ContractTestSource {
             String pathConstant = constant(e);
             FieldSpec pk = e.servedKey().size() == 1 ? e.servedKey().get(0) : null;
             int before = tests.size();
-            for (FieldSpec f : dto.fields()) {
+            for (FieldSpec f : dto.ownFields()) {
                 if (removedKey(dto, f)) continue;
                 String ref = reference(f);
                 if (ref == null && !writable(e, f)) continue;
@@ -3195,7 +3205,7 @@ final class ContractTestSource {
         void privacy() {
             Map<String, MaskedFields.Masked> maskOf = new HashMap<String, MaskedFields.Masked>();
             for (MaskedFields.Masked m : MaskedFields.of(e)) maskOf.put(m.field(), m);
-            for (FieldSpec f : dto.fields()) {
+            for (FieldSpec f : dto.ownFields()) {
                 FieldSpec declared = field(e, f.name());
                 MaskedFields.Masked maskType = maskOf.get(f.name());
                 boolean encrypted = declared != null && declared.hasDsl(EncryptRules.ENCRYPT) && f.isStringType();
@@ -3617,12 +3627,8 @@ final class ContractTestSource {
         private String storedCall(FieldSpec f, FieldSpec declared) {
             storageProblem = null;
             boolean own = false;
-            for (FieldSpec x : e.fields()) own |= x.name().equals(f.name());
             // A plain @abstract parent's fields are columns of the entity's own table.
-            EntitySpec parent = s.mongo ? null : MyBatisSql.abstractParent(e);
-            if (parent != null) {
-                for (FieldSpec x : parent.fields()) own |= x.name().equals(f.name());
-            }
+            for (FieldSpec x : e.rowFields()) own |= x.name().equals(f.name());
             if (declared == null || !own) {
                 storageProblem = "it is inherited, and the generator does not name the table it is kept in";
                 return null;
@@ -3786,7 +3792,7 @@ final class ContractTestSource {
             Set<String> masked = new java.util.HashSet<String>();
             for (MaskedFields.Masked m : MaskedFields.of(e)) masked.add(m.field());
             FieldSpec pk = e.servedKey().get(0);
-            for (FieldSpec f : dto.fields()) {
+            for (FieldSpec f : dto.ownFields()) {
                 FieldSpec declared = field(e, f.name());
                 if (declared == null
                         || !f.isStringType()
@@ -4689,7 +4695,7 @@ final class ContractTestSource {
     static String signInRowHint(EntitySpec p, Lang lang, String support) {
         String login = ServiceAccessRules.loginField(p);
         String password = null;
-        for (FieldSpec f : p.fields()) {
+        for (FieldSpec f : p.ownFields()) {
             if (f.hasDsl("password")) password = f.name();
         }
         return " - to sign callers in, write " + signInRowSignature(lang.kotlin) + " in " + support + ": "
@@ -4763,7 +4769,7 @@ final class ContractTestSource {
     /** Whether the generated sign-in of the entity takes a login and a password a caller's row can be read for. */
     private static boolean signsInWith(EntitySpec p) {
         if (p.servedKey().size() != 1 || ServiceAccessRules.loginField(p) == null) return false;
-        for (FieldSpec f : p.fields()) {
+        for (FieldSpec f : p.ownFields()) {
             if (f.hasDsl("password")) return true;
         }
         return false;
@@ -4776,7 +4782,7 @@ final class ContractTestSource {
         out.path = path(p);
         out.constant = "PRINCIPAL";
         out.login = ServiceAccessRules.loginField(p);
-        for (FieldSpec f : p.fields()) {
+        for (FieldSpec f : p.ownFields()) {
             if (f.hasDsl("password")) out.password = f.name();
         }
         FieldSpec role = ServiceAccessRules.roleField(p);
@@ -4878,7 +4884,7 @@ final class ContractTestSource {
         String login = ServiceAccessRules.loginField(p);
         String password = null;
         FieldSpec loginField = null;
-        for (FieldSpec f : p.fields()) {
+        for (FieldSpec f : p.ownFields()) {
             if (f.hasDsl("password")) password = f.name();
             if (f.name().equals(login)) loginField = f;
         }

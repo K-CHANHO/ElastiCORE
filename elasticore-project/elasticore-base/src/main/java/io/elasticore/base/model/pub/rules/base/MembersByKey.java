@@ -201,8 +201,7 @@ public final class MembersByKey {
         for (FieldSpec d : root.dtoFields()) {
             String ref = d.dslValue("ref");
             boolean says = d.name().equals(reference[4])
-                    || (ref != null
-                            && ref.endsWith("." + key)
+                    || (MapperBaseRules.readsTheKey(ref, key)
                             && reference[1].equals(MapperBaseRules.refRelation(root, d, false)));
             if (!says || !d.isBaseType() || c.isSystemManaged(d.name())) continue;
             io.elasticore.base.model.pub.rules.ErrorCatalog.record(code, reference[2] + " {0} does not exist");
@@ -270,7 +269,7 @@ public final class MembersByKey {
 
     /** Whether the DTO being read carries the member: not one taken out of it (lines: --), or left out for its @access. */
     private static boolean sends(EntitySpec e, String member, boolean list) {
-        for (FieldSpec f : e.fields()) {
+        for (FieldSpec f : e.ownFields()) {
             if (f.name().equals(member) && f.isList() == list) return ServiceAccessRules.nestedIsVisible(e, f);
         }
         return false;
@@ -349,6 +348,11 @@ public final class MembersByKey {
 
     /** The key fields of an entity of the model, inherited ones too; empty where one of them is a relation. */
     public static List<FieldSpec> keyOf(EntitySpec e, String entityName) {
+        return keyOf(e, entityName, false);
+    }
+
+    /** The same, and with enumerations also of a key that is one or has one. */
+    static List<FieldSpec> keyOf(EntitySpec e, String entityName, boolean enumerations) {
         ECoreModelContext model = BaseECoreModelContext.getContext();
         Entity entity = model == null ? null : model.findModelComponent(entityName, Entity.class);
         ListMap<String, Field> fields = entity == null ? null : entity.getAllFieldListMap();
@@ -356,9 +360,22 @@ public final class MembersByKey {
         if (fields == null) return key;
         for (Field f : fields.getList()) {
             if (!f.hasAnnotation("id") && !f.hasAnnotation("pk")) continue;
-            if (!f.getTypeInfo().isBaseType()) return new ArrayList<FieldSpec>();
-            key.add(e.specOf(f));
+            FieldSpec one = e.specOf(f);
+            if (!f.getTypeInfo().isBaseType() && !(enumerations && e.isKnownEnum(one.typeName())))
+                return new ArrayList<FieldSpec>();
+            key.add(one);
         }
+        return key;
+    }
+
+    /** The key fields of an entity whatever they are, an enumeration or a relation too (keyOf: of plain values alone). */
+    static List<FieldSpec> keyFields(EntitySpec e, String entityName) {
+        List<FieldSpec> key = new ArrayList<FieldSpec>();
+        ECoreModelContext model = BaseECoreModelContext.getContext();
+        Entity entity = model == null ? null : model.findModelComponent(entityName, Entity.class);
+        ListMap<String, Field> fields = entity == null ? null : entity.getAllFieldListMap();
+        if (fields == null) return key;
+        for (Field f : fields.getList()) if (f.hasAnnotation("id", "pk")) key.add(e.specOf(f));
         return key;
     }
 
@@ -376,7 +393,7 @@ public final class MembersByKey {
      * inserted first, as a member is, so the save's merge does not reach the row that has its key.
      */
     public static boolean cascadesToAGivenKey(EntitySpec e) {
-        for (FieldSpec f : e.allFields().isEmpty() ? e.fields() : e.allFields()) {
+        for (FieldSpec f : e.allFields()) {
             if (f.isList() || !f.hasDsl("onetoone") || !savedThrough(f)) continue;
             if (given(keyOf(e, f.coreItemType()))) return true;
         }
@@ -495,7 +512,7 @@ public final class MembersByKey {
     /** The key fields of the member, inherited ones too. */
     private static List<FieldSpec> keyOf(EntitySpec e) {
         List<FieldSpec> key = new ArrayList<FieldSpec>();
-        for (FieldSpec f : e.allFields().isEmpty() ? e.fields() : e.allFields()) {
+        for (FieldSpec f : e.allFields()) {
             if (f.hasDslAny("id", "pk")) key.add(f);
         }
         return key;

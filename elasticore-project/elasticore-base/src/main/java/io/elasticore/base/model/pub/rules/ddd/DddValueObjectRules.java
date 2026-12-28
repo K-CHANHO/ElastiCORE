@@ -9,8 +9,10 @@ import io.elasticore.base.model.pub.rules.Rule;
 import io.elasticore.base.model.pub.rules.SourceCode;
 import io.elasticore.base.model.pub.rules.Syntax;
 import io.elasticore.base.model.pub.rules.ValuePart;
+import io.elasticore.base.model.pub.rules.base.HiddenReference;
 import io.elasticore.base.model.pub.rules.base.MapperBaseRules;
 import io.elasticore.base.model.pub.rules.base.RuleText;
+import io.elasticore.base.model.pub.rules.mybatis.MyBatisSql;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -39,24 +41,38 @@ import static io.elasticore.base.model.pub.rules.Ctx.ctx;
  */
 public class DddValueObjectRules implements CodeRules, io.elasticore.base.model.pub.rules.ImmutableValueObjects {
 
+    private static final String HIDDEN_ROWS = "io.elasticore.springboot3.entity.HiddenRows";
+
     /**
      * What it says to the mapper, by running for it: a value object has no setters, so its DTO is made into one by the
      * constructor (MapperBaseRules.makeWhole). A reference in it is set by its key alone, after the value is made - by
-     * a setter there is none of - so its DTO cannot send one.
+     * a setter there is none of - so its DTO cannot send one. MyBatis stores none either (MyBatisSql.unsupportedParts):
+     * without @dto it refuses the value's own as well, so that is no way out there.
      */
     @Rule(value = MapperBaseRules.MADE_WHOLE, target = "mapper", order = 5)
     void madeWhole(EntitySpec e) {
         if (!e.isEmbeddableType(e.getName())) return;
+        boolean mybatis = MyBatisSql.applies(e);
+        String relation = null;
         for (FieldSpec f : e.dtoFields()) {
-            String relation = f.dslValue("ref") == null ? null : MapperBaseRules.refRelation(e, f, false);
-            if (relation == null) continue;
-            ModelCheck.fail(String.format(
-                    "[%s] %s.%s: %s refers to another entity, and a value object of ddd and hexagonal is made whole from"
-                            + " its DTO, which cannot set a reference - put the reference on the entity that holds the"
-                            + " value, or leave @dto off %s: the DTOs carry the value itself",
-                    e.domainClassName(), e.getName(), relation, e.dtoClassName(), e.getName()));
-            return;
+            if (relation == null && f.dslValue("ref") != null) relation = MapperBaseRules.refRelation(e, f, false);
         }
+        // One of a class above is in no DTO there.
+        if (mybatis && e.isKnownDto(e.dtoClassName())) {
+            for (FieldSpec f : e.allFields()) {
+                if (relation == null && MyBatisSql.isReferenceFromAbove(e, f)) relation = f.name();
+            }
+        }
+        if (relation == null) return;
+        ModelCheck.fail(String.format(
+                "[%s] %s.%s: %s refers to another entity, and a value object of ddd and hexagonal is made whole from"
+                        + " its DTO, which cannot set a reference - put the reference on the entity that holds the"
+                        + " value%s",
+                e.domainClassName(),
+                e.getName(),
+                relation,
+                e.dtoClassName(),
+                mybatis ? "" : ", or leave @dto off " + e.getName() + ": the DTOs carry the value itself"));
     }
 
     @Rule(value = "ddd-value-object", target = "entity", order = 80, phase = Rule.Phase.TAIL)
@@ -78,10 +94,11 @@ public class DddValueObjectRules implements CodeRules, io.elasticore.base.model.
                         ? AnnoCode.of("lombok.EqualsAndHashCode")
                         : AnnoCode.of("lombok.EqualsAndHashCode").val("callSuper", false));
         // Without a field of its own it would be the no-args one again.
-        if (!e.fields().isEmpty()) c.ensureClassAnnotation(AnnoCode.of("lombok.AllArgsConstructor"));
+        // With the key of a reference once more it would take that too (replacement).
+        if (!e.ownFields().isEmpty() && !hasKeys(e)) c.ensureClassAnnotation(AnnoCode.of("lombok.AllArgsConstructor"));
         c.ensureClassAnnotation(AnnoCode.of("lombok.NoArgsConstructor"));
 
-        for (FieldSpec f : e.fields()) {
+        for (FieldSpec f : e.ownFields()) {
             c.field(f).comment("Set once; a value object is replaced rather than changed.");
         }
         // The constructor and the with-methods below name their types.
@@ -113,6 +130,9 @@ public class DddValueObjectRules implements CodeRules, io.elasticore.base.model.
 
         List<FieldSpec> inherited = inherited(e);
         List<FieldSpec> all = values(e);
+        if (hasKeys(e)) ownConstructor(c, e);
+        boolean keeps = false;
+        for (FieldSpec f : all) keeps |= !HiddenReference.keysOf(e, f).isEmpty();
         if (!inherited.isEmpty()) {
             wholeConstructor(c, e, inherited, all);
             equality(c, inherited);
@@ -129,6 +149,10 @@ public class DddValueObjectRules implements CodeRules, io.elasticore.base.model.
                 else args.append("this.").append(f.name());
             }
 
+            String made = String.format("new %s(%s)", type, args);
+            if (keeps)
+                made = String.format("%s.replaced(this, %s, %s)", HIDDEN_ROWS, made, RuleText.quote(target.name()));
+
             c.varLine("fieldList", "")
                     .varLine(
                             "fieldList",
@@ -143,23 +167,41 @@ public class DddValueObjectRules implements CodeRules, io.elasticore.base.model.
                             target.capitalName(),
                             target.typeName(),
                             target.name())
-                    .varLine("fieldList", "    return new %s(%s);", type, args)
+                    .varLine("fieldList", "    return %s;", made)
                     .varLine("fieldList", "}");
         }
     }
 
     /** The values in the order the constructor that takes them all has them: the object's own, then those it inherits. */
     public static List<FieldSpec> values(EntitySpec e) {
-        return e.allFields().isEmpty() ? e.fields() : e.allFields();
+        return e.allFields();
     }
 
     /** The values the object takes over from the class it extends. */
     private static List<FieldSpec> inherited(EntitySpec e) {
         Set<String> own = new LinkedHashSet<String>();
-        for (FieldSpec f : e.fields()) own.add(f.name());
+        for (FieldSpec f : e.ownFields()) own.add(f.name());
         List<FieldSpec> out = new ArrayList<FieldSpec>();
         for (FieldSpec f : values(e)) if (!own.contains(f.name())) out.add(f);
         return out;
+    }
+
+    /** Whether the class has the key of one of its own references once more (HiddenReference). */
+    private static boolean hasKeys(EntitySpec e) {
+        for (FieldSpec f : e.ownFields()) if (!HiddenReference.keysOf(e, f).isEmpty()) return true;
+        return false;
+    }
+
+    /** The constructor Lombok makes elsewhere, without the keys of hidden rows, which are no values of the object. */
+    private static void ownConstructor(SourceCode c, EntitySpec e) {
+        StringBuilder params = new StringBuilder();
+        for (FieldSpec f : e.ownFields()) {
+            if (params.length() > 0) params.append(", ");
+            params.append(f.typeName()).append(' ').append(f.name());
+        }
+        c.varLine("fieldList", "").varLine("fieldList", "public %s(%s) {", e.getName(), params);
+        for (FieldSpec f : e.ownFields()) c.varLine("fieldList", "    this.%s = %s;", f.name(), f.name());
+        c.varLine("fieldList", "}");
     }
 
     private static boolean extendsValue(EntitySpec e) {
@@ -183,7 +225,7 @@ public class DddValueObjectRules implements CodeRules, io.elasticore.base.model.
                 c.varLine("fieldList", "    %s;", c.syntax().setter("this", f.name(), f.name()));
             }
         }
-        for (FieldSpec f : e.fields()) c.varLine("fieldList", "    this.%s = %s;", f.name(), f.name());
+        for (FieldSpec f : e.ownFields()) c.varLine("fieldList", "    this.%s = %s;", f.name(), f.name());
         c.varLine("fieldList", "}");
     }
 
@@ -192,7 +234,7 @@ public class DddValueObjectRules implements CodeRules, io.elasticore.base.model.
         Set<String> given = new LinkedHashSet<String>();
         for (FieldSpec f : inherited) given.add(f.name());
         Set<String> above = new LinkedHashSet<String>();
-        for (ValuePart p : e.valueParts(e.parentName().trim())) {
+        for (ValuePart p : e.allValueParts(e.parentName().trim())) {
             above.add(p.through.isEmpty() ? p.field.getName() : p.through.get(0).getName());
         }
         List<String> out = new ArrayList<String>();

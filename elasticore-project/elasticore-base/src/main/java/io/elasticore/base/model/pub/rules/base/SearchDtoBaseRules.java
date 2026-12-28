@@ -191,7 +191,7 @@ public class SearchDtoBaseRules implements CodeRules {
     @Rule(value = "srchdto-size", target = "srchdto", order = 1, phase = Rule.Phase.TAIL)
     void size(EntitySpec e) {
         if (ctx(e).compatible()) return;
-        for (FieldSpec f : e.fields()) {
+        for (FieldSpec f : e.ownFields()) {
             if (f.isList()) {
                 listSize(e, f);
                 continue;
@@ -368,7 +368,7 @@ public class SearchDtoBaseRules implements CodeRules {
     public static java.util.List<SearchProperty> properties(EntitySpec e) {
         SourceCode c = ctx(e);
         java.util.List<SearchProperty> out = new java.util.ArrayList<SearchProperty>();
-        for (FieldSpec f : e.fields()) out.addAll(decide(c, e, f).properties);
+        for (FieldSpec f : e.ownFields()) out.addAll(decide(c, e, f).properties);
         return java.util.Collections.unmodifiableList(out);
     }
 
@@ -400,10 +400,17 @@ public class SearchDtoBaseRules implements CodeRules {
         // join and customerId on the root's own column. The identity the DDD
         // reference wrote is kept and the flattening dropped. Only a DDD run
         // writes @idof, so the 2.x output never reaches this.
-        if (flattensAReferenceById(e, f)) return new Decision(null);
+        if (searchedByTheIdentity(e, f)) return new Decision(null);
+
+        if (!c.compatible() && keyOfAHiddenRelation(f)) return new Decision(null);
 
         // Nor is a collection of them.
         if (listOfRows(e, f)) return new Decision(null);
+
+        // Nor, where only a column is compared, a whole row or value nobody asked to search by.
+        if (wholeNobodyAsked(e, f)) return new Decision(null);
+
+        if (c.compatible() && leftOutBy2x(e, f)) return new Decision(null);
 
         String declared = declaredCondition(f);
         String derived = declared == null ? derivedCondition(e, f, c.compatible()) : null;
@@ -472,6 +479,7 @@ public class SearchDtoBaseRules implements CodeRules {
 
         java.util.List<SearchProperty> properties = decision.properties;
         if (properties.isEmpty()) {
+            sayWholeValue(e, f);
             ctx(e).removeField(f);
             return;
         }
@@ -480,6 +488,7 @@ public class SearchDtoBaseRules implements CodeRules {
             plainProperty(e, f);
             return;
         }
+        if (saysAConstant(e, f)) return;
         if (p.kind() == SearchProperty.Kind.WORDS) {
             ctx(e).field(f)
                     .ensure(AnnoCode.raw(
@@ -520,6 +529,70 @@ public class SearchDtoBaseRules implements CodeRules {
             return;
         }
         if (!p.name().equals(f.name())) ctx(e).field(f).rename(p.name());
+    }
+
+    /**
+     * A @search the model writes on a value object (home: Spot @search(eq)): the search DTO an entity is generated with
+     * has a relation by its key, and a value object has none, so nothing searched by it and nothing said so.
+     */
+    private static void sayWholeValue(EntitySpec e, FieldSpec f) {
+        if (ctx(e).compatible() || derived(f) || !searchedByItsFlattenedId(f)) return;
+        if (!MapperBaseRules.embeddable(e, f.typeName())) return;
+        SourceCode.dslWarnOnce(String.format(
+                "[%s] %s.%s: @search on a whole value object is left out of the search DTO %s is generated with - declare"
+                        + " a search DTO (@searchable(entity=%s)) with a field for a part of it, @search(eq)"
+                        + " @ref(%s.<part>).",
+                e.domainClassName(), e.getName(), f.name(), e.getName(), e.getName(), f.name()));
+    }
+
+    /**
+     * Refuses a condition on what a constant of an enumeration says, @ref(member.grade.label): the column holds the
+     * constant, so every search that sent it failed.
+     */
+    private static boolean saysAConstant(EntitySpec e, FieldSpec f) {
+        String type = ctx(e).compatible() ? null : enumOfALabel(e, f);
+        if (type == null) return false;
+        String ref = f.dslValue("ref").trim();
+        int last = ref.lastIndexOf('.');
+        io.elasticore.base.model.pub.rules.ModelCheck.fail(String.format(
+                "[%s] %s.%s @ref(%s): a search cannot compare %s, which a constant of %s says and no column holds - search"
+                        + " by the enumeration itself: %s: %s @search(eq) @ref(%s)",
+                e.domainClassName(),
+                e.searchDtoClassName(),
+                f.name(),
+                ref,
+                ref.substring(last + 1).trim(),
+                type,
+                f.name(),
+                type,
+                ref.substring(0, last)));
+        return true;
+    }
+
+    /**
+     * The enumeration whose field a @ref ends in (keeper.rank.label), or null. The search of MyBatis and MongoDB asks
+     * too, and leaves to the search DTO what is said of it.
+     */
+    // A path has no empty part at its end that counts.
+    @SuppressWarnings("StringSplitter")
+    public static String enumOfALabel(EntitySpec e, FieldSpec f) {
+        String ref = f.dslValue("ref");
+        if (ref == null) return null;
+        String[] path = ref.trim().split("\\.");
+        if (path.length < 2) return null;
+        String type = null;
+        java.util.List<io.elasticore.base.model.entity.Entity> through = ServiceAccessRules.refThrough(e, f);
+        if (!through.isEmpty()) {
+            if (through.size() >= path.length - 1) return null;
+            io.elasticore.base.model.entity.Field held =
+                    ServiceAccessRules.fieldOf(through.get(through.size() - 1), path[through.size()].trim());
+            if (held != null) type = e.specOf(held).coreItemType();
+        } else {
+            for (FieldSpec own : e.allFields()) {
+                if (own.name().equals(path[0].trim())) type = own.coreItemType();
+            }
+        }
+        return type != null && e.isKnownEnum(type) ? type : null;
     }
 
     /**
@@ -657,7 +730,7 @@ public class SearchDtoBaseRules implements CodeRules {
         java.util.Set<String> out = new java.util.HashSet<String>(java.util.Arrays.asList(
                 "sortCode", "pageNumber", "pageSize", "sortColumn", "sortAscending", "maxPageSize"));
         SourceCode c = ctx(e);
-        for (FieldSpec f : e.fields()) {
+        for (FieldSpec f : e.ownFields()) {
             for (SearchProperty p : decide(c, e, f).properties) out.add(p.name());
         }
         return out;
@@ -695,6 +768,40 @@ public class SearchDtoBaseRules implements CodeRules {
     }
 
     /**
+     * Whether 2.x leaves a field out of a search DTO the developer declares: one of an entity with @dto that has no
+     * search of its own (SrcFilePublisher.isSkipSearchField). The 3.0 code searches by it; the 2.x-compatible output
+     * does as 2.x, in the search DTO, its imports and the mapper alike.
+     */
+    public static boolean leftOutBy2x(EntitySpec e, FieldSpec f) {
+        return f.hasDsl(EntityAnnotation.AUTOSEARCH) && !e.hasMeta(EntityAnnotation.AUTOGENERATED);
+    }
+
+    /**
+     * Whether a field is a whole row (buyer: Buyer) or a whole value object (home: Spot) that the search DTO only took
+     * over from its entity, or from what the entity extends, and nobody asked to search by: no @search the model says,
+     * not a field the DTO declares. JPA compares a row with a row; MyBatis and MongoDB compare a column or a value of the
+     * document, and the condition they cannot write stopped the build. One the model asks for still stops it: a property
+     * that narrows nothing would be silent.
+     *
+     * Shared by the search DTO and MyBatis's search, which must agree.
+     */
+    public static boolean wholeNobodyAsked(EntitySpec e, FieldSpec f) {
+        return !f.declaredInDto()
+                && !f.isList()
+                && derived(f)
+                && f.isEntityRef()
+                && RulesConfig.persistenceOfMode(e.config("mode")) != RulesConfig.Persistence.JPA;
+    }
+
+    /**
+     * Whether a field is the key of a @writeonly relation that carries no @search: what no answer shows is searched by
+     * where the model says so (derivedCondition). Shared by the search DTO and what reads it.
+     */
+    public static boolean keyOfAHiddenRelation(FieldSpec f) {
+        return f.flattenedUnsearched() && f.hasDslAny("writeonly", "nooutput");
+    }
+
+    /**
      * Whether a field flattens the key of a relation - customerCustomerId,
      * @ref(customer.customerId) - that is also held by its identity, the
      * field a DDD reference wrote and marked @idof(customer). The two carry
@@ -707,6 +814,14 @@ public class SearchDtoBaseRules implements CodeRules {
         return identityOfReference(e, f) != null;
     }
 
+    /**
+     * Whether the search DTO leaves such a field out for the identity. Not one it declares itself with a @search
+     * (keeperNo: long @search(eq) @ref(keeper.keeperId)): left out, a request that sent it was answered every row.
+     */
+    public static boolean searchedByTheIdentity(EntitySpec e, FieldSpec f) {
+        return flattensAReferenceById(e, f) && !(f.declaredInDto() && f.hasSearch() && !f.flattenedKey());
+    }
+
     /** The identity field that holds the key a field flattens (see flattensAReferenceById), or null. */
     public static FieldSpec identityOfReference(EntitySpec e, FieldSpec f) {
         String ref = f.dslValue("ref");
@@ -715,7 +830,7 @@ public class SearchDtoBaseRules implements CodeRules {
         String child = ref.substring(ref.indexOf('.') + 1);
         if (child.isEmpty() || child.indexOf('.') >= 0) return null;
         String flattened = relation + Character.toUpperCase(child.charAt(0)) + child.substring(1);
-        for (FieldSpec other : e.fields()) {
+        for (FieldSpec other : e.ownFields()) {
             if (other == f || !relation.equals(other.dslValue("idof"))) continue;
             // The identity field is named for the key it holds.
             if (other.name().equals(child) || other.name().equals(flattened)) return other;
@@ -755,15 +870,6 @@ public class SearchDtoBaseRules implements CodeRules {
         if (!compatible && f.hasDslAny("writeonly", "nooutput", "password")) return null;
         // When a row was deleted: a search never finds a deleted row (SoftDelete).
         if (!compatible && f.hasDsl(SoftDelete.DELETED)) return null;
-        // An embedded value of an @abstract parent: MyBatis and MongoDB search by its fields, never by the whole of it,
-        // and a condition they cannot write stops the build. (One the search DTO declares itself still stops it: a
-        // property that narrows nothing would be silent.)
-        if (!f.declaredInDto()
-                && f.declaringAbstract()
-                && (io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.applies(searchDto)
-                        || io.elasticore.base.model.pub.rules.mongo.MongoDocs.applies(searchDto))
-                && !f.isList()
-                && MapperBaseRules.embeddable(searchDto, f.typeName())) return null;
 
         if (f.isStringType()) return "auto";
         if (f.isDate() || f.isDateTime()) return "between";

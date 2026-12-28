@@ -160,6 +160,18 @@ public final class FieldSpec {
         return searchedAsInherited;
     }
 
+    private boolean flattenedKey;
+
+    /** Internal - not for rule authors: set by SpecFactory for a relation's id the search DTO flattened onto itself. */
+    public FieldSpec flattenedKey(boolean flattened) {
+        this.flattenedKey = flattened;
+        return this;
+    }
+
+    public boolean flattenedKey() {
+        return flattenedKey;
+    }
+
     private boolean flattenedUnsearched;
 
     /**
@@ -432,9 +444,18 @@ public final class FieldSpec {
         return field.getTypeInfo().getCoreItemType();
     }
 
-    /** True when the DSL marks the field required (trailing '!' or @notnull). */
+    /**
+     * True when the DSL marks the field required (trailing '!' or @notnull) - but not what a value object takes from an
+     * &#64;abstract class and MyBatis stores nowhere: each answer has it empty, and is sent back as it was read.
+     */
     public boolean required() {
-        return hasDsl("notnull") || hasDsl("required") || hasDsl("nn");
+        return (hasDsl("notnull") || hasDsl("required") || hasDsl("nn"))
+                && !io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.isUnstoredOfValue(owner, this);
+    }
+
+    /** Whether its Kotlin property takes no null: a required one that starts with a value (Syntax.declaration). */
+    public boolean neverNull() {
+        return required() && hasDslAny("default", "primitive", "prim");
     }
 
     /**
@@ -583,6 +604,19 @@ public final class FieldSpec {
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    /** Whether the field is kept in memory alone, @transient: in no column and no document. */
+    public boolean isTransient() {
+        return hasDsl(TRANSIENT);
+    }
+
+    public static final String TRANSIENT = "transient";
+
+    /** Whether no two rows may hold the same value: @unique, and not @unique(false). */
+    public boolean unique() {
+        return hasDsl("unique")
+                && !"false".equals(String.valueOf(dslValue("unique")).trim());
     }
 
     /** Whether the declaring model is @abstract. */

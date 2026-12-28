@@ -53,7 +53,7 @@ public class JpaServiceFileRules implements CodeRules {
      */
     private void joinFetchVars(SourceCode c, EntitySpec e) {
         c.slot("joinFetchMethod");
-        List<FieldSpec> fetched = JpaServiceCompatFileRules.fetchedRelations(e);
+        List<FieldSpec> fetched = JpaServiceCompatFileRules.fetchedRelations(e, e.allFields());
         if (fetched.isEmpty()) {
             c.var("fetchSpec", "");
             return;
@@ -171,6 +171,16 @@ public class JpaServiceFileRules implements CodeRules {
         c.var(
                 "maskKeep",
                 io.elasticore.base.model.pub.rules.base.MaskedFields.keepStatements(c.syntax(), e, "        "));
+        eachVars(c, e);
+    }
+
+    /** What a row keeps of an update by a search, and what the loop calls the DTO it writes. */
+    public static void eachVars(SourceCode c, EntitySpec e) {
+        c.var(
+                        "maskEach",
+                        io.elasticore.base.model.pub.rules.base.MaskedFields.eachStatements(
+                                c.syntax(), e, "            "))
+                .var("eachDto", io.elasticore.base.model.pub.rules.base.MaskedFields.eachDto(c.syntax(), e));
     }
 
     /**

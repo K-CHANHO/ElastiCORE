@@ -3,15 +3,24 @@
 
 # A word of the model the dictionary does not have stops no test.
 *: is not in
+*: are not in
 
 # What the model is wrong in on purpose, or says for one combination alone.
+account.yml: Signer: MongoDB has no unique index for the login
 crew.yml: Hand.pin is not written from a DTO
 crew.yml: Hand.grade is not written from a DTO
+deed.yml: Terms.closedAt @stamp: Terms has no states:
+deed.yml: Terms declares @snapshot and @compute (ddd-derive), which the selected rules do not enforce
+deed.yml: Grant declares @snapshot and @compute (ddd-derive), which the selected rules do not enforce
+deed.yml: Statute: PUT sets note, rank, issuer of the @abstract class above
 dose.yml: enum Barrel.SMALL: field 'code' value '0.25' has 2 digits behind the point, and the field keeps 1
 dose.yml: enum Dose.DROP: field 'code' value '0.0125' has 4 digits behind the point, and the field keeps 2
 hierarchy.yml: Drill: @table(
 hierarchy.yml: Hammer: @table(
 hierarchy.yml: Breaker: @table(
+hood.yml: a value object is sent and stored whole, so a create and an update both read this field
+jetty.yml: Jetty.raft: mode: mybatis does not store
+jetty.yml: Jetty.boom: mode: mybatis does not store
 kinds.yml: Census.censusNo: a name ending in 'no'
 kinds.yml: Coin.mint is left out of Coin
 kinds.yml: Purse declares @snapshot and @compute (ddd-derive), which the selected rules do not enforce
@@ -19,6 +28,12 @@ kinds.yml: Sample.openAt: a name ending in 'at'
 patient.yml: Patient.father is left out of Patient
 patient.yml: Patient.mother is left out of Patient
 pitch.yml: Tent.pitch: Pitch has no single key that is a value
+pitch.yml: Sleeper.bed: Bunk has no single key that is a value
+pitch.yml: Sleeper.spare: Bunk has no single key that is a value
+pitch.yml: Sleeper.cot: Bunk has no single key that is a value
+pitch.yml: Sleeper.nook: Bunk has no single key that is a value
+pitch.yml: Sleeper.stub: Stub has no single key that is a value
+pitch.yml: Sleeper.kept: Stub has no single key that is a value
 pupil.yml: Pupil.seat is left out of Pupil
 shop.yml: Board.reports is left out
 shop.yml: Closed @access names no operation
@@ -26,3 +41,28 @@ shop.yml: LockerDTO.memo shows a value Locker.memo leaves out of the JSON
 shop.yml: Order.home is left out of Order
 shop.yml: OrderLine declares @snapshot and @compute (ddd-derive), which the selected rules do not enforce
 shop.yml: Ticket.member is left out
+voucher.yml: VoucherDTO.issuerNo @ref(issuer.issuerId) is the key the reference by id already holds
+
+# Every mark in every place (EveryMarkTest): of the views of a part of a value object read alone counts.
+veil.yml: a value object is sent and stored whole
+# An entity as the body of a port, and a value a row has twice, with a list (ReferenceInValueTest).
+duty.yml: shop.WardenMail.send sends Warden, the entity itself
+duty.yml: shop.WardenMail.form sends Warden, the entity itself
+duty.yml: Duty: watch.helpers is in the table
+# Values with a reference: ddd and hexagonal refuse a DTO of them and carry the value itself, layered JPA leaves them out.
+duty.yml: Stand has no @dto
+duty.yml: Watch has no @dto
+# A value without a DTO, whose reference is to an entity without one (ValueObjectPartsTest): layered JPA shows none of it.
+trunk.yml: Trunk.care is left out of Trunk
+# A list of each kind in an @abstract class above a value, for a build to compile: those of values keep JPA's table.
+whole.yml: the table of a collection of an @abstract class keeps the names JPA gives it
+# The filters of the model, over MyBatis: the condition is in the mapper (overrides/), as the build says.
+leaflet.yml: it is Hibernate's and does nothing over mode: mybatis
+quay.yml: it is read lazily
+quay.yml: a request cannot point at such a row
+# The hidden-rows model in the hexagonal combinations: a key that holds a relation to a row keyed by an enumeration keeps JPA's column names; an @abstract class above an entity with @editable.
+quay.yml: Hitch.cleat: Cleat has no single key that is a value
+quay.yml: TightHitch.cleat: Cleat has no single key that is a value
+quay.yml: Barge.cleat: Cleat has no single key that is a value
+quay.yml: Barge.mustCleat: Cleat has no single key that is a value
+leaflet.yml: Pamphlet: PUT sets withheld of the @abstract class above

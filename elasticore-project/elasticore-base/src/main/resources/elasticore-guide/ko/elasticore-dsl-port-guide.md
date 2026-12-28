@@ -149,6 +149,10 @@ port:
   - null 인 필드는 빼고, `@writeonly` 필드는 보냅니다 - form 은 요청이기 때문입니다. 다른 필드와 같이 씁니다:
     JSON 이름으로 나가고, `@writeonly` `datetime` 도 `2026-12-12 10:15:30` 입니다;
   - `org.springframework.util.MultiValueMap` 으로 선언한 파라미터는 그 자체가 form 이라 그대로 보냅니다.
+- 엔티티를 본문으로 쓰면(`body: Store @body`, `body: List<Store> @body`) 그 엔티티가 요청입니다. 엔티티의 필드와 애그리거트의 멤버를 모두 보냅니다.
+  가리키는 행은 요청의 일부가 아닙니다. 다른 엔티티와의 관계(`clerk: Clerk @ManyToOne`, `clerks: List<Clerk> @ManyToMany`)는 그 행의 키와 일반 필드만
+  보냅니다. 멤버, 값 객체, 검색 DTO 에 있는 관계도 같습니다. JSON, XML, form, multipart 가 모두 같습니다.
+  DB 에서 아직 읽지 않은 행은 키만 보냅니다. 상대 시스템이 더 많은 필드를 받아야 하면 포트 전용 DTO 를 쓰세요.
 
 ### 2.3 Runtime Properties (application.yml / application.properties)
 
@@ -324,6 +328,18 @@ port:
           file: org.springframework.core.io.FileSystemResource
         return: UploadResponse
 ```
+
+**`@contentType` 이 없는 파라미터**는 이렇게 보냅니다:
+
+- 파일(`FileSystemResource`, 그 밖의 `Resource`, `MultipartFile`)은 파라미터 이름의 파트로 나갑니다. 파일 목록은 파일마다 파트 하나입니다. 위의
+  `description` 같은 단순 값은 쿼리로 나갑니다.
+- 객체는 필드마다 파트가 됩니다. 나가는 필드는 같은 객체를 form 으로 보낼 때와 같습니다(2.2). `@writeonly` 필드는 보내고, `@jsonignore` 필드와
+  null 은 보내지 않습니다. 날짜, 소수, enum 은 form 과 같은 문자열입니다. 리스트는 원소마다 파트 하나, 객체 안의 객체는
+  JSON(`application/json`), 객체 안의 파일은 파일 그대로 보냅니다.
+- 안쪽 객체도 요청의 일부입니다. form 과 multipart 모두 안쪽 객체의 `@writeonly`, `@password`, `@nooutput` 필드를 본문의 필드와 똑같이 보냅니다.
+  값 객체가 가리키는 엔티티(`clerk: Clerk @ManyToOne`)는 요청의 일부가 아니므로 키와 일반 필드만 보냅니다.
+- 파트 이름은 DSL 의 필드 이름입니다. `@json(other_name)` 으로 JSON 과 form 의 이름을 바꾼 필드도 파트는 필드 이름으로 나가고, 빌드가 알려 줍니다.
+- 객체가 여럿이면 마지막 하나만 보냅니다. 그중 하나에 `@contentType` 을 쓰면 아래처럼 각각 파트가 됩니다.
 
 #### Per-Field Content-Type 지정 (Postman 스타일)
 
@@ -501,6 +517,7 @@ public interface CreditCheckPort {
 
 **이런 포트는 예전 방식으로 남습니다** (빌드 로그에 `stays on the ElastiCORE port runtime`과 이유가 나옴). Spring 클라이언트로는 런타임과 같은 요청을 보낼 수 없는 경우입니다:
 - `application/x-www-form-urlencoded` (객체를 form 필드로 펼침)
+- 본문이 다른 행을 가리킴: 관계가 있는 엔티티, 관계가 있는 검색 DTO (런타임은 그 행의 키와 일반 필드만 보냄, 2.2)
 - `@contentType` 없는 `multipart/form-data` (객체의 필드를 각각 파트로)
 - GET이 아닌데 객체 파라미터가 둘 이상 (런타임은 마지막 것만 보냄)
 - 배열 파라미터 (런타임은 `ids=1,2,3` 한 값으로 보냄)

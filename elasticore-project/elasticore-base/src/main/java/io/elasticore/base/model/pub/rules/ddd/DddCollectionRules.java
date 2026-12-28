@@ -53,7 +53,7 @@ public class DddCollectionRules implements CodeRules {
         SourceCode c = ctx(e);
         if (e.hasMeta("embeddable")) return;
 
-        for (FieldSpec f : e.fields()) {
+        for (FieldSpec f : e.ownFields()) {
             if (!owns(e, f)) continue;
 
             // What membership means to the ORM is the same statement in
@@ -106,9 +106,9 @@ public class DddCollectionRules implements CodeRules {
             // never given its owner - the ORM then drops it without a word on
             // the next save. The one written below is a read-only view.
             c.field(f)
-             .add(AnnoCode.raw("lombok.Setter", "@Setter(AccessLevel.NONE)"))
-             .add(AnnoCode.raw("lombok.Getter", "@Getter(AccessLevel.NONE)"))
-             .comment("Members of this aggregate. Changed one at a time, through this root.");
+                    .add(DddReferenceRules.withheldSetter(e))
+                    .add(AnnoCode.raw("lombok.Getter", "@Getter(AccessLevel.NONE)"))
+                    .comment("Members of this aggregate. Changed one at a time, through this root.");
         }
     }
 
@@ -121,7 +121,7 @@ public class DddCollectionRules implements CodeRules {
     void saveOneMemberWithItsHolder(EntitySpec e) {
         SourceCode c = ctx(e);
         if (e.hasMeta("embeddable")) return;
-        for (FieldSpec f : e.fields()) {
+        for (FieldSpec f : e.ownFields()) {
             if (f.isList() || !f.isEntityRef()) continue;
             String member = f.coreItemType();
             if (!e.knowsAggregateOf(member) || !e.sameAggregate(member)) continue;
@@ -147,7 +147,7 @@ public class DddCollectionRules implements CodeRules {
         SourceCode c = ctx(e);
         if (!applies(e, c)) return;
 
-        for (FieldSpec f : e.fields()) {
+        for (FieldSpec f : e.ownFields()) {
             if (!owns(e, f)) continue;
             if (c.syntax() == Syntax.KOTLIN) {
                 addKt(c, f);
@@ -216,9 +216,18 @@ public class DddCollectionRules implements CodeRules {
 
         String owner = ownerField(f);
         if (owner != null) {
-            c.varLine("fieldList", "    member.%s = %s", owner, DddBehaviorRules.self(f.entity(), c.syntax()));
+            c.varLine("fieldList", "    member.%s = %s", owner, self(f, c.syntax()));
         }
         c.varLine("fieldList", "}");
+    }
+
+    /** What a member's owner field is given: in an @abstract class, the entity that extends it. */
+    private static String self(FieldSpec f, Syntax syntax) {
+        EntitySpec e = f.entity();
+        if (e.heirs().isEmpty()) return DddBehaviorRules.self(e, syntax);
+        String owner = e.aggregateOf(f.coreItemType());
+        if (!e.heirs().contains(owner)) owner = e.heirs().get(0);
+        return String.format(syntax == Syntax.KOTLIN ? "this as %s" : "(%s) this", owner);
     }
 
     /** The list itself, from inside the root, behind the view its getter returns. */
@@ -370,8 +379,7 @@ public class DddCollectionRules implements CodeRules {
 
         String owner = ownerField(f);
         if (owner != null) {
-            c.varLine("fieldList", "    %s;", c.syntax().setter("member", owner,
-                    DddBehaviorRules.self(f.entity(), c.syntax())));
+            c.varLine("fieldList", "    %s;", c.syntax().setter("member", owner, self(f, c.syntax())));
         }
         c.varLine("fieldList", "}");
     }

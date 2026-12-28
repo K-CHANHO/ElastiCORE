@@ -246,7 +246,7 @@ public final class EntitySpec {
      */
     public String lifecycleProblem(StateMachine m) {
         FieldSpec field = null;
-        for (FieldSpec f : fields) {
+        for (FieldSpec f : allFields()) {
             if (f.name().equals(m.field())) field = f;
         }
         String why = null;
@@ -414,6 +414,47 @@ public final class EntitySpec {
         return referencingEntities.contains(entityName);
     }
 
+    private final java.util.Map<String, List<ValueReference>> valueReferences =
+            new java.util.HashMap<String, List<ValueReference>>();
+
+    /** Registers the references the value object in that field holds, at any depth. */
+    public EntitySpec valueReferences(String fieldName, List<ValueReference> references) {
+        if (!references.isEmpty()) valueReferences.put(fieldName, references);
+        return this;
+    }
+
+    /** The references in the value object of that field whose rows have to be there; none for any other field. */
+    public List<ValueReference> valueReferences(String fieldName) {
+        List<ValueReference> references = valueReferences.get(fieldName);
+        return references == null ? java.util.Collections.<ValueReference>emptyList() : references;
+    }
+
+    private final java.util.Set<String> filteredEntities = new java.util.HashSet<String>();
+    private final java.util.Set<String> namingFiltered = new java.util.HashSet<String>();
+
+    /** Registers an entity this one refers to, or itself, whose class has a row filter (ClassLines). */
+    public EntitySpec knownFiltered(String entityName) {
+        filteredEntities.add(entityName);
+        return this;
+    }
+
+    /** Whether a reference to that entity may name a row Hibernate does not read: over JPA, one its row filter hides. */
+    public boolean mayBeHidden(String entityName) {
+        return entityName != null
+                && filteredEntities.contains(entityName.replace("?", "").trim());
+    }
+
+    /** Registers one of the entities that references() says of, where a row it or its members name may be hidden. */
+    public EntitySpec knownNamingFiltered(String entityName) {
+        namingFiltered.add(entityName);
+        return this;
+    }
+
+    /** Whether the check of that entity's references meets one to a row that may be hidden. */
+    public boolean checksHidden(String entityName) {
+        return namingFiltered.contains(entityName);
+    }
+
     /**
      * A reference that says what becomes of it when the row it points to is deleted:
      * {@code post: Post @onDelete(cascade)} on Comment.
@@ -435,6 +476,10 @@ public final class EntitySpec {
         public final String deleted;
         /** Whether the pointing entity has a @Version: setNull then moves it, as a write through JPA would. */
         public final boolean versioned;
+        /** Whether the pointing entity has a row filter (ClassLines), which no query of Hibernate's looks past. */
+        public final boolean filtered;
+        /** Whether the pointing rows are the members the row holds, which its delete takes along by the cascade of JPA. */
+        public final boolean member;
 
         public OnDeleteRef(
                 String entity,
@@ -444,7 +489,9 @@ public final class EntitySpec {
                 String mode,
                 String targetKey,
                 String deleted,
-                boolean versioned) {
+                boolean versioned,
+                boolean filtered,
+                boolean member) {
             this.entity = entity;
             this.field = field;
             this.where = where;
@@ -453,6 +500,8 @@ public final class EntitySpec {
             this.targetKey = targetKey;
             this.deleted = deleted;
             this.versioned = versioned;
+            this.filtered = filtered;
+            this.member = member;
         }
     }
 
@@ -587,6 +636,48 @@ public final class EntitySpec {
      */
     public boolean embeddedOptionally(String embeddableName) {
         return optionalEmbeddables.contains(embeddableName);
+    }
+
+    /** Whether this is a value object a field holds without being required. */
+    public boolean isOptionalValue() {
+        return hasMeta("embeddable") && embeddedOptionally(getName());
+    }
+
+    private final java.util.Set<String> ofEntityAbove = new java.util.HashSet<String>();
+
+    /** Registers a field an entity above this one has, or an @abstract class above that: it is of that entity's row. */
+    public EntitySpec knownOfEntityAbove(String field) {
+        ofEntityAbove.add(field);
+        return this;
+    }
+
+    public boolean ofEntityAbove(String field) {
+        return ofEntityAbove.contains(field);
+    }
+
+    private final java.util.Set<String> inSeveralPlaces = new java.util.HashSet<String>();
+
+    /** Registers a class without a table - a value object, an @abstract one - that is in more than one place. */
+    public EntitySpec knownInSeveralPlaces(String className) {
+        inSeveralPlaces.add(className);
+        return this;
+    }
+
+    public boolean inSeveralPlaces(String className) {
+        return inSeveralPlaces.contains(className);
+    }
+
+    private final java.util.Set<String> inAHistory = new java.util.HashSet<String>();
+
+    /** Registers a value object, or a class one extends, that an @audited entity holds. */
+    public EntitySpec knownInAHistory(String className) {
+        inAHistory.add(className);
+        return this;
+    }
+
+    /** Whether Envers keeps the fields of that class: all those of a value object an @audited entity holds. */
+    public boolean inAHistory(String className) {
+        return inAHistory.contains(className);
     }
 
     /** Declares a business command; its parameters are parsed like fields. */
@@ -1217,6 +1308,24 @@ public final class EntitySpec {
         return nativeEntityAnnotations;
     }
 
+    private ClassLines classLines;
+
+    /** The lines the 3.0 code of the entity has, those of its frames with them (ClassLines). */
+    public EntitySpec classLines(ClassLines lines) {
+        this.classLines = lines;
+        return this;
+    }
+
+    /** Null for a spec no model made. */
+    public ClassLines classLines() {
+        return classLines;
+    }
+
+    /** As nativeEntityAnnotationLines, of the 3.0 code: what the class of the entity has, or its two halves. */
+    public List<String> writtenClassLines() {
+        return classLines == null ? nativeEntityAnnotations : classLines.written();
+    }
+
     private String docLabel;
     private String docDescription;
     private String parentImport;
@@ -1550,7 +1659,12 @@ public final class EntitySpec {
         return name.toUpperCase();
     }
 
-    public List<FieldSpec> fields() {
+    /**
+     * The fields the spec is of: those an entity's class declares, without what it takes over from a class it extends;
+     * those of a DTO, an enumeration or a message, which are all it has. A rule about what an entity is, stores, answers
+     * or checks asks {@link #allFields()} or {@link #rowFields()} (OwnFieldsTest keeps the list of those that ask this).
+     */
+    public List<FieldSpec> ownFields() {
         return fields;
     }
 
@@ -1565,6 +1679,11 @@ public final class EntitySpec {
     /** Whether generated code reads the DTO's field: the mapper one its entity has, the service a command's. */
     public boolean readsDtoField(FieldSpec f) {
         return commandParameters || (viewedFields != null && viewedFields.containsKey(f.name()));
+    }
+
+    /** The same as ownFields(), by the name a project's own rule set calls it by. */
+    public List<FieldSpec> fields() {
+        return ownFields();
     }
 
     public boolean isKnownEntity(String typeName) {
@@ -1613,6 +1732,85 @@ public final class EntitySpec {
 
     public List<FieldSpec> allFields() {
         return allFields.isEmpty() ? fields : allFields;
+    }
+
+    private final java.util.Set<String> takenOver = new java.util.HashSet<String>();
+
+    /** A field an @abstract class above declares (SpecFactory.framesAbove). */
+    public EntitySpec takesOver(String fieldName) {
+        takenOver.add(fieldName);
+        return this;
+    }
+
+    /** Whether the field comes from an @abstract class above, which has no rows: this entity's class answers for it. */
+    public boolean takesOver(FieldSpec f) {
+        return takenOver.contains(f.name());
+    }
+
+    private final java.util.Map<String, String> answeredAbove = new java.util.HashMap<String, String>();
+
+    /** A field a class above with rows of its own answers for: one it declares, or takes over itself. */
+    public EntitySpec answeredAbove(String fieldName, String entityName) {
+        answeredAbove.put(fieldName, entityName);
+        return this;
+    }
+
+    /** The class above that answers for the field, or null where this entity's own does. */
+    public String answeredAbove(FieldSpec f) {
+        return answeredAbove.get(f.name());
+    }
+
+    /** Whether the class above, or the entity's own (null), has the field: it answers for it, or extends what does. */
+    public boolean isAtOrAbove(FieldSpec f, String above) {
+        return classesWithRowsAbove.indexOf(answeredAbove(f)) >= classesWithRowsAbove.indexOf(above);
+    }
+
+    /**
+     * The fields the entity's class answers for: its own, then those of the @abstract classes above it. A class above
+     * with rows of its own answers for what it declares: its methods are called through super.
+     */
+    public List<FieldSpec> rowFields() {
+        if (allFields.isEmpty()) return fields;
+        java.util.Set<String> own = new java.util.HashSet<String>();
+        for (FieldSpec f : fields) own.add(f.name());
+        List<FieldSpec> out = new ArrayList<FieldSpec>();
+        for (FieldSpec f : allFields) {
+            if (own.contains(f.name()) || takesOver(f)) out.add(f);
+        }
+        return out;
+    }
+
+    /** A field as the entity's class reads it: one it takes over is private to the class that declares it, in Java. */
+    public String held(FieldSpec f, boolean kotlin) {
+        return kotlin || !isAbove(f) ? "this." + f.name() : "this.get" + f.capitalName() + "()";
+    }
+
+    /** Whether a class above declares the field: this one's own is read and written by its name. */
+    private boolean isAbove(FieldSpec f) {
+        for (FieldSpec own : fields) {
+            if (own.name().equals(f.name())) return false;
+        }
+        return true;
+    }
+
+    /** The assignment of a field in the entity's class, as {@link #held} reads it. */
+    public String hold(FieldSpec f, String value, boolean kotlin) {
+        return kotlin || !isAbove(f)
+                ? "this." + f.name() + " = " + value
+                : "this.set" + f.capitalName() + "(" + value + ")";
+    }
+
+    private final List<String> classesWithRowsAbove = new ArrayList<String>();
+
+    /** A class above with rows of its own, the nearest first. */
+    public EntitySpec rowsAbove(String entityName) {
+        classesWithRowsAbove.add(entityName);
+        return this;
+    }
+
+    /** The first class above with rows of its own, or null. */
+    public String rowsAbove() {
+        return classesWithRowsAbove.isEmpty() ? null : classesWithRowsAbove.get(0);
     }
 
     /**
@@ -1689,11 +1887,30 @@ public final class EntitySpec {
      * category is not its own parent, and a category tree is not one
      * aggregate - read the other way it made every parent cascade deletes
      * into its children, which is not what the model said.
+     *
+     * An @abstract class has no aggregate: what it declares is in that of the
+     * entity that extends it.
      */
     public boolean sameAggregate(String typeName) {
         String theirs = aggregateOf(typeName);
+        for (String row : heirs) {
+            String root = aggregateOf(row);
+            if (theirs != null && theirs.equals(root == null ? row : root) && !typeName.equals(row)) return true;
+        }
         if (theirs == null || !theirs.equals(ownAggregate())) return false;
         return !typeName.equals(getName());
+    }
+
+    private final List<String> heirs = new ArrayList<String>();
+
+    public EntitySpec heir(String entityName) {
+        if (!heirs.contains(entityName)) heirs.add(entityName);
+        return this;
+    }
+
+    /** The entities with rows that extend an @abstract class; none for any other spec. */
+    public List<String> heirs() {
+        return heirs;
     }
 
     /** Primary key field name per entity, needed to resolve @ref(rel.pk). */
@@ -1823,6 +2040,19 @@ public final class EntitySpec {
 
     public EntitySpec searchedEntity() {
         return searchedEntity;
+    }
+
+    /** The mapping of a row's own DTO, or of a value object's, by the type's name. Null outside of a mapper. */
+    private java.util.function.Function<String, SourceCode> ownMappings;
+
+    public EntitySpec ownMappings(java.util.function.Function<String, SourceCode> byType) {
+        this.ownMappings = byType;
+        return this;
+    }
+
+    /** How a request writes the type through its own DTO (SourceCode.takes), or null: nothing is known of it. */
+    public SourceCode ownMappingOf(String type) {
+        return ownMappings == null ? null : ownMappings.apply(type);
     }
 
     /** The entity a relation of this one points at, or null when it was not registered. */
@@ -2309,17 +2539,27 @@ public final class EntitySpec {
 
     /** The fields an @embeddable type has in the row that embeds it; empty when the run did not register them. */
     public List<ValuePart> valueParts(String typeName) {
+        return ValuePart.stored(allValueParts(typeName));
+    }
+
+    /** The fields of an @embeddable type, those no row has (@transient) included. */
+    public List<ValuePart> allValueParts(String typeName) {
         List<ValuePart> parts = valueParts.get(typeName);
         return parts == null ? java.util.Collections.<ValuePart>emptyList() : parts;
     }
 
-    /** The @embeddable types another one extends. */
+    /** The types an @embeddable extends, all the way up. */
     private final Set<String> extendedValues = new HashSet<String>();
 
-    /** Registers the type an @embeddable extends. */
+    /** Registers a type an @embeddable extends. */
     public EntitySpec knownExtendedValue(String typeName) {
         extendedValues.add(typeName);
         return this;
+    }
+
+    /** Whether an @embeddable takes over this one's fields. */
+    public boolean isAboveValue() {
+        return extendedValues.contains(getName());
     }
 
     /** Whether another @embeddable extends this one. */

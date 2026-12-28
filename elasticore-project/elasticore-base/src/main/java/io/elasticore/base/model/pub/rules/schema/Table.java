@@ -24,6 +24,22 @@ public final class Table {
     /** The entity whose rows, or whose history or list of values, it keeps; null for a table of none. */
     private String entity;
 
+    /**
+     * The list it keeps, by its path from the entity: roles, or home.helpers for one of a value object; null for any other
+     * table, and for one a state written before 3.1.0-rc6 has. The name may change with the model - a second place for the
+     * value, a second entity on an @abstract class - and the rows stay the list's (SchemaDiff.lists).
+     */
+    private String list;
+
+    public Table list(String path) {
+        this.list = path;
+        return this;
+    }
+
+    public String list() {
+        return list;
+    }
+
     /** Where the rows of several entities lie in it: the column that tells them, and its value for each, as SQL. */
     private String discriminator;
 
@@ -201,6 +217,15 @@ public final class Table {
         return Collections.unmodifiableList(foreignKeys);
     }
 
+    /** Marks the unique index on that column alone (Index.toReview). */
+    public void uniqueToReview(String column) {
+        for (int i = 0; i < indexes.size(); i++) {
+            Index x = indexes.get(i);
+            if (!x.unique || x.columns.size() != 1 || !x.columns.get(0).equalsIgnoreCase(column)) continue;
+            indexes.set(i, new Index(x.name, x.columns, true, true));
+        }
+    }
+
     public List<Index> indexes() {
         return Collections.unmodifiableList(indexes);
     }
@@ -238,10 +263,18 @@ public final class Table {
         public final List<String> columns;
         public final boolean unique;
 
+        /** A rule asks for it and not the model: where a table with rows gets it, it waits for review. */
+        public final boolean toReview;
+
         public Index(String name, List<String> columns, boolean unique) {
+            this(name, columns, unique, false);
+        }
+
+        public Index(String name, List<String> columns, boolean unique, boolean toReview) {
             this.name = name;
             this.columns = Collections.unmodifiableList(new ArrayList<String>(columns));
             this.unique = unique;
+            this.toReview = toReview;
         }
 
         @Override

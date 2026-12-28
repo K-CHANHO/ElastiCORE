@@ -225,13 +225,20 @@ public final class JsonViews {
         String name = f.getName();
         String ref = f.getAnnotationValue("ref");
         if (ref != null && !ref.trim().isEmpty()) {
-            // Of a relation, its key alone, as the DTO flattens it: teamTeamId of @ref(team.teamId). Another value of
+            // Of a relation, its key alone, by whatever name: teamTeamId or teamNo of @ref(team.teamId). Another value
+            // of
             // the related row (@ref(team.title)) is a field of its own, declared to be shown.
             String path = ref.trim();
             int dot = path.indexOf('.');
-            if (dot < 0) name = path;
-            else if (name.equals(path.substring(0, dot) + RuleText.capital(path.substring(dot + 1))))
-                name = path.substring(0, dot);
+            String head = dot < 0 ? path : path.substring(0, dot);
+            Field relation = dot < 0 ? null : entityFields.get(head);
+            if (dot < 0
+                    || name.equals(head + RuleText.capital(path.substring(dot + 1)))
+                    || (relation != null
+                            && MapperBaseRules.readsTheKey(
+                                    path,
+                                    MapperBaseRules.globalPkOf(
+                                            relation.getTypeInfo().getDefaultTypeName())))) name = head;
         }
         Field stored = entityFields.get(name);
         if (stored == null) return null;
@@ -312,6 +319,19 @@ public final class JsonViews {
     public static String narrowedBy(String dtoName, String view) {
         ECoreModelContext context = loaded();
         return context == null ? null : narrowedBy(dtoName, view, context, new HashSet<String>());
+    }
+
+    /** Whether the DTO carries others - members, rows, the entries of a list - that a create and an update read differently. */
+    static boolean carriesNarrowed(String dtoName) {
+        ECoreModelContext context = loaded();
+        DataTransfer dto = context == null ? null : context.findModelComponent(dtoName, DataTransfer.class);
+        ListMap<String, Field> fields = dto == null ? null : dto.getAllFieldListMap();
+        if (fields == null) return false;
+        for (Field f : fields.getList()) {
+            String carried = carriedType(f);
+            if (narrowedBy(carried, CREATE) != null || narrowedBy(carried, UPDATE) != null) return true;
+        }
+        return false;
     }
 
     private static String narrowedBy(String dtoName, String view, ECoreModelContext context, Set<String> seen) {

@@ -3,6 +3,7 @@ package io.elasticore.base.model.pub.rules.mybatis;
 import io.elasticore.base.model.pub.rules.EntitySpec;
 import io.elasticore.base.model.pub.rules.FieldSpec;
 import io.elasticore.base.model.pub.rules.base.RuleText;
+import io.elasticore.base.model.pub.rules.base.ServiceAccessRules;
 import io.elasticore.base.model.pub.rules.schema.Column;
 import io.elasticore.base.model.pub.rules.schema.ColumnType;
 import io.elasticore.base.model.pub.rules.schema.Schema;
@@ -78,9 +79,21 @@ public final class MyBatisTables {
                     Collections.singletonList(MyBatisSql.column(target.pkField()))));
         }
         for (FieldSpec f : MyBatisSql.fields(e)) {
-            if (f != pk && f.hasDsl("unique") && !"false".equals(f.dslValue("unique")) && MyBatisSql.isValue(e, f)) {
-                t.index(new Table.Index(Table.constraintName("uk_", name, MyBatisSql.springName(f.name())),
-                        Collections.singletonList(MyBatisSql.column(f)), true));
+            // The login of a sign-in, as the JPA entity says it.
+            boolean login = ServiceAccessRules.uniqueBySignIn(e, f);
+            if (f != pk && (f.unique() || login) && MyBatisSql.isValue(e, f)) {
+                t.index(new Table.Index(
+                        Table.constraintName("uk_", name, MyBatisSql.springName(f.name())),
+                        Collections.singletonList(MyBatisSql.column(f)),
+                        true,
+                        login));
+            }
+            if (!MyBatisSql.isEmbedded(e, f)) continue;
+            // In each place the value is embedded: by its column, which has the prefix.
+            for (MyBatisSql.Part p : MyBatisSql.parts(e, f)) {
+                if (!p.field.unique()) continue;
+                t.index(new Table.Index(
+                        Table.constraintName("uk_", name, p.column), Collections.singletonList(p.column), true));
             }
         }
         for (EntitySpec.IndexSpec idx : e.indexes()) {

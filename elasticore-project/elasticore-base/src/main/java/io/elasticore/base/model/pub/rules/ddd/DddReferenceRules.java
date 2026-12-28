@@ -7,6 +7,8 @@ import io.elasticore.base.model.pub.rules.FieldSpec;
 import io.elasticore.base.model.pub.rules.Rule;
 import io.elasticore.base.model.pub.rules.SourceCode;
 import io.elasticore.base.model.pub.rules.Syntax;
+import io.elasticore.base.model.pub.rules.ValueReference;
+import io.elasticore.base.model.pub.rules.base.RuleText;
 
 import static io.elasticore.base.model.pub.rules.Ctx.ctx;
 
@@ -60,7 +62,7 @@ public class DddReferenceRules implements CodeRules, io.elasticore.base.model.pu
 
     @Rule(value = "ddd-reference-context", target = "entity", order = 3)
     void crossContextReference(EntitySpec e) {
-        for (FieldSpec f : e.fields()) {
+        for (FieldSpec f : e.ownFields()) {
             String type = f.coreItemType();
             if (type == null || f.isBaseType() || e.isKnownEntity(type) || !f.isEntityRef()) continue;
             // A value object has no identity to keep: it is a value both contexts write the same way.
@@ -80,11 +82,11 @@ public class DddReferenceRules implements CodeRules, io.elasticore.base.model.pu
         if (e.hasMeta("embeddable")) return;
 
         SourceCode c = ctx(e);
-        for (FieldSpec f : e.fields()) {
+        for (FieldSpec f : e.ownFields()) {
             if (!crossesBoundary(e, f)) continue;
 
             if (f.isList()) {
-                sealCollectionOfOthers(c, f);
+                sealCollectionOfOthers(c, e, f);
                 continue;
             }
 
@@ -96,7 +98,9 @@ public class DddReferenceRules implements CodeRules, io.elasticore.base.model.pu
                 c.field(f)
                  .merge(AnnoCode.of(JPA, relationOf(f)).valRaw("fetch", "FetchType.LAZY"))
                  .comment("Another aggregate, to read. The reference is %s; change that to point elsewhere.", byId);
-                readOnly(c, f);
+                if (e.isMappedSuperclass()) keyIsReadWhenStored(e, c, byId);
+                if (e.isMappedSuperclass() && c.syntax() == Syntax.KOTLIN) keepSetterKt(e, c, f, byId);
+                else readOnly(c, e, f);
                 continue;
             }
             c.field(f)
@@ -105,14 +109,128 @@ public class DddReferenceRules implements CodeRules, io.elasticore.base.model.pu
         }
     }
 
+    /**
+     * The row the code sets may be a new one, whose key the database gives when it is saved - before this row or after
+     * it. So the key's getter answers with the one the row has by then (keepSetter), and each store reads the getter:
+     * MyBatis does, the other two are told to.
+     */
+    private static void keyIsReadWhenStored(EntitySpec e, SourceCode c, String byId) {
+        FieldSpec id = own(e, byId);
+        if (id == null || io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.applies(e)) return;
+        if (io.elasticore.base.model.pub.rules.mongo.MongoDocs.applies(e)) {
+            c.field(id)
+                    .ensure(AnnoCode.of("org.springframework.data.annotation.AccessType")
+                            .valRaw("value", "AccessType.Type.PROPERTY"));
+            return;
+        }
+        c.field(id)
+                .ensure(AnnoCode.of("org.hibernate.annotations.AttributeAccessor")
+                        .valRaw("strategy", c.syntax().classLiteral("io.elasticore.springboot3.entity.ReadByGetter")));
+    }
+
+    private static FieldSpec own(EntitySpec e, String name) {
+        for (FieldSpec f : e.ownFields()) if (f.name().equals(name)) return f;
+        return null;
+    }
+
+    /**
+     * Before 3.1 a relation of an @abstract class stayed an object, and the application's own code sets it: that code goes
+     * on compiling, and what it sets is the reference. After the file shell (90), in Java; Kotlin's is the property's own.
+     */
+    @Rule(value = "ddd-reference-inherited-setter", target = "entity", order = 94, phase = Rule.Phase.TAIL)
+    void keepSetter(EntitySpec e) {
+        SourceCode c = ctx(e);
+        if (!e.isMappedSuperclass() || c.syntax() != Syntax.JAVA) return;
+        for (FieldSpec f : e.ownFields()) {
+            String byId = f.dslValue("idref");
+            if (byId == null || byId.isEmpty() || !crossesBoundary(e, f)) continue;
+            String id = cap(byId);
+            c.varLine("fieldList", "")
+                    .varLine("fieldList", "/**")
+                    .varLine("fieldList", " * Points at another %s.", f.typeName())
+                    .varLine(
+                            "fieldList", " * @deprecated since 3.1 the reference is %s: call {@link #set%s}.", byId, id)
+                    .varLine("fieldList", " */")
+                    .varLine("fieldList", "@Deprecated")
+                    .varLine("fieldList", "public void set%s(%s %s) {", f.capitalName(), f.typeName(), f.name())
+                    .varLine("fieldList", "    this.%s = %s;", f.name(), f.name())
+                    .varLine(
+                            "fieldList",
+                            "    this.%s = %s == null ? null : %s.get%s();",
+                            byId,
+                            f.name(),
+                            f.name(),
+                            cap(e.keyFieldOf(f.coreItemType())))
+                    .varLine("fieldList", "}");
+            FieldSpec key = own(e, byId);
+            if (key == null) continue;
+            String given = f.name() + ".get" + cap(e.keyFieldOf(f.coreItemType())) + "()";
+            c.varLine("fieldList", "")
+                    .varLine(
+                            "fieldList",
+                            "/** The key of the %s; of one that was set as an object, the key it has by now. */",
+                            f.name())
+                    .varLine("fieldList", "public %s get%s() {", key.typeName(), id)
+                    .varLine(
+                            "fieldList",
+                            "    return %1$s != null || %2$s == null ? %1$s : %3$s;",
+                            byId,
+                            f.name(),
+                            given)
+                    .varLine("fieldList", "}")
+                    .varLine("fieldList", "")
+                    .varLine("fieldList", "public void set%s(%s %s) {", id, key.typeName(), byId)
+                    .varLine("fieldList", "    this.%1$s = %1$s;", byId)
+                    .varLine(
+                            "fieldList",
+                            "    if (%1$s != null && !java.util.Objects.equals(%2$s, %3$s)) this.%1$s = null;",
+                            f.name(),
+                            byId,
+                            given)
+                    .varLine("fieldList", "}");
+        }
+    }
+
+    private static void keepSetterKt(EntitySpec e, SourceCode c, FieldSpec f, String byId) {
+        c.field(f)
+                .modifier("var")
+                .accessor(String.format(
+                        "    @Deprecated(\"Since 3.1 the reference is %1$s: set that.\")%n    set(value) {%n"
+                                + "        field = value%n        %1$s = value?.%2$s%n    }",
+                        byId, e.keyFieldOf(f.coreItemType())));
+        FieldSpec id = own(e, byId);
+        if (id == null) return;
+        // The relation's setter sets the key, so it goes first.
+        c.field(id)
+                .accessor(String.format(
+                        "    get() = field ?: %1$s?.%2$s%n    set(value) {%n"
+                                + "        if (%1$s != null && %1$s?.%2$s != value) %1$s = null%n        field = value%n    }",
+                        f.name(), e.keyFieldOf(f.coreItemType())));
+    }
+
+    private static String cap(String s) {
+        return s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1);
+    }
+
     /** No setter: nothing writes the object, only its id. */
-    private void readOnly(SourceCode c, FieldSpec f) {
+    private void readOnly(SourceCode c, EntitySpec e, FieldSpec f) {
         if (c.syntax() == Syntax.KOTLIN) {
             c.field(f).modifier("final var").accessor("    private set");
         } else if (c.syntax() == Syntax.JAVA) {
             c.addImport("lombok.AccessLevel");
-            c.field(f).ensure(AnnoCode.raw("lombok.Setter", "@Setter(AccessLevel.NONE)"));
+            c.field(f).ensure(withheldSetter(e));
         }
+    }
+
+    /**
+     * No setter for a field that is not to be written from outside. A value object that extends the class takes the field
+     * in its constructor (DddValueObjectRules) and writes it by the setter: that one is for the classes below alone.
+     */
+    static AnnoCode withheldSetter(EntitySpec e) {
+        return AnnoCode.raw(
+                "lombok.Setter",
+                "@Setter(AccessLevel.%s)",
+                e.hasMeta("abstract") && e.isAboveValue() ? "PROTECTED" : "NONE");
     }
 
     /**
@@ -132,32 +250,40 @@ public class DddReferenceRules implements CodeRules, io.elasticore.base.model.pu
         SourceCode c = ctx(e);
         String em = c.varValue("emRef") == null ? "entityManager" : c.varValue("emRef");
         c.var("readBackOpen", "readBack(").var("readBackClose", ")");
+        // A request may hide the row itself (gone: 1): it is written, and there is nothing to read back.
+        String shown = e.mayBeHidden(e.getName())
+                ? String.format("if (io.elasticore.springboot3.entity.HiddenRows.isShown(%s, saved)) ", em)
+                : "";
         if (c.syntax() == Syntax.KOTLIN) {
             c.addMethod(String.format(
-                    "    /** Read back after a save: the reference by id is joined read-only, and the reply shows what it points at. */%n"
-                            + "    private fun readBack(saved: %1$s): %1$s {%n"
-                            + "        try {%n"
-                            + "            %2$s.flush()%n"
-                            + "        } catch (ex: RuntimeException) {%n"
-                            + "            throw org.springframework.orm.jpa.vendor.HibernateJpaDialect().translateExceptionIfPossible(ex) ?: ex%n"
-                            + "        }%n"
-                            + "        %2$s.refresh(saved)%n"
-                            + "        return saved%n"
-                            + "    }", e.getName(), em).replace("\r\n", "\n"));
+                            "    /** Read back after a save: the reference by id is joined read-only, and the reply shows what it points at. */%n"
+                                    + "    private fun readBack(saved: %1$s): %1$s {%n"
+                                    + "        try {%n"
+                                    + "            %2$s.flush()%n"
+                                    + "        } catch (ex: RuntimeException) {%n"
+                                    + "            throw org.springframework.orm.jpa.vendor.HibernateJpaDialect().translateExceptionIfPossible(ex) ?: ex%n"
+                                    + "        }%n"
+                                    + "        %3$s%2$s.refresh(saved)%n"
+                                    + "        return saved%n"
+                                    + "    }",
+                            e.getName(), em, shown)
+                    .replace("\r\n", "\n"));
         } else {
             c.addMethod(String.format(
-                    "    /** Read back after a save: the reference by id is joined read-only, and the reply shows what it points at. */%n"
-                            + "    private %1$s readBack(%1$s saved) {%n"
-                            + "        try {%n"
-                            + "            %2$s.flush();%n"
-                            + "        } catch (RuntimeException ex) {%n"
-                            + "            // As the commit would have said it: a duplicate key is a 409, not a 500.%n"
-                            + "            RuntimeException translated = new org.springframework.orm.jpa.vendor.HibernateJpaDialect().translateExceptionIfPossible(ex);%n"
-                            + "            throw translated != null ? translated : ex;%n"
-                            + "        }%n"
-                            + "        %2$s.refresh(saved);%n"
-                            + "        return saved;%n"
-                            + "    }", e.getName(), em).replace("\r\n", "\n"));
+                            "    /** Read back after a save: the reference by id is joined read-only, and the reply shows what it points at. */%n"
+                                    + "    private %1$s readBack(%1$s saved) {%n"
+                                    + "        try {%n"
+                                    + "            %2$s.flush();%n"
+                                    + "        } catch (RuntimeException ex) {%n"
+                                    + "            // As the commit would have said it: a duplicate key is a 409, not a 500.%n"
+                                    + "            RuntimeException translated = new org.springframework.orm.jpa.vendor.HibernateJpaDialect().translateExceptionIfPossible(ex);%n"
+                                    + "            throw translated != null ? translated : ex;%n"
+                                    + "        }%n"
+                                    + "        %3$s%2$s.refresh(saved);%n"
+                                    + "        return saved;%n"
+                                    + "    }",
+                            e.getName(), em, shown)
+                    .replace("\r\n", "\n"));
         }
     }
 
@@ -184,12 +310,14 @@ public class DddReferenceRules implements CodeRules, io.elasticore.base.model.pu
     /**
      * An entity that holds another by id, itself or through a member, and is
      * saved through its own service: a read-only one has no save to follow.
+     * One that joins it on a field of its own (@joinBy) holds the row before
+     * until it is read again, too.
      */
     private boolean readsBack(EntitySpec e) {
         if (e.hasMeta("readonly")) return false;
         if (e.aggregateReferencesById(e.getName())) return true;
-        for (FieldSpec f : e.fields()) {
-            if (f.dslValue("idref") != null) return true;
+        for (FieldSpec f : e.allFields()) {
+            if (f.dslValue("idref") != null || (f.hasDslAny("joinby", "joinfield") && !f.isList())) return true;
         }
         return false;
     }
@@ -201,7 +329,7 @@ public class DddReferenceRules implements CodeRules, io.elasticore.base.model.pu
     @Rule(value = "ddd-reference-by-id-mapper", target = "mapper", order = 11)
     void mapperWritesTheId(EntitySpec e) {
         SourceCode c = ctx(e);
-        for (FieldSpec f : e.allFields().isEmpty() ? e.fields() : e.allFields()) {
+        for (FieldSpec f : e.allFields()) {
             if (f.dslValue("idref") != null) c.systemManaged(f.name());
         }
     }
@@ -219,7 +347,7 @@ public class DddReferenceRules implements CodeRules, io.elasticore.base.model.pu
      * part is Lombok's and so Java's; Kotlin's generated property is a var
      * because Hibernate writes it, and sealing it needs the type changed.
      */
-    private void sealCollectionOfOthers(SourceCode c, FieldSpec f) {
+    private void sealCollectionOfOthers(SourceCode c, EntitySpec e, FieldSpec f) {
         String relation = f.hasDsl("manytomany") ? "ManyToMany" : "OneToMany";
         String mappedBy = f.dslProperty("onetomany", "mappedBy");
         if (mappedBy == null) mappedBy = f.dslProperty("manytomany", "mappedBy");
@@ -233,7 +361,7 @@ public class DddReferenceRules implements CodeRules, io.elasticore.base.model.pu
 
         if (c.syntax() != Syntax.JAVA) return;
         c.addImport("lombok.AccessLevel");
-        c.field(f).add(AnnoCode.raw("lombok.Setter", "@Setter(AccessLevel.NONE)"));
+        c.field(f).add(withheldSetter(e));
     }
 
     /**
@@ -241,10 +369,10 @@ public class DddReferenceRules implements CodeRules, io.elasticore.base.model.pu
      *
      * An embedded value has no life of its own and so no boundary to cross.
      */
-    private boolean crossesBoundary(EntitySpec e, FieldSpec f) {
+    public static boolean crossesBoundary(EntitySpec e, FieldSpec f) {
         if (!f.isEntityRef()) return false;
         if (f.hasDsl("embedded")) return false;
-        if (e.isEmbeddableType(f.typeName())) return false;
+        if (e.isEmbeddableType(f.coreItemType())) return false;
 
         // The model's answer where it has one; the relation's otherwise.
         return e.knowsAggregateOf(f.coreItemType())
@@ -274,47 +402,79 @@ public class DddReferenceRules implements CodeRules, io.elasticore.base.model.pu
      *
      * The code reference.&lt;Entity&gt;.&lt;relation&gt; is the one @snapshot refuses
      * a missing source with; the generated API answers both with 404.
+     *
+     * A reference in a value object is there as an object, with the key the request
+     * gave it: reference.&lt;Entity&gt;.home.cell.
+     *
+     * <p>What the entity takes over from an @abstract class is checked here with its own, by its own name; that class
+     * has no rows.
      */
     @Rule(value = "ddd-reference-exists", target = "entity", order = 97, phase = Rule.Phase.TAIL)
     void requireReferences(EntitySpec e) {
-        if (e.hasMeta("embeddable") || !e.references(e.getName())) return;
+        if (e.hasMeta("embeddable") || e.isMappedSuperclass() || !e.references(e.getName())) return;
         SourceCode c = ctx(e);
         boolean kt = c.syntax() == Syntax.KOTLIN;
         java.util.List<String> body = new java.util.ArrayList<String>();
-        for (FieldSpec id : e.fields()) {
+        for (FieldSpec id : e.rowFields()) {
             String relation = id.dslValue("idof");
             if (relation == null) continue;
             FieldSpec rel = field(e, relation);
             if (rel == null || rel.typeName() == null) continue;
             String type = rel.typeName().replace("?", "").trim();
+            String held = e.held(id, kt);
             String code = missingCode(e, relation);
             recordMissing(e, relation, type);
+            // One it is stored with may be a row the filter of its entity hides by now.
+            String stored =
+                    e.mayBeHidden(type) ? String.format(" && !lookup.stored(this, \"%s\", %s)", id.name(), held) : "";
             if (kt) {
-                body.add(String.format("if (this.%s != null && lookup.find(%s::class.java, this.%s) == null)", id.name(), type, id.name()));
-                body.add(String.format("    throw io.elasticore.springboot3.validation.InvariantViolationException(\"%s\", \"%s \" + this.%s + \" does not exist\", this.%s.toString())",
-                        code, type, id.name(), id.name()));
+                body.add(String.format(
+                        "if (%s != null && lookup.find(%s::class.java, %s) == null%s)", held, type, held, stored));
+                body.add(String.format(
+                        "    throw io.elasticore.springboot3.validation.InvariantViolationException(\"%s\", \"%s \" + %s + \" does not exist\", %s.toString())",
+                        code, type, held, held));
             } else {
-                body.add(String.format("if (this.%s != null && lookup.find(%s.class, this.%s) == null)", id.name(), type, id.name()));
-                body.add(String.format("    throw new io.elasticore.springboot3.validation.InvariantViolationException(\"%s\", \"%s \" + this.%s + \" does not exist\", String.valueOf(this.%s));",
-                        code, type, id.name(), id.name()));
+                body.add(String.format(
+                        "if (%s != null && lookup.find(%s.class, %s) == null%s)", held, type, held, stored));
+                body.add(String.format(
+                        "    throw new io.elasticore.springboot3.validation.InvariantViolationException(\"%s\", \"%s \" + %s + \" does not exist\", String.valueOf(%s));",
+                        code, type, held, held));
             }
         }
-        for (FieldSpec f : e.fields()) {
+        // By a field of the entity's own (@joinBy), marked by IdReferences.
+        for (FieldSpec rel : e.rowFields()) {
+            String by = rel.dslValue("joinkey");
+            if (by == null) continue;
+            recordMissing(e, rel.name(), rel.coreItemType());
+            body.add(byItsKey(
+                    c.syntax(),
+                    missingCode(e, rel.name()),
+                    rel.coreItemType(),
+                    c.syntax().getter("this", by),
+                    by));
+        }
+        for (FieldSpec f : e.rowFields()) {
+            for (ValueReference reference : e.valueReferences(f.name()))
+                body.addAll(inAValue(e, reference, c.syntax()));
+        }
+        for (FieldSpec f : e.rowFields()) {
             // The same members SpecFactory.registerReferencing counted: owned, or cascaded to.
             if (!f.isList() || !f.isEntityRef() || !e.references(f.coreItemType())) continue;
             if (!DddCollectionRules.owns(e, f) && !f.hasDsl("cascade")) continue;
+            String held = e.held(f, kt);
             if (kt) {
-                body.add(String.format("this.%s?.forEach { it.requireReferences(lookup) }", f.name()));
+                body.add(String.format("%s?.forEach { it.requireReferences(lookup) }", held));
             } else {
-                body.add(String.format("if (this.%s != null) for (%s member : this.%s) member.requireReferences(lookup);",
-                        f.name(), f.coreItemType(), f.name()));
+                body.add(String.format(
+                        "if (%s != null) for (%s member : %s) member.requireReferences(lookup);",
+                        held, f.coreItemType(), held));
             }
         }
-        // The class this one extends (@extend) may check references itself: the
-        // model counts an entity as referencing by every field it has, inherited
-        // ones included, while the body above reads only its own. With nothing of
-        // its own to add, the parent's method is this class's - one written here
-        // would replace it. With something to add, the parent's checks run first.
+        // A class above with rows of its own (@extend) may check references itself:
+        // the model counts an entity as referencing by every field it has, those
+        // included, while the body above leaves them out. With nothing to add, the
+        // parent's method is this class's - one written here would replace it. With
+        // something to add, the parent's checks run first.
         boolean inherits = inheritsReferences(e);
         if (body.isEmpty() && inherits) return;
         if (inherits) body.add(0, kt ? "super.requireReferences(lookup)" : "super.requireReferences(lookup);");
@@ -336,16 +496,44 @@ public class DddReferenceRules implements CodeRules, io.elasticore.base.model.pu
         c.varLine("fieldList", "}");
     }
 
+    /** The lookup of a row by the key a field of the entity, or of a value of it, holds: that it is stored with passes. */
+    private static String byItsKey(Syntax syntax, String code, String type, String read, String path) {
+        return syntax.statement(String.format(
+                "io.elasticore.springboot3.domain.ReferencedRows.requireKey(lookup, this, %s, %s, %s, %s)",
+                RuleText.quote(code), syntax.javaClassLiteral(type), read, RuleText.quote(path)));
+    }
+
+    /** The lookup of the row a value object of the entity refers to, by the key of the object there (ReferencedRows). */
+    private static java.util.List<String> inAValue(EntitySpec e, ValueReference reference, Syntax syntax) {
+        String code = missingCode(e, reference.path());
+        recordMissing(e, reference.path(), reference.simpleType());
+        if (reference.joined())
+            return reference.read(syntax, byItsKey(syntax, code, reference.type(), "%s", reference.heldPath()), e);
+        // One the row is stored with may be hidden by now.
+        boolean orStored = e.mayBeHidden(reference.simpleType());
+        java.util.List<String> names = new java.util.ArrayList<String>();
+        for (String name : reference.keys()) names.add(RuleText.quote(name));
+        return reference.read(
+                syntax,
+                String.format(
+                                "io.elasticore.springboot3.domain.ReferencedRows.%s, %s, %s, %%s,%n        %s, %s)%s",
+                                orStored ? "requireOrStored(lookup, this" : "require(lookup",
+                                RuleText.quote(code),
+                                syntax.javaClassLiteral(reference.type()),
+                                syntax.lambdaSpaced("row", reference.keyOf(syntax, "row")),
+                                String.join(", ", names),
+                                syntax == Syntax.KOTLIN ? "" : ";")
+                        .replace("\r\n", "\n"),
+                e);
+    }
+
     /**
-     * Whether the class this entity extends already has requireReferences:
-     * its @extend parent is itself counted as referencing (and so has the
-     * method, or inherits it the same way). Kotlin's all-open plugin opens the
-     * parent's method, so the child overrides it.
+     * Whether a class above already has requireReferences: the first one with rows of its own is itself counted as
+     * referencing (and so has the method, or inherits it the same way). Kotlin's all-open plugin opens the parent's
+     * method, so the child overrides it.
      */
     static boolean inheritsReferences(EntitySpec e) {
-        String parent = e.parentName();
-        return parent != null && !parent.trim().isEmpty() && !parent.equals(e.getName())
-                && e.references(parent.trim());
+        return e.rowsAbove() != null && e.references(e.rowsAbove());
     }
 
     /**
@@ -385,9 +573,39 @@ public class DddReferenceRules implements CodeRules, io.elasticore.base.model.pu
         SourceCode c = ctx(e);
         String em = c.varValue("emRef");
         if (em == null || em.isEmpty()) em = "entityManager";
+        if (io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.applies(e) && e.pkField() != null) {
+            c.varLine("deriveBeforeSave", "%s", storedReferences(c, e, em));
+            return;
+        }
+        if (e.checksHidden(e.getName())) {
+            c.varLine(
+                    "deriveBeforeSave",
+                    "%s",
+                    c.syntax().statement(String.format("entity.requireReferences(%s)", asked(em))));
+            return;
+        }
         c.varLine("deriveBeforeSave", "%s", c.syntax() == Syntax.KOTLIN
                 ? String.format("entity.requireReferences { type, id -> %s.find(type, id) }", em)
                 : String.format("entity.requireReferences(%s::find);", em));
+    }
+
+    /**
+     * Over MyBatis the mapper of a row it names is the application's to narrow: one it is stored with passes, found or not.
+     */
+    private static String storedReferences(SourceCode c, EntitySpec e, String lookup) {
+        Syntax s = c.syntax();
+        boolean kt = s == Syntax.KOTLIN;
+        return s.statement(String.format(
+                "entity.requireReferences(io.elasticore.springboot3.mybatis.StoredReferences.over(%s, %s, %s, %s))",
+                lookup,
+                s.getter("entity", e.pkField().name()),
+                kt ? "{ key -> repository.findById(key!!) }" : "repository::findById",
+                kt ? "{ stored, named -> stored.requireReferences(named) }" : e.getName() + "::requireReferences"));
+    }
+
+    /** The EntityManager as an entity asks it that names rows a filter may hide. */
+    static String asked(String em) {
+        return String.format("io.elasticore.springboot3.entity.HiddenRows.lookup(%s)", em);
     }
 
     /** The message code of a reference to a row that does not exist: reference.<Entity>.<relation>. */
@@ -401,7 +619,7 @@ public class DddReferenceRules implements CodeRules, io.elasticore.base.model.pu
     }
 
     private static FieldSpec field(EntitySpec e, String name) {
-        for (FieldSpec f : e.fields()) {
+        for (FieldSpec f : e.allFields()) {
             if (f.name().equals(name)) return f;
         }
         return null;

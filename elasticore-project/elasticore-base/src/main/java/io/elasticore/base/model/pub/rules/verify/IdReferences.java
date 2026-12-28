@@ -3,10 +3,13 @@ package io.elasticore.base.model.pub.rules.verify;
 import io.elasticore.base.model.ECoreModel;
 import io.elasticore.base.model.core.Annotation;
 import io.elasticore.base.model.ModelComponentItems;
+import io.elasticore.base.model.dto.DataTransfer;
+import io.elasticore.base.model.entity.EntityAnnotation;
 import io.elasticore.base.model.entity.BaseFieldType;
 import io.elasticore.base.model.entity.Entity;
 import io.elasticore.base.model.entity.Field;
 import io.elasticore.base.model.loader.module.AbstractModelLoader;
+import io.elasticore.base.model.pub.rules.RulesConfig;
 import io.elasticore.base.util.StringUtils;
 
 import java.util.ArrayList;
@@ -39,6 +42,11 @@ import java.util.List;
  * to its own root stays an object.
  * {@code @objectref} keeps a reference as an object; {@code @joinBy} written
  * by hand is left as it is.
+ *
+ * <p>A reference an @abstract class declares is rewritten there, once every entity
+ * that takes it over would hold it by its identity: each of them has it as one
+ * of its own. Where one of them would not (the class is one of a member too,
+ * whose root the reference names) it stays an object for all of them.
  */
 final class IdReferences {
 
@@ -51,8 +59,12 @@ final class IdReferences {
         }
     }
 
-    /** Rewrites every qualifying reference of the model; a second call finds nothing left to do. */
-    static void apply(ECoreModel model) {
+    /**
+     * Rewrites every qualifying reference of the model; a second call finds nothing left to do.
+     *
+     * @param models every model of the run: an entity of another domain may extend a class of this one
+     */
+    static void apply(ECoreModel model, List<ECoreModel> models) {
         ModelComponentItems<Entity> all = model.getEntityModels().getItems();
         List<Entity> entities = new ArrayList<Entity>();
         for (int i = 0; i < all.size(); i++) entities.add(all.get(i));
@@ -68,13 +80,54 @@ final class IdReferences {
 
         // The keys first, until none is left to do: a root may be keyed by a reference to a root keyed by one.
         boolean more = true;
-        while (more) more = apply(model, entities, parser, shortColumns, fieldColumns, true);
-        apply(model, entities, parser, shortColumns, fieldColumns, false);
+        while (more) more = apply(model, models, entities, parser, shortColumns, fieldColumns, true);
+        apply(model, models, entities, parser, shortColumns, fieldColumns, false);
+        // Over MongoDB the field of @joinBy is a value the document has, and is asked for nowhere.
+        if (RulesConfig.persistenceOfMode(model.getConfig("mode", "jpa")) == RulesConfig.Persistence.MONGO) return;
+        for (Entity entity : entities) {
+            if (!entity.getMetaInfo().hasMetaAnnotation("embeddable") && entity.getItems() != null)
+                joined(entity, model);
+        }
+    }
+
+    /**
+     * Marks each reference to another aggregate the model joins on a field of its own (@joinBy) with that field: it holds
+     * the identity as the one written above does, and the row it names has to exist as well (DddReferenceRules). Not where
+     * the column is no key of the row, nor an optional one by the entity's own key: that row may come after this one.
+     */
+    private static void joined(Entity entity, ECoreModel model) {
+        String name = entity.getIdentity().getName();
+        String ownRoot = rootOf(name, model);
+        ModelComponentItems<Field> items = entity.getItems();
+        for (int i = 0; i < items.size(); i++) {
+            Field f = items.get(i);
+            Entity target = f.hasAnnotation("idref") ? null : target(f, model);
+            String by = target == null ? null : f.getAnnotationValue("joinby", "joinfield");
+            Field held = null;
+            if (by != null)
+                for (Field own : SpecFactory.fieldsOf(entity)) if (own.getName().equals(by.trim())) held = own;
+            if (held == null || held.hasAnnotation("transient", "formula")) continue;
+            if ((held.isPrimaryKey() || held.hasAnnotation("pk")) && !f.hasAnnotation("notnull")) continue;
+            String targetName = target.getIdentity().getName();
+            if (SpecFactory.aggregateOfModel(targetName, model) != null) continue;
+            if (targetName.equals(ownRoot) && !targetName.equals(name)) continue;
+            Field pk = singleKey(target);
+            if (pk == null || !sameType(pk, held)) continue;
+            f.getAnnotationMap().put("joinkey", Annotation.create("joinkey", by.trim()));
+        }
+    }
+
+    /** Whether both hold the same kind of key: a long, an int or a string. */
+    static boolean sameType(Field one, Field other) {
+        String type = dslType(one);
+        String its = type == null ? null : dslType(other);
+        return its != null && type.replaceAll("\\(.*", "").equals(its.replaceAll("\\(.*", ""));
     }
 
     /** Rewrites the references in the keys, or all; whether there was one. */
     private static boolean apply(
             ECoreModel model,
+            List<ECoreModel> models,
             List<Entity> entities,
             Parser parser,
             boolean shortColumns,
@@ -82,46 +135,36 @@ final class IdReferences {
             boolean keys) {
         boolean any = false;
         for (Entity entity : entities) {
-            if (entity.getMetaInfo().hasMetaAnnotation("embeddable")
-                    || entity.getMetaInfo().hasMetaAnnotation("abstract")) continue;
+            if (entity.getMetaInfo().hasMetaAnnotation("embeddable")) continue;
+            // An @abstract(entity) root is served by an API of its own, which names the key as it always did.
+            if (entity.getMetaInfo().hasMetaAnnotation("abstract") && !SpecFactory.isFrame(entity)) continue;
             if (entity.getItems() == null) continue;
             String name = entity.getIdentity().getName();
-            String ownRoot = rootOf(name, model);
 
             List<Field> own = new ArrayList<Field>();
             ModelComponentItems<Field> items = entity.getItems();
             for (int i = 0; i < items.size(); i++) own.add(items.get(i));
 
             for (Field f : own) {
-                Entity target = target(f, model);
-                if (target == null) continue;
                 boolean key = f.isPrimaryKey() || f.hasAnnotation("pk");
                 if (keys && !key) continue;
-                if (f.hasAnnotation("cascade") || f.hasAnnotation("embedded") || f.hasAnnotation("joinby")
-                        || f.hasAnnotation("joinfield") || f.hasAnnotation("objectref")) continue;
-                if (f.hasAnnotation("onetomany") || f.hasAnnotation("manytomany")) continue;
-                String mappedBy = f.getAnnotation("onetoone") == null ? null
-                        : f.getAnnotation("onetoone").getProperties() == null ? null
-                        : f.getAnnotation("onetoone").getProperties().getProperty("mappedBy");
-                if (mappedBy != null) continue;
-
+                List<Entity> rows = target(f, model) == null ? new ArrayList<Entity>() : rowsWith(f, entity, models);
+                Entity target = referred(rows, f, model);
+                if (target == null) continue;
                 String targetName = target.getIdentity().getName();
-                // A root of its own; not this entity's own root, which a
-                // member points back at. A root that refers to its own kind
-                // (a comment's parent) refers to another instance, another
-                // aggregate, so it is referenced by its id like any other root.
-                if (SpecFactory.aggregateOfModel(targetName, model) != null) continue;
-                if (targetName.equals(ownRoot) && !targetName.equals(name)) continue;
-
                 Field pk = singleKey(target);
-                if (pk == null) continue;
                 String type = dslType(pk);
-                if (type == null) continue;
-
                 String idName = pk.getName().startsWith(f.getName())
                         ? pk.getName()
                         : f.getName() + Character.toUpperCase(pk.getName().charAt(0)) + pk.getName().substring(1);
-                if (hasField(entity, idName)) {
+                if (SpecFactory.isFrame(entity) && namedByADto(rows, f, pk, idName, models)) continue;
+                boolean taken = false;
+                boolean ownKind = false;
+                for (Entity row : rows) {
+                    taken |= hasField(row, idName);
+                    ownKind |= targetName.equals(row.getIdentity().getName());
+                }
+                if (taken) {
                     io.elasticore.base.util.ConsoleLog.storeLog("DSL_WARN", String.format(
                             "[%s] %s.%s refers to another aggregate, and %s is already a field - the reference"
                                     + " stays an object. Rename the field, or mark it @objectref.",
@@ -133,9 +176,12 @@ final class IdReferences {
                 if (column == null || column.isEmpty()) {
                     // A root's reference to its own kind keeps the column the relation
                     // had, whatever else the setting renames, so the table does not change.
-                    if (fieldColumns) {
+                    // So does a relation of an @abstract class: the setting named none of
+                    // those before, and the rows are there.
+                    boolean kept = SpecFactory.isFrame(entity);
+                    if (fieldColumns && !kept) {
                         column = StringUtils.camelToSnake(f.getName()) + "_id";
-                    } else if (shortColumns && !targetName.equals(name)) {
+                    } else if (shortColumns && !ownKind && !kept) {
                         // The column is named after the field it is: customer_id.
                         column = StringUtils.camelToSnake(idName);
                     } else {
@@ -157,14 +203,18 @@ final class IdReferences {
                 if ("false".equalsIgnoreCase(String.valueOf(f.getAnnotationValue("updatable")).trim())) {
                     line.append(" @updatable(false)");
                 }
+                // Whether a PUT changes it once the root is stored, and whether only the root's own methods do.
+                if (f.hasAnnotation("editable")) line.append(" @editable");
+                if (f.hasAnnotation("behavior")) line.append(" @behavior");
                 // And whose it is to write: which row the relation points at is what the identity says.
                 if (GuardMarks.adminOnly(f)) line.append(" @access(admin)");
-                // The identity is what the DTO carries of the relation, so a relation never answered is not told by it.
-                if (f.hasAnnotation("writeonly", "nooutput")) line.append(" @writeonly");
                 // A reference in the key is there by the identity, in the relation's place: the order of a key is that
                 // of its path, of its class and of the table's key. The relation is read-only.
                 if (key) line.append(" @id");
                 Field id = parser.parse(idName, line.toString(), entity);
+                // The identity is what the DTO carries of the relation: what hides that or closes it holds for this
+                // too.
+                io.elasticore.base.model.pub.rules.base.FieldAccess.handOn(f, id.getAnnotationMap());
                 if (key) entity.addDerivedKey(f, id);
                 else entity.addDerivedField(id);
                 any = true;
@@ -204,6 +254,8 @@ final class IdReferences {
                 if (target.getIdentity().getName().equals(rootOf(name, model))) continue;
                 List<Field> key = keyOf(target);
                 if (key.isEmpty() || (key.size() == 1 && target(key.get(0), model) == null)) continue;
+                // One of several values is sent by all of them (MapperBaseRules.compositeWriteBack).
+                if (SpecFactory.keyClassOf(target.getIdentity().getName()) != null) continue;
                 List<String> values = new ArrayList<String>();
                 values(f.getName(), target, model, values, 0);
                 io.elasticore.base.model.pub.rules.SourceCode.dslWarnOnce(String.format(
@@ -219,6 +271,50 @@ final class IdReferences {
                         String.join(", ", values)));
             }
         }
+    }
+
+    /**
+     * Reads a reference lazily that could lose its key otherwise: read with its row it is null where the filter of the
+     * entity hides that row, and a key that is a relation, or holds one, has no field beside it that keeps it
+     * (HiddenReference). A lazy one knows its key itself.
+     */
+    static void readLate(ECoreModel model) {
+        ModelComponentItems<Entity> all = model.getEntityModels().getItems();
+        for (int i = 0; i < all.size(); i++) {
+            Entity entity = all.get(i);
+            for (Field f : SpecFactory.fieldsOf(entity)) {
+                if (f.hasAnnotation("joinby", "joinfield", "join", "manytomany", "embedded", "transient", "id", "pk")
+                        || "LAZY".equalsIgnoreCase(f.getAnnotationValue("fetch"))
+                        || !SpecFactory.namesFiltered(f, model)
+                        || !hasARelationInItsKey(f.getTypeInfo().getCoreItemType(), model)) continue;
+                f.getAnnotationMap().put("fetch", Annotation.create("fetch", "LAZY"));
+                f.getAnnotationMap().put("readlate", Annotation.create("readlate", "true"));
+                // It would be read with its row again by each page of a search.
+                boolean fetched = f.getAnnotationMap().remove("fetchjoin") != null;
+                String type = f.getTypeInfo().getCoreItemType();
+                io.elasticore.base.model.pub.rules.SourceCode.dslWarnOnce(String.format(
+                        "[%s] %s.%s: it is read lazily%s. The key of %s is a relation or holds one, and where the row filter of"
+                                + " %s hides the row, an update could not keep that key otherwise. Write @fetch(LAZY)%s to say"
+                                + " so yourself, and this note ends.",
+                        model.getInternalDomainName(),
+                        entity.getIdentity().getName(),
+                        f.getName(),
+                        fetched ? ", and not fetched with a page (@fetchjoin)" : "",
+                        type,
+                        type,
+                        fetched ? " in the place of @fetchjoin" : ""));
+            }
+        }
+    }
+
+    private static boolean hasARelationInItsKey(String type, ECoreModel model) {
+        Entity target = SortablePaths.entityNamed(type, model);
+        if (target == null) return false;
+        for (Field key : keyOf(target)) {
+            if (!key.getTypeInfo().isBaseType()
+                    && SortablePaths.entityNamed(key.getTypeInfo().getCoreItemType(), model) != null) return true;
+        }
+        return false;
     }
 
     /** Whether the model says itself that no request writes the reference: the server sets it, or the DTO has none (--). */
@@ -250,6 +346,85 @@ final class IdReferences {
             String type = dslType(f);
             out.add(name + ": " + (type == null ? f.getTypeInfo().getCoreItemType() : type));
         }
+    }
+
+    /** The entities with rows that have the field: the one that declares it, or each that takes it over from its class. */
+    @SuppressWarnings("ReferenceEquality") // the same field, not one of the same name
+    private static List<Entity> rowsWith(Field f, Entity declares, List<ECoreModel> models) {
+        List<Entity> rows = new ArrayList<Entity>();
+        if (!SpecFactory.isFrame(declares)) {
+            rows.add(declares);
+            return rows;
+        }
+        for (Entity entity : SpecFactory.extending(declares, models)) {
+            // Not one that declares a field of the name itself.
+            if (entity.getAllFieldListMap().get(f.getName()) == f) rows.add(entity);
+        }
+        return rows;
+    }
+
+    /**
+     * Whether a DTO the developer wrote for one of these entities names the key itself, by another name than the identity
+     * has: {@code buyerBuyerId: long @ref(buyer.buyerId)}, the one way there was before the relation came into the DTO. The
+     * identity would take its place, and with it what clients send today, so the relation stays the object it reads.
+     */
+    private static boolean namedByADto(List<Entity> rows, Field f, Field pk, String idName, List<ECoreModel> models) {
+        String key = f.getName() + "." + pk.getName();
+        for (ECoreModel model : models) {
+            if (model == null || model.getDataTransferModels() == null) continue;
+            ModelComponentItems<DataTransfer> dtos =
+                    model.getDataTransferModels().getItems();
+            for (int i = 0; i < dtos.size(); i++) {
+                DataTransfer dto = dtos.get(i);
+                if ("entity".equals(dto.getMetaInfo().getMetaAnnotationValue(EntityAnnotation.META_TYPE))
+                        || !rows.contains(SpecFactory.shownBy(dto, model))) continue;
+                ModelComponentItems<Field> lines = dto.getItems();
+                for (int j = 0; lines != null && j < lines.size(); j++) {
+                    Field line = lines.get(j);
+                    if (key.equals(line.getAnnotationValue("ref")) && !idName.equals(line.getName())) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** The root every one of these entities refers to by its key, or null. */
+    private static Entity referred(List<Entity> rows, Field f, ECoreModel model) {
+        Entity target = null;
+        for (Entity row : rows) {
+            String name = row.getIdentity().getName();
+            target = referred(name, rootOf(name, model), f, model);
+            if (target == null) return null;
+        }
+        return target;
+    }
+
+    /** The root of another aggregate a relation of the entity refers to by its single key, or null. */
+    private static Entity referred(String name, String ownRoot, Field f, ECoreModel model) {
+        Entity target = target(f, model);
+        if (target == null) return null;
+        if (f.hasAnnotation("cascade")
+                || f.hasAnnotation("embedded")
+                || f.hasAnnotation("joinby")
+                || f.hasAnnotation("joinfield")
+                || f.hasAnnotation("objectref")) return null;
+        if (f.hasAnnotation("onetomany") || f.hasAnnotation("manytomany") || f.hasAnnotation("transient")) return null;
+        String mappedBy = f.getAnnotation("onetoone") == null
+                ? null
+                : f.getAnnotation("onetoone").getProperties() == null
+                        ? null
+                        : f.getAnnotation("onetoone").getProperties().getProperty("mappedBy");
+        if (mappedBy != null) return null;
+
+        String targetName = target.getIdentity().getName();
+        // A root of its own; not this entity's own root, which a
+        // member points back at. A root that refers to its own kind
+        // (a comment's parent) refers to another instance, another
+        // aggregate, so it is referenced by its id like any other root.
+        if (SpecFactory.aggregateOfModel(targetName, model) != null) return null;
+        if (targetName.equals(ownRoot) && !targetName.equals(name)) return null;
+        Field pk = singleKey(target);
+        return pk == null || dslType(pk) == null ? null : target;
     }
 
     private static Entity target(Field f, ECoreModel model) {

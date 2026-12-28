@@ -44,9 +44,12 @@ final class OrmMapping {
         CALLBACK_TAGS.put("PostLoad", "post-load");
     }
 
-    /** Hibernate annotations with no XML form that are safe to drop. */
+    /** A field Hibernate reads by its getter (DddReferenceRules): {@code access="PROPERTY"} in the XML, which is JPA's. */
+    private static final String READ_BY_GETTER = "org.hibernate.annotations.AttributeAccessor";
+
+    /** Hibernate annotations with no XML form that are safe to drop, and the one that is an attribute there. */
     private static final Set<String> DROPPED = new HashSet<String>(Arrays.asList(
-            "org.hibernate.annotations.DynamicUpdate", "org.hibernate.annotations.DynamicInsert"));
+            "org.hibernate.annotations.DynamicUpdate", "org.hibernate.annotations.DynamicInsert", READ_BY_GETTER));
 
     /**
      * Hibernate annotations its own orm.xml schema says too: a delete that
@@ -71,13 +74,43 @@ final class OrmMapping {
     private boolean hibernateSchema;
 
     private static final Set<String> FIELD_SUPPORTED = new HashSet<String>(Arrays.asList(
-            "Id", "GeneratedValue", "SequenceGenerator", "Column", "Convert", "Version", "ManyToOne", "OneToOne",
-            "OneToMany", "ManyToMany", "JoinColumn", "JoinTable", "Embedded", "EmbeddedId", "Transient", "Lob",
-            "Enumerated", "Basic", "OrderBy", "AttributeOverride", "AttributeOverrides"));
+            "Id",
+            "GeneratedValue",
+            "SequenceGenerator",
+            "Column",
+            "Convert",
+            "Version",
+            "ManyToOne",
+            "OneToOne",
+            "OneToMany",
+            "ManyToMany",
+            "JoinColumn",
+            "JoinColumns",
+            "JoinTable",
+            "Embedded",
+            "EmbeddedId",
+            "Transient",
+            "Lob",
+            "Enumerated",
+            "Basic",
+            "OrderBy",
+            "AttributeOverride",
+            "AttributeOverrides",
+            "AssociationOverride",
+            "AssociationOverrides"));
 
     private static final Set<String> CLASS_SUPPORTED = new HashSet<String>(Arrays.asList(
-            "Entity", "MappedSuperclass", "Embeddable", "Table", "EntityListeners", "Inheritance",
-            "DiscriminatorColumn", "DiscriminatorValue", "IdClass", "Access"));
+            "Entity",
+            "MappedSuperclass",
+            "Embeddable",
+            "Table",
+            "EntityListeners",
+            "Inheritance",
+            "DiscriminatorColumn",
+            "DiscriminatorValue",
+            "IdClass",
+            "Access",
+            "AssociationOverrides"));
 
     // ---- what was read --------------------------------------------------
 
@@ -110,6 +143,7 @@ final class OrmMapping {
     static final class Member {
         final String name;
         final List<Anno> annos = new ArrayList<Anno>();
+        boolean readByGetter;
 
         Member(String name) {
             this.name = name;
@@ -124,6 +158,9 @@ final class OrmMapping {
         final List<Member> fields = new ArrayList<Member>();
         final Map<String, String> callbacks = new LinkedHashMap<String, String>();
         Map<String, String> imports;
+
+        /** The class it extends, by the name the declaration has; null for none. */
+        String above;
     }
 
     private final Map<String, ClassMap> classes = new LinkedHashMap<String, ClassMap>();
@@ -223,15 +260,20 @@ final class OrmMapping {
     // ---- reading a class --------------------------------------------------
 
     private static final Pattern CLASS_DECL = Pattern.compile("\\b(?:class|interface|object)\\s+(\\w+)");
+    /** {@code class Store extends StoreBase}, {@code class Store : StoreBase()}. */
+    private static final Pattern CLASS_ABOVE =
+            Pattern.compile("\\bclass\\s+\\w+\\s*(?:\\([^)]*\\)\\s*)?(?:extends\\s+|:\\s*)([\\w.]+)");
+
     private static final Pattern KT_FUN = Pattern.compile("\\bfun\\s+(\\w+)\\s*\\(");
     private static final Pattern JAVA_METHOD = Pattern.compile(
             "^\\s*(?:(?:public|protected|private|static|final|synchronized|abstract|default)\\s+)*"
                     + "[\\w<>\\[\\],.? ]+?\\s+(\\w+)\\s*\\([^;]*$");
-    private static final Pattern KT_PROPERTY = Pattern.compile("\\b(?:var|val)\\s+(\\w+)");
+    // With a $, the key of a reference once more (HiddenReference), which Kotlin has between backticks.
+    private static final Pattern KT_PROPERTY = Pattern.compile("\\b(?:var|val)\\s+`?([\\w$]+)");
     // The terminator is optional: an initializer may continue on the next line.
-    private static final Pattern JAVA_FIELD = Pattern.compile(
-            "^\\s*(?:(?:public|protected|private|static|final|transient|volatile)\\s+)*"
-                    + "[\\w<>\\[\\],.? ]+?\\s+(\\w+)\\s*(=.*)?;?\\s*$");
+    private static final Pattern JAVA_FIELD =
+            Pattern.compile("^\\s*(?:(?:public|protected|private|static|final|transient|volatile)\\s+)*"
+                    + "[\\w<>\\[\\],.? ]+?\\s+([\\w$]+)\\s*(=.*)?;?\\s*$");
 
     /**
      * The class without its JPA annotations; what they said is remembered for
@@ -302,6 +344,8 @@ final class OrmMapping {
                 if (!topClassSeen && cls.group(1).equals(className)) {
                     topClassSeen = true;
                     classDepth = depth;
+                    Matcher above = CLASS_ABOVE.matcher(t);
+                    if (above.find()) cm.above = above.group(1);
                     applyClass(cm, pending, out);
                 }
                 pending.clear();
@@ -417,6 +461,7 @@ final class OrmMapping {
                 return;
             }
             if (!isJpa(a)) {
+                m.readByGetter |= READ_BY_GETTER.equals(a.fqcn);
                 if (a.fqcn != null && (a.fqcn.startsWith("org.hibernate.")) && !DROPPED.contains(a.fqcn)) {
                     warnings.add(String.format("%s.%s: @%s is Hibernate's and stays on the field", cm.fqcn, name, a.simple));
                 }
@@ -453,6 +498,9 @@ final class OrmMapping {
     private void removeJpaAndDropped(List<Object[]> pending, List<String> out) {
         for (Object[] p : pending) {
             Anno a = (Anno) p[1];
+            // Spring Data reads the class of a key of several fields off the entity, and has no other way: beside the
+            // <id-class> of the file the annotation stays.
+            if (a.simple.equals("IdClass")) continue;
             if (isJpa(a) || (a.fqcn != null && DROPPED.contains(a.fqcn))) out.set((Integer) p[0], null);
             if (hibernateXml(a)) {
                 out.set((Integer) p[0], null);
@@ -629,14 +677,19 @@ final class OrmMapping {
     private static Object value(String v, Map<String, String> imports, String pkg) {
         v = v.trim();
         if (v.startsWith("\"")) {
-            return new Str(v.substring(1, v.length() - 1).replace("\\\"", "\"").replace("\\\\", "\\"));
+            // Kotlin has a $ behind a backslash: the key of a reference once more, in a value behind a prefix.
+            return new Str(v.substring(1, v.length() - 1)
+                    .replace("\\\"", "\"")
+                    .replace("\\$", "$")
+                    .replace("\\\\", "\\"));
         }
         if (v.startsWith("{") || v.startsWith("[")) {
             List<Object> list = new ArrayList<Object>();
             for (String item : splitTop(v.substring(1, v.length() - 1))) list.add(value(item, imports, pkg));
             return list;
         }
-        if (v.startsWith("@") || v.matches("^[A-Z][\\w.]*\\(.*")) {
+        // Kotlin writes one inside another without the @, by its name or with the package.
+        if (v.startsWith("@") || v.matches("^(?:[a-z_]\\w*\\.)*[A-Z][\\w.]*\\(.*")) {
             List<Anno> nested = new ArrayList<Anno>();
             parseAnnotations(v.startsWith("@") ? v : "@" + v, nested, imports, pkg);
             return nested.isEmpty() ? v : nested.get(0);
@@ -860,8 +913,25 @@ final class OrmMapping {
                 if (method != null) x.append("        <").append(tag).append(" method-name=\"").append(method).append("\"/>\n");
             }
         }
+        if ("entity".equals(cm.kind)) associationOverrides(x, "        ", overridesOf(cm));
         writeAttributes(x, cm);
         x.append("    </").append(cm.kind).append(">\n");
+    }
+
+    /**
+     * What an entity says of the values it takes over, and what the class above it says that is no entity: the generated
+     * StoreBase of a Store with behaviour of its own. JPA's schema has such an override on an entity alone.
+     */
+    private List<Anno> overridesOf(ClassMap cm) {
+        List<Anno> out = new ArrayList<Anno>(cm.annos);
+        ClassMap x = cm;
+        for (int i = 0; x.above != null && i < 50; i++) {
+            ClassMap above = classes.get(x.above.indexOf('.') < 0 ? cm.pkg + "." + x.above : x.above);
+            if (above == null || !"mapped-superclass".equals(above.kind)) break;
+            out.addAll(above.annos);
+            x = above;
+        }
+        return out;
     }
 
     private void writeTable(StringBuilder x, Anno table) {
@@ -936,15 +1006,28 @@ final class OrmMapping {
         return "basic";
     }
 
+    /**
+     * Whether the join column says NOT NULL and nothing else, in a value object or what one takes over: Hibernate 7 lets no
+     * entity name the column of its place where the value's mapping file has a join-column, so the relation says it.
+     */
+    private static boolean requiredByTheRelation(Anno join, ClassMap cm) {
+        return join != null
+                && ("embeddable".equals(cm.kind) || "mapped-superclass".equals(cm.kind))
+                && join.args.size() == 1
+                && "false".equals(String.valueOf(join.arg("nullable")));
+    }
+
     private void writeMember(StringBuilder e, String kind, Member m, ClassMap cm) {
         String ind = "            ";
         e.append(ind).append('<').append(kind).append(" name=\"").append(m.name).append('"');
+        if (m.readByGetter) attr(e, "access", "PROPERTY");
         Anno rel = find(m.annos, relationName(kind));
         if (rel != null && find(m.annos, "Id") != null) attr(e, "id", "true");
         if (rel != null) {
             if (rel.arg("fetch") != null) attr(e, "fetch", enumConstant(rel.arg("fetch")));
             if (rel.arg("mappedBy") != null) attr(e, "mapped-by", rel.arg("mappedBy"));
             if (rel.arg("optional") != null) attr(e, "optional", rel.arg("optional"));
+            else if (requiredByTheRelation(find(m.annos, "JoinColumn"), cm)) attr(e, "optional", "false");
             if (rel.arg("orphanRemoval") != null) attr(e, "orphan-removal", rel.arg("orphanRemoval"));
             if (rel.arg("targetEntity") != null) attr(e, "target-entity", classOf(rel.arg("targetEntity"), cm));
         }
@@ -1011,20 +1094,14 @@ final class OrmMapping {
         }
         if (kind.startsWith("many-to-") || kind.startsWith("one-to-")) {
             Anno table = find(m.annos, "JoinTable");
-            if (table != null) {
-                body.append(inner).append("<join-table");
-                if (table.arg("name") != null) attr(body, "name", table.arg("name"));
-                body.append(">\n");
-                for (Object jc : list(table.arg("joinColumns"))) {
-                    if (jc instanceof Anno) column(body, inner + "    ", "join-column", (Anno) jc);
-                }
-                for (Object jc : list(table.arg("inverseJoinColumns"))) {
-                    if (jc instanceof Anno) column(body, inner + "    ", "inverse-join-column", (Anno) jc);
-                }
-                body.append(inner).append("</join-table>\n");
-            }
+            if (table != null) joinTable(body, inner, table);
             for (Anno a : m.annos) {
-                if (a.simple.equals("JoinColumn")) column(body, inner, "join-column", a);
+                if (a.simple.equals("JoinColumn") && !requiredByTheRelation(a, cm))
+                    column(body, inner, "join-column", a);
+                if (!a.simple.equals("JoinColumns")) continue;
+                for (Object jc : list(a.arg("value"))) {
+                    if (jc instanceof Anno) column(body, inner, "join-column", (Anno) jc);
+                }
             }
             if (rel != null && rel.arg("cascade") != null) {
                 body.append(inner).append("<cascade>\n");
@@ -1035,28 +1112,55 @@ final class OrmMapping {
             }
         }
         if ("embedded".equals(kind) || "embedded-id".equals(kind)) {
-            List<Anno> overrides = new ArrayList<Anno>();
-            for (Anno a : m.annos) {
-                if (a.simple.equals("AttributeOverride")) overrides.add(a);
-                if (a.simple.equals("AttributeOverrides")) {
-                    for (Object o : list(a.arg("value"))) {
-                        if (o instanceof Anno) overrides.add((Anno) o);
-                    }
-                }
-            }
-            for (Anno o : overrides) {
+            for (Anno o : overrides(m.annos, "AttributeOverride")) {
                 body.append(inner).append("<attribute-override");
                 if (o.arg("name") != null) attr(body, "name", o.arg("name"));
                 body.append(">\n");
                 if (o.arg("column") instanceof Anno) column(body, inner + "    ", "column", (Anno) o.arg("column"));
                 body.append(inner).append("</attribute-override>\n");
             }
+            associationOverrides(body, inner, m.annos);
         }
         if (body.length() == 0) {
             e.append("/>\n");
         } else {
             e.append(">\n").append(body).append(ind).append("</").append(kind).append(">\n");
         }
+    }
+
+    private static void associationOverrides(StringBuilder body, String ind, List<Anno> annos) {
+        for (Anno o : overrides(annos, "AssociationOverride")) {
+            body.append(ind).append("<association-override");
+            attr(body, "name", o.arg("name"));
+            body.append(">\n");
+            for (Object c : list(o.arg("joinColumns"))) column(body, ind + "    ", "join-column", (Anno) c);
+            if (o.arg("joinTable") instanceof Anno) joinTable(body, ind + "    ", (Anno) o.arg("joinTable"));
+            body.append(ind).append("</association-override>\n");
+        }
+    }
+
+    private static void joinTable(StringBuilder body, String ind, Anno table) {
+        body.append(ind).append("<join-table");
+        if (table.arg("name") != null) attr(body, "name", table.arg("name"));
+        body.append(">\n");
+        for (Object jc : list(table.arg("joinColumns"))) {
+            if (jc instanceof Anno) column(body, ind + "    ", "join-column", (Anno) jc);
+        }
+        for (Object jc : list(table.arg("inverseJoinColumns"))) {
+            if (jc instanceof Anno) column(body, ind + "    ", "inverse-join-column", (Anno) jc);
+        }
+        body.append(ind).append("</join-table>\n");
+    }
+
+    /** The overrides of a kind among the annotations: each by itself, or in the annotation that holds several. */
+    static List<Anno> overrides(List<Anno> annos, String kind) {
+        List<Anno> out = new ArrayList<Anno>();
+        for (Anno a : annos) {
+            if (a.simple.equals(kind)) out.add(a);
+            if (!a.simple.equals(kind + "s")) continue;
+            for (Object o : list(a.arg("value"))) if (o instanceof Anno) out.add((Anno) o);
+        }
+        return out;
     }
 
     private static String relationName(String kind) {
@@ -1130,6 +1234,7 @@ final class OrmMapping {
                 boolean ours = name.startsWith("jakarta.persistence.")
                         || name.startsWith("javax.persistence.")
                         || name.startsWith("org.hibernate.annotations.Dynamic")
+                        || name.equals(READ_BY_GETTER)
                         || HIBERNATE_XML.contains(name);
                 if (ours && !name.endsWith(".*")) {
                     String simple = name.substring(name.lastIndexOf('.') + 1);

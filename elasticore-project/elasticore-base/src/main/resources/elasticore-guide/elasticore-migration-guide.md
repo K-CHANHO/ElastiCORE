@@ -105,7 +105,7 @@ keeps both columns). A `mappedBy` that names no to-one field back is a DSL warni
 JPA with `@embedded(prefix)` where Hibernate makes the tables (`ddl-auto`). **What you see:**
 - *Inherited fields are stored.* 3.0 stored none under MyBatis, and under JPA none that come from a value object: no column, `null` in
   every answer. Now each embedding has their columns (`hall_fee`). The next migration adds them, empty; what was sent before is lost.
-- *An extended value object is `@MappedSuperclass`.* An entity that embeds the parent (`spot: Spot @Embedded`) under Hibernate 6.6 or later
+- *An extended value object is `@MappedSuperclass`.* An entity that embeds the parent once (`spot: Spot @Embedded`) under Hibernate 6.6 or later
   (Spring Boot 3.4) had the child's columns and `spot_dtype NOT NULL`, which nothing fills any more: drop them before you deploy, or
   every insert fails. Only where Hibernate made the table; the project DDL never had them.
 - *Names under a prefix.* Fields from an `@abstract` class and those of a value object inside were stored without the outer prefix. They get
@@ -116,7 +116,24 @@ JPA with `@embedded(prefix)` where Hibernate makes the tables (`ddl-auto`). **Wh
 - *A value object inside a value object* in layered JPA is shown, and stored by a create: 3.0 stored it by an update alone. And a part
   marked `@updatable(false)` keeps its first value under MyBatis and behind a prefix too.
 - *A value object with `@dto` in ddd and hexagonal Java* compiles: the mapper makes it with its constructor. One that also refers to an
-  entity stops the build.
+  entity stops the build: put the reference on the entity that holds the value, or leave `@dto` off the value (not under MyBatis).
+- *A reference, a collection, another value or a `java.time.Period` that a value object takes from an `@abstract` class* (`createdBy: User @ManyToOne`)
+  has no column under MyBatis, as before: the build goes on and says so with a DSL warning. One the value declares itself stops the build. Put it on the entity that holds the value.
+- *A relation in a value object under a prefix* (JPA) is read by the column with the prefix, `home_clerk`, which the project DDL always had: 3.0
+  read `clerk_clerk_id`, so on that DDL the application did not start. Where Hibernate made the table, the column gets the new name.
+- *`!` fields of an `@abstract` class* above an optional value are nullable in that table: 3.0 refused a row without the value.
+- *`@unique` on a field of a value object* has a unique index in each place it is embedded or listed, over JPA and MyBatis (`uk_store_home_no`); 3.0 made one
+  in no project DDL. MongoDB has one of the document, made at start where `auto-index-creation` is on - with those of a `@unique` field of an
+  `@abstract` class and of every `@index` after the first, which 3.0 left out. A second row with a taken value is answered 409.
+- *A `datetime` of a value object* is `2026-12-25 10:11:12` in the JSON of ddd, hexagonal, MyBatis and MongoDB, as a row's own is; 3.0 sent and took
+  `2026-12-25T10:11:12` there, which is refused now (400). A `date` follows its `@format`. A client that reads or sends one changes with it.
+- *The checks of the fields from an `@abstract` class*, and those of a value object inside a value object, are made in the same modes: a request
+  without a required one (`memo: string(30)!`), or with one too long, is 400.
+- *A sort by a value object inside another* names its parts, `box.pin.tel+`: `box.pin+`, the whole of it, is answered 400.
+- *A part the layered DTO holds under a name of its own* (`homeFee @ref(home.fee)`) is stored for a row without the value too: 3.0 answered 200
+  and stored nothing.
+- *A required part left out of an update* is a 400 where the value is a new one or replaces the row's (`home.spotNo: must not be null`): 3.0
+  stored the value without it. A client that sends a part of a value, in ddd, hexagonal, MyBatis or MongoDB, sends all it requires.
 **What to do:** where Hibernate made the tables, `ddl-auto: update` widens no column and renames none. Do it yourself before the new version
 starts (PostgreSQL shown). Values already rounded to two decimals are lost.
 
@@ -124,10 +141,24 @@ starts (PostgreSQL shown). Values already rounded to two decimals are lost.
 ALTER TABLE fair ALTER COLUMN hall_fee TYPE numeric(10,3);     -- decimal and money of more than two decimals
 ALTER TABLE fair ALTER COLUMN hall_note TYPE varchar(500);     -- string longer than 255, and text
 ALTER TABLE store RENAME COLUMN memo TO home_memo;             -- a name that gets its prefix
+ALTER TABLE store RENAME COLUMN clerk_clerk_id TO home_clerk;  -- the key of a relation in it
+ALTER TABLE store ALTER COLUMN code DROP NOT NULL;             -- a required field of an @abstract class above an optional value
 ALTER TABLE stop DROP COLUMN spot_dtype;                       -- and the columns of the child it had
 ```
 
-**The 3.0 behaviour:** no setting. `output = 'v2'` writes what 2.x writes.
+The migration that adds a unique index fails where two rows have the same value. Look first, for each `uk_` index it makes:
+`SELECT home_no FROM store GROUP BY home_no HAVING COUNT(home_no) > 1`.
+
+**The 3.0 behaviour:** no setting; without `@unique`, or with `@unique(false)`, there is no index. `output = 'v2'` writes what 2.x writes.
+
+### @transient fields
+
+**Who:** a field marked `@transient` over JPA or MongoDB. No guide named the word, and 2.x does not read it. **What you see:** the field is in no
+column and no document any more; MyBatis already kept none. A new row's value is gone after the request, and a row read back has none. The column
+stays in the table with its values: the next migration lists it for you to drop. A `!` field's column is NOT NULL and refuses every new row
+until it is dropped or made nullable. **What to do:** take `@transient` off a field whose values you keep, before you build - the code is then what 3.0
+wrote. Otherwise drop the column. A search or a `@unique` on such a field stops the build and says so.
+**The 3.0 behaviour:** the field without the word.
 
 ### @column on an enumeration field
 
@@ -357,6 +388,40 @@ enumeration's `.ts` gains `XxxColumns`, those columns by value (`NotificationKin
 nothing already there changes. A value not of its column's type is `null` with a DSL warning. **What to do:** nothing; a
 list you keep by hand on a screen can read it instead (`elasticore-dsl-guide.md`, "5. Enumeration definition").
 
+### Fields an entity takes over from an @abstract class
+
+**Who:** an entity with `@extend(Base)` where `Base` is `@abstract`, in the 3.0 code of every mode, language and architecture.
+**What you see:** a field of `Base` does what it does when the entity declares it itself. Before, some rules looked at the
+entity's own fields only, mostly without a word:
+
+- A relation of `Base` (`buyer: Buyer @ManyToOne`, `@OneToOne`, a list of members) is in the DTO, in the search DTO and in the client,
+  and what a request sends for it is stored. It was in none of them: a create answered 200 and the column stayed `NULL`.
+  So it is with a value object (`@embeddable @dto`) that extends `Base`: its key is stored in each place the value is held. In layered it
+  is so of a relation of an entity above, too (`Diesel` with `@extend(Engine)` and `Engine.maker`), which `ddd` and `hexagonal` had.
+  A client that sent the key (`buyerBuyerId`) is heard now, and one of a required relation (`buyer: Buyer!`) must be sent: a create
+  without it answers 400 and names the key. Before, every create of such an entity was a 400 (`A required value is missing.`).
+- `states:` may move a field of `Base`; `@stamp`, `@snapshot` and `@compute` of `Base` are filled in. A DSL warning had said that the
+  lifecycle is left out. The state is then moved by its commands alone: a client that set it with
+  `PUT` sends the command, `POST /sale/1/close`. A root that has no commands (`@editable` on its `meta:` under
+  `ddd` and `hexagonal`) goes on taking it in a `PUT`; the build says so.
+- `@signin` finds its `@login` and `@password` in `Base`, and the login is unique in the table of the entity that signs in.
+- Under `ddd` and `hexagonal`, `@editable` on a field of `Base` opens it to `PUT`: with no `@editable` field of its own the root had no
+  `PUT` (405), and has one now that takes such fields and no other.
+- A root with an `@editable` field of its own goes on taking the fields of `Base` that say nothing, the relations among them - one it
+  declares itself without the word is refused (422). The build names them once for each such entity:
+  `[Shop] Sale: PUT sets note, rank of the @abstract class above, which say no @editable - ...`.
+- Under `ddd` and `hexagonal`, a relation of `Base` to another root is held by its identity, as one of the entity's own is: `buyerId` in
+  the entity and in the DTO. The column stays. A key that names no row answers 404 (`reference.Sale.buyer`).
+
+**What to do:** look at the DTOs of such entities in the diff, and mark a relation the API is not to have (`@readonly`, `@access(admin)`, or
+`buyer: --` in a DTO of your own). Where the build names fields a `PUT` sets, write `@editable` on them in `Base` to keep it, or `@readonly` to
+close them. A build with `-Pstrict` that passed stops on these warnings until they are answered; so it does, in layered, on an `@abstract` class with
+`@snapshot` or `@compute`, which only `ddd` and `hexagonal` work out. Code of yours goes on compiling and working: `getBuyer()`, a JPQL query or a `Specification` over `buyer`, and `setBuyer(buyer)`, which sets `buyerId` too - it is
+deprecated and goes after 3.1; call `setBuyerId(buyer.getBuyerId())`. After `setBuyerId` with another key
+`getBuyer()` is `null` until the row is read again. A relation several aggregates see differently (`Base` is the parent of a
+member of the buyer too) stays an object, as with `@objectref`; so does one whose key a DTO of yours names (`buyerBuyerId: long
+@ref(buyer.buyerId)`), and that line goes on working. Take the line out to have `buyerId`.
+
 ### Smaller changes
 
 - **Rows with a rounded decimal code** (over JPA: an enumeration whose `@db` field is a `decimal`, and a code with more than two digits behind the point, `new java.math.BigDecimal("2.2525")`): the column was
@@ -376,6 +441,13 @@ list you keep by hand on a screen can read it instead (`elasticore-dsl-guide.md`
   caller that sent an earlier `To` to make up for them stops doing that.
 - `./gradlew elcore` (the same releases) generates the code the build does, where it was the 2.x generator in every project. An
   `elcore` task written by hand stops at a project's 3.0 code and says so: use the plugin's.
+- A field of a related row in a layered DTO over JPA (`buyerTitle @ref(buyer.title)`) is written only where the row's own API
+  takes it; "@ref(fieldPath)" in `elasticore-annotation-guide.md` lists the fields that are read alone now. A client that
+  changed one of them under the other DTO's name sends it to the row's own API.
+- Such a field is written only while the request leaves the relation where it is. A request that changed the relation and the field at once
+  (`buyerNo: 2, buyerTitle: "..."`), and a create that set one, no longer change the related row: change it by its own API. Before, a
+  sale pointed at buyer 2 and sent back as it was read gave buyer 2 the name of buyer 1. Look at rows changed that way if your
+  screens let a user choose another row next to such a field.
 - Native queries over JPA (`nativeQuery: true` in `repository:`, or your own `@Query(nativeQuery = true)`) work on every Spring
   Boot version. An application with one did not start on 3.4 and later (`NoSuchFieldError: allowComplexParsing`, on 4.1
   `NoSuchMethodError`), and on 3.3 the query failed when it was called: `elasticore-base` brought JSqlParser 4.0 along, and Spring
@@ -413,6 +485,27 @@ list you keep by hand on a screen can read it instead (`elasticore-dsl-guide.md`
   and the name of the entity: run nothing for the upgrade. For the names of the DSL run the statements the warning prints (a rename and an
   update), and write `@jpa:Inheritance(strategy = InheritanceType.SINGLE_TABLE)` beside the two: only together do they go to the class
   JPA reads. `ddl-auto: update` renames nothing.
+- JPA: a class line of `@jpa:` (`@jpa:Where`, `@jpa:SQLRestriction`, `@jpa:SQLDelete`, `@jpa:Immutable`, `@jpa:Cache` and the like) stands on the
+  entity's class, where Hibernate reads it. Two things change by that. Under ddd and hexagonal it moves from the generated `NoteBase` to
+  `Note` (a row filter stands on both); and in every architecture an entity has the row filter of its `@abstract` parents, with their `@Immutable`,
+  `@OptimisticLocking`, `@Cache`, `@Cacheable`, `@Check` and `@Synchronize`, as the 2.x code of a parent with a key had. On Spring Boot 3
+  such an entity answers fewer rows after the upgrade: those the filter leaves out are in no list, search or count, and are 404 by
+  their key. No entity answers more. A filter such as `gone = 0` leaves out the rows whose column is `NULL` as well: count them before you upgrade
+  (`SELECT count(*) FROM note WHERE gone IS NULL`). On Spring Boot 4 the filter held already, and the rest changes as said here. A delete runs the
+  statement of `@SQLDelete`, and an `@Immutable` row is no longer updated. `Note` is your class: a build merges the line into it, and warns
+  with the line to paste while it is missing. Where an entity is to go on answering those rows, take the filter off the parent and write it on
+  the entities that need it.
+- JPA: a row that refers to one a row filter hides (`Loan.card`, with `@jpa:SQLRestriction` on `Card` or its parent) is answered with the key and
+  without the card, and can be changed; one in a value object too (under ddd and hexagonal in Java, and there without the key: env guide 6-9). A reference changed to a hidden row is a 404 (`reference.Loan.card`). One such row was not found by its key and
+  failed a whole page of a search (404, or 500): under ddd and hexagonal on Spring Boot 4 (on 3 too if `Card` is `@editable`), and in layered with a required reference (`Card!`). In layered the reference is fetched as before.
+  The class has the column once more beside it, read-only and without a getter: `card$cardId`. The build merges it into your class. A listener of the runtime, `HiddenKeys`, keeps it (env guide 6-9); your own copy of the runtime (`runtimePackages`) takes the class and its service file (rule guide).
+  **Your own code** gets a loan it did not get, if the reference is required (`Card!`) and the card hidden: in layered from every `em.find` and query; under ddd and hexagonal from `left join fetch l.card` (it threw `FetchNotFoundException`) and from
+  `em.find` or a query with an entity graph of `card` (they left it out), in Kotlin from every one if `Card` has a reference of its own. `loan.getCard()` is `null` then: check it before you use it. Where it is not read with the loan (Java, ddd and
+  hexagonal) it is a proxy that throws `EntityNotFoundException` at its first use, as before. The key is `loan.getCardId()` under ddd and hexagonal, and `l.card.cardId` in JPQL everywhere. `join fetch l.card` and a path such as `l.card.name` leave the loan out, as before.
+  **Look at your rows** if, in layered, `Loan` says `@dynamicupdate(false)` or a rule of your project takes `@DynamicUpdate` off: each update of
+  such a loan stored `NULL` for its card. In a value object (`Place.keeper`) each change of the value did. `SELECT * FROM loan WHERE card_card_id IS NULL` finds the loans without one; a backup says which had one.
+- JPA: a delete takes the hidden rows along that point to the row: those of an `@onDelete(cascade)` and the members it holds, as it does the others. In layered the foreign key
+  refused such a delete until now (409 `referenced`). `@onDelete(restrict)` counts them and says how many are hidden. To keep them, say `setNull` or `restrict`.
 - A search's text of white space or control characters alone asks for nothing, in every store and language: the condition is left
   out, and an update by such a search is refused. Before, JPA took a control character, and MyBatis and MongoDB (Java) a no-break or an
   ideographic space, for a value. Each mapper, MyBatis XML and MongoDB repository with a searched text changes by that line.
@@ -423,6 +516,20 @@ list you keep by hand on a screen can read it instead (`elasticore-dsl-guide.md`
   (`CREATE UNIQUE INDEX uk_customer_vip_profile_profile_id ...`); a second row with the same key answers 409. The next migration makes the
   index and fails where two rows share a key - look first: `SELECT vip_profile_profile_id FROM customer GROUP BY
   vip_profile_profile_id HAVING COUNT(vip_profile_profile_id) > 1`. A relation several rows may share is `@ManyToOne`.
+- A sign-up with a login that exists, and an update that takes one, answer 409 (`already-exists`) before anything is written, in every
+  store. The unique index, which is for two at the same moment, is new over MyBatis (`CREATE UNIQUE INDEX uk_customer_login ...`) and
+  for a `@login` of an `@abstract` class. A new table has it; for a table that is there the next migration has it to review, commented
+  out, since it fails while two rows share a login. Look first: `SELECT login FROM customer GROUP BY login HAVING COUNT(login) > 1`.
+  Nobody signs in with a login two rows have: both get 401. Find out which of the rows is the person's - the older one, the one with
+  the orders - give the other one another login or remove it, and take the comment marks off. A login you mark `@unique` yourself has
+  its index as any other field, not to review. MongoDB: write `@unique` on the login
+  once no two documents share one; the build says so, with the query that finds them (env guide, MongoDB).
+- `@editable` and `@behavior` on a relation to another root hold for the identity it is held by, under `ddd` and `hexagonal`: with
+  `@editable` a `PUT` changes `buyerId`, which it refused; with `@behavior` no request sets it, a create included.
+- `@jsonignore` on a relation, and Jackson's own annotations (`@dto:...JsonIgnore`, `JsonProperty(access = ...)`), hold for its key and its
+  nested row as `@writeonly` and `@readonly` do. A client that read such a relation or sent its key no longer does; if it should,
+  take the word off the relation. In `layered` over JPA a `PUT` no longer moves a relation marked `@updatable(false)` (it answers 200, and the row stays), and the key of a
+  `@writeonly` relation is searched only where the relation says `@search`.
 - `@search(words:...)` over the entity's own `@encrypt` field stops the build, as the annotation guide says: such a word search found
   nothing. Leave the field out of the words, and search it by its own `@search(eq)`.
 - A repository method by name over an `@encrypt` field (`existsByPhone`) is a DSL warning, and stops a build with `-Pstrict`. It never found a
@@ -435,6 +542,59 @@ list you keep by hand on a screen can read it instead (`elasticore-dsl-guide.md`
   had a `TINYINT`: the application did not start with `validate`, and a save failed. In Kotlin, and for a list in a value object, there was no
   table at all. With migrations the next one makes the missing tables (take out one you made by hand) and has the change of the
   type as a comment to review: remove the comment marks. If the enumeration had no code before, its rows hold ordinals: change them first.
+- A relation to an entity whose key is several columns has one foreign key over all of them in the project DDL; 3.0 wrote one on the first column,
+  which no database takes, so the script did not run. The next migration adds the whole key; the old one is in no database, so nothing drops it.
+- A project with its own copy of the runtime (`runtimePackages`): copy the classes again from the 3.1 sources. The generated code calls methods an
+  older copy has not (`MappingContext.forValue`, `MaskedParts.keepEach`); the build lists the classes, and a method that is missing does not compile.
+- A port that sends an object as `multipart/form-data` without `@contentType`: the parts are the fields a form of the object has. A `@jsonignore` field is no part any
+  more, nor is a field without a getter, and an entity in a value object is its key and plain fields. The parts have the names they had. A number, a date
+  and an enum are text, a list is one part for each element and an object inside is JSON with its `@writeonly` fields, as in a form; 3.0 wrote these as XML
+  (`<Long>12</Long>`), and a date not at all. A file as the parameter itself (`file: FileSystemResource`) is sent as the file, where 3.0 sent its path.
+- A port whose body is an entity (`body: Store @body`) or a search DTO with a relation: a row the body refers to is sent as its key and plain fields, in
+  every content type, where 3.0 sent all its fields. An entity whose members point back at it, or with a row not read yet, could not be sent at all and
+  is now. Look at what the other system reads of such rows: a DTO of the port's own sends more. With `httpPort: spring` the build keeps such a
+  port on the port runtime and says so: its settings are those of the port guide, 2.3 (`{domain}.{Port}.url` works in both).
+- GraphQL: a `@view(read)` field is in no input type any more. What was sent in it was never stored; a mutation that still names it is refused, so take it
+  out of the query, and out of a row you read and send back.
+- A reference in a value object (`home.clerk`) is answered with its key and plain fields where the DTO holds the value itself (ddd, hexagonal, MongoDB).
+  Look at the screens that read other fields of it; the annotation guide (`@embeddable`) says which are plain, and where to put the reference for more.
+- A reference in a value object to a row that is not there, in ddd and hexagonal: 404 with the code `reference.Store.home.clerk`. 3.0 looked none up: over JPA the
+  answer was a 409 or a 500. An update sends the whole value, so one that points at a row deleted since is refused too, as for a reference of the entity.
+- A key written through `@joinBy` (`cardNo` of `card: Card @ManyToOne @joinBy(cardNo)`) is checked as a reference is: a row that is not there answers 404 with the
+  code `reference.Loan.card` (it was stored, or 409). A client that waits for the 409 has to know the 404. The key a row already has can be sent again.
+- A list of references in a value object (`helpers: List<Clerk> @ManyToMany`) over JPA: the next migration creates its join table, which the project DDL did not
+  have. Where Hibernate made that table, take the statement out of the migration.
+- A list in a value object that an entity has twice (`home`, `work`), over JPA: each place has a table of its own, `store_home_helpers` and `store_work_helpers`, and the
+  build says so. The project DDL had no table for it. If Hibernate made one for both, move its rows: for codes and plain values the column says whose a row is,
+  `INSERT INTO store_home_roles (store_store_id, home_roles) SELECT map_seq, home_roles FROM place_roles WHERE home_roles IS NOT NULL;`. For references it does
+  not (`store_helpers`): copy the rows into both tables and take out what does not belong, or enter the lists again.
+- A list of codes in an `@abstract` class that two entities extend, or in a value object that two have: a table for each entity, `store_roles` and `desk_roles`. The one table
+  they had (`frame_roles`) refused rows by its two foreign keys. The next migration has the statements that copy its rows, as a comment to review.
+- That table is called otherwise as soon as a second entity extends the class, or the value has a second place: the migration of that build renames it, with its columns
+  and keys, and the rows stay the first one's. Without migrations the build says once which table to rename; do it before the new code runs.
+- Two lists that you put in one table (`@jpa:JoinTable` with the same name on `tags` and `sorted`): it builds as before, with a new DSL warning that says what to write.
+  - With the same columns (`joinColumns`, `inverseJoinColumns`) a change of the one deletes the rows of the other or writes them again. Give one a condition,
+    `@jpa:org.hibernate.annotations.SQLJoinTableRestriction("tag_id > 100")` (`SQLRestriction` for a list of values; the package has to be there), or a table of its own.
+  - With a column each (`tags_tag_id`, `sorted_tag_id`, as JPA names them), or as lists of two entities, no row can be stored in either, for the generated DDL has both columns
+    `NOT NULL`; it was so before. Give one a table of its own. In a table you made yourself, whose columns take `NULL`, they work as they did.
+- Two lists whose tables get one name by themselves (`homeItems` in `Store` and `items` in `StoreHome`, both `store_home_items`): the build stops. No row could be
+  stored in such a table. Name it on the list the message says, `@jpa:JoinTable(name="home_items")`. The next migration makes that table, and has two `DROP COLUMN`
+  of the old one as comments to review: take the comment signs off, for its columns are `NOT NULL` and the other list takes no row before they are gone.
+  For two lists of codes (`homeRoles` and `roles`) it is `@jpa:CollectionTable(name="home_roles")`. In a table Hibernate had made, each of the two wrote over the other's
+  rows: check what the old table has, and enter the codes of the list you named again, for its table starts empty.
+- Kotlin: the columns you gave a list's table with the package, `joinColumns=[jakarta.persistence.JoinColumn(name="store_id")]`, are in the project DDL, which had JPA's (`store_store_id`).
+  The next migration adds them, and has the `DROP COLUMN` of the old two as comments to review: take the comment signs off, for they are `NOT NULL` and refuse every row before they are gone.
+  Where you had corrected the table yourself, take those statements out.
+- An entity others extend under `TABLE_PER_CLASS`: the next migration drops the foreign keys of its lists and of the relations to it. They pointed at its own table
+  alone, and refused a list or a reference of an entity below it.
+- An update keeps a `@writeonly`, `@nooutput`, `@jsonignore`, `@readonly` or `@noinput` part of a value object the DTO holds itself (ddd, hexagonal,
+  MyBatis, MongoDB): 3.0 emptied it when a row was sent back as read. To empty one, set it in your service.
+- `schema.yml` says the prefix of an embedded value, `home: Site @Embedded(prefix = "home")`.
+- A list of values in an entity or a value object (`tags: List<String>`, over JPA) is copied by the mapper: 3.0 kept the field and stored nothing a request
+  sent of it. `List<string>` compiles as well. A list of value objects (`spots: List<Pin> @dtype(List<PinDTO>)`) is written by a request too, as 2.x does; the next
+  migration adds its table.
+- An entity's field called as one of the search request's own names (`pageSize`, `sortCode` and the like) is not searched by it, with a warning; 3.0 wrote
+  a search DTO that did not compile.
 - MyBatis and MongoDB: a search condition `@expose` derived that the mode cannot apply is left out without a warning; the
   generated files are the same (#408).
 - MongoDB: a model with an inverse one-to-one (`card: Card @OneToOne(mappedBy="holder")`) that stopped the build now builds;

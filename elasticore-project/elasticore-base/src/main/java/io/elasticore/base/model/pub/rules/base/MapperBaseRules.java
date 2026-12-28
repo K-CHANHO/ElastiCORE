@@ -6,6 +6,7 @@ import io.elasticore.base.model.pub.rules.FieldSpec;
 import io.elasticore.base.model.pub.rules.Rule;
 import io.elasticore.base.model.pub.rules.Syntax;
 import io.elasticore.base.model.pub.rules.SourceCode;
+import io.elasticore.base.model.pub.rules.verify.SpecFactory;
 
 import static io.elasticore.base.model.pub.rules.Ctx.ctx;
 
@@ -66,8 +67,7 @@ public class MapperBaseRules implements CodeRules {
     void fields(EntitySpec e) {
         SourceCode code = ctx(e);
 
-        java.util.Set<String> entityNames =
-                namesOf(e.allFields().isEmpty() ? e.fields() : e.allFields());
+        java.util.Set<String> entityNames = namesOf(e.allFields());
         java.util.Set<String> dtoNames = namesOf(e.dtoFields());
 
         // A row held through a cascade is changed where it stands (emitOneRow), and no service of its own puts a text
@@ -76,6 +76,8 @@ public class MapperBaseRules implements CodeRules {
             MembersByKey.keepShown(code, e);
 
         forwardPass(code, e, entityNames);
+        if (!code.compatible()) keepRelated(code, e);
+        keepSetOnce(code, e);
         reversePass(code, e, dtoNames);
         reverseRefPass(code, e);
     }
@@ -117,9 +119,73 @@ public class MapperBaseRules implements CodeRules {
                 String[] path = ref.split("\\.");
                 Syntax syntax = code.syntax();
                 String relRead = syntax.getter("from", relation);
+                // On through the value or the row inside it: box.pin.tel. 2.x read the second part of any path.
+                if (path.length > 2 && !code.compatible()) {
+                    refusedPastAKey(e, f);
+                    String asked = String.format("hasValue(%s)", relRead);
+                    for (int i = 1; i < path.length - 1; i++) {
+                        relRead = syntax.getter(relRead, path[i]);
+                        asked += String.format(" && hasValue(%s)", relRead);
+                    }
+                    code.line(FWD_BODY, "        if(%s)", asked)
+                            .line(
+                                    FWD_BODY,
+                                    "            %s",
+                                    syntax.statement(syntax.setter(
+                                            "to",
+                                            f.name(),
+                                            throughItsDto(e, f, syntax.getter(relRead, path[path.length - 1])))));
+                    continue;
+                }
+                String value = syntax.getter(relRead, path[1]);
+                String joined = code.compatible() || !HiddenReference.isHeldByAnother(e, entityField(e, relation))
+                        ? null
+                        : readOnlyJoinOwner(e, relation);
+                FieldSpec holder = joined == null ? null : entityField(e, joined);
+                if (holder != null
+                        && isKeyOf(e, relation, path[1])
+                        && holder.typeName().equals(f.typeName())) {
+                    // The key is that field's, also of a hidden row.
+                    String key = syntax.getter("from", joined);
+                    code.line(FWD_BODY, "        if(hasValue(%s))", key)
+                            .line(FWD_BODY, "            %s", syntax.statement(syntax.setter("to", f.name(), key)));
+                    continue;
+                }
+                if (!code.compatible()
+                        && isKeyOf(e, relation, path[1])
+                        && HiddenReference.keepsItsKey(e, entityField(e, relation))) {
+                    // The reference is null where its row is hidden: the key is the entity's then.
+                    String part = syntax == Syntax.KOTLIN ? "r?." + path[1] : syntax.getter("r", path[1]);
+                    code.line(
+                            FWD_BODY,
+                            "        %s",
+                            syntax.statement(syntax.setter(
+                                    "to",
+                                    f.name(),
+                                    String.format(
+                                            "%s.keyOf(from, %s, %s, %s, %s)",
+                                            HIDDEN_ROWS,
+                                            RuleText.quote(relation),
+                                            RuleText.quote(path[1]),
+                                            relRead,
+                                            syntax.lambda("r", part)))));
+                    continue;
+                }
+                if (!code.compatible() && HiddenReference.isLazyToHidden(e, entityField(e, relation))) {
+                    // Kotlin takes the row for one that may be null, as the reference may be.
+                    String part = syntax == Syntax.KOTLIN ? "r?." + path[1] : syntax.getter("r", path[1]);
+                    value = String.format(
+                            "%s.%s(%s, %s)",
+                            HIDDEN_ROWS,
+                            isKeyOf(e, relation, path[1]) ? "keyOf" : "ifShown",
+                            isPartOfKeyOf(e, relation, path[1]) ? relRead + ", " + RuleText.quote(path[1]) : relRead,
+                            syntax.lambda("r", part));
+                }
                 code.line(FWD_BODY, "        if(hasValue(%s))", relRead)
-                    .line(FWD_BODY, "            %s", syntax.statement(syntax.setter(
-                            "to", f.name(), syntax.getter(relRead, path[1]))));
+                        .line(
+                                FWD_BODY,
+                                "            %s",
+                                syntax.statement(syntax.setter("to", f.name(), throughItsDto(e, f, value))));
                 continue;
             }
 
@@ -157,9 +223,253 @@ public class MapperBaseRules implements CodeRules {
         }
     }
 
+    /**
+     * Refuses a @ref through a row to another row it points at (order.customer.name) under MyBatis: a joined row has its
+     * own relations by their keys alone, so the value would be null in every answer. A value object of it is read whole.
+     */
+    private static void refusedPastAKey(EntitySpec e, FieldSpec f) {
+        if (!io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.applies(e)) return;
+        java.util.List<io.elasticore.base.model.entity.Entity> through = ServiceAccessRules.refThrough(e, f);
+        String ref = f.dslValue("ref");
+        for (int i = 1; i < through.size(); i++) {
+            io.elasticore.base.model.entity.Entity row = through.get(i);
+            if (row.getMetaInfo().hasMetaAnnotation("embeddable")) continue;
+            String key = row.getPkField() == null ? null : row.getPkField().getName();
+            if (i == through.size() - 1 && key != null && ref.trim().endsWith("." + key)) continue;
+            io.elasticore.base.model.pub.rules.ModelCheck.fail(String.format(
+                    "[%s] %s.%s @ref(%s): mode: mybatis reads a joined row with its own values and value objects, and the"
+                            + " rows it points at by their keys alone - read %s of a row %s points at itself",
+                    e.domainClassName(),
+                    e.dtoClassName(),
+                    f.name(),
+                    ref,
+                    row.getIdentity().getName(),
+                    e.getName()));
+            return;
+        }
+    }
+
+    /** What the write side of the mapper calls it that a relation of the entity stays where it was, by the relation. */
+    private final java.util.Map<String, String> relatedKept = new java.util.LinkedHashMap<String, String>();
+
+    /**
+     * What a DTO says of a related row by a @ref is written into it only where the row had the relation before and the
+     * request leaves it there: it names none, or the same key. A request that points at another row says which one, not
+     * what it is called - the values it sends beside the key are, as a form sends them back, those of the row before.
+     * Asked before anything is set.
+     */
+    private void keepRelated(SourceCode code, EntitySpec e) {
+        relatedKept.clear();
+        for (FieldSpec f : e.dtoFields()) {
+            String relation = shownOfARow(code, e, f);
+            if (relation == null || relatedKept.containsKey(relation)) continue;
+            if (code.isRefReadOnly(f.name()) && !readAgain(code, e, relation)) continue;
+            String kept = relation + "Kept";
+            relatedKept.put(relation, kept);
+            Syntax s = code.syntax();
+            String row = s.getter("to", relation);
+            StringBuilder same = new StringBuilder(row).append(" != null");
+            for (String[] key : keysOfTheRelation(code, e, relation)) {
+                same.append(
+                        s == Syntax.KOTLIN
+                                ? String.format(" && (!hasValue(%s) || %s == %s)", key[0], key[1], key[2])
+                                : String.format(
+                                        " && (!hasValue(%s) || java.util.Objects.equals(%s, %s))",
+                                        key[0], key[1], key[2]));
+            }
+            for (String block : new String[] {REV_BODY, REV_BODY_EM}) {
+                code.line(
+                                block,
+                                "        // What the request says of the %s row is written where it still points at it.",
+                                relation)
+                        .line(block, "        %s", s.localVar("boolean", kept, same.toString()));
+            }
+        }
+    }
+
+    /** Whether the row a relation points at is said when the holder is made and kept (@updatable(false)). 2.x drops it. */
+    static boolean setOnce(SourceCode code, EntitySpec e, FieldSpec f) {
+        return !code.compatible()
+                && "false".equals(f.dslValue("updatable"))
+                && f.isEntityRef()
+                && !f.isList()
+                && !embeddable(e, f.typeName())
+                // Held by an identity, which carries the word, or written whole, where it stands.
+                && f.dslValue("idref") == null
+                && !hasCascade(e, f.name());
+    }
+
+    /** The relations set once that a DTO names, and what says that the row had none before anything was set. */
+    private final java.util.Map<String, String> unset = new java.util.HashMap<String, String>();
+
+    /** A review stays on its item: a relation set once is written, by its key and by its row, where there is none. */
+    private void keepSetOnce(SourceCode code, EntitySpec e) {
+        unset.clear();
+        for (FieldSpec f : e.allFields()) {
+            if (!setOnce(code, e, f) || code.isSystemManaged(f.name()) || code.isWrittenByRoot(f.name())) continue;
+            if (joinedOn(code, e, f.name()) != null
+                    || keysOfTheRelation(code, e, f.name()).isEmpty()) continue;
+            unset.put(f.name(), f.name() + "Unset");
+            Syntax s = code.syntax();
+            for (String block : new String[] {REV_BODY, REV_BODY_EM}) {
+                code.line(block, "        // An update keeps the %s the row was made with.", f.name())
+                        .line(
+                                block,
+                                "        %s",
+                                s.localVar("boolean", unset.get(f.name()), s.getter("to", f.name()) + " == null"));
+            }
+        }
+    }
+
+    /**
+     * Every way the DTO names the row of the relation: what is there when it does, the key it says, and the one of the
+     * row before.
+     */
+    private static java.util.List<String[]> keysOfTheRelation(SourceCode code, EntitySpec e, String relation) {
+        java.util.List<String[]> out = new java.util.ArrayList<String[]>();
+        Syntax s = code.syntax();
+        String type = entityField(e, relation).typeName();
+        String row = s.getter("to", relation);
+        String joined = joinedOn(code, e, relation);
+        java.util.List<String> keys = new java.util.ArrayList<String>();
+        java.util.List<FieldSpec> found = MembersByKey.keyFields(e, type);
+        // Every key field a DTO field can compare: an enumeration's, and those of plain fields. A key field that is a
+        // relation itself has no field of its own in the DTO to compare with.
+        for (FieldSpec key : found) if (!key.isEntityRef()) keys.add(key.name());
+        if (keys.isEmpty() && found.isEmpty() && globalPkOf(type) != null) keys.add(globalPkOf(type));
+        for (FieldSpec d : e.dtoFields()) {
+            String sent = s.getter("from", d.name());
+            String ref = d.dslValue("ref");
+            if (joined != null && d.name().equals(joined)) {
+                out.add(new String[] {sent, sent, s.getter("to", joined)});
+            } else if (ref == null && d.name().equals(relation)) {
+                for (String key : keys) {
+                    out.add(new String[] {sent, s.getter(sent, key), s.getter(row, key)});
+                }
+            } else if (relation.equals(refRelation(e, d, false))) {
+                for (String key : keys) {
+                    if (!readsTheKey(ref, key)) continue;
+                    out.add(new String[] {sent, sent, joined == null ? s.getter(row, key) : s.getter("to", joined)});
+                }
+            }
+        }
+        return out;
+    }
+
+    /** The relation of the entity whose row the DTO's field shows a value of, its key aside; null for any other field. */
+    private static String shownOfARow(SourceCode code, EntitySpec e, FieldSpec f) {
+        String ref = f.dslValue("ref");
+        String relation = ref == null || code.isRefHidden(f.name()) ? null : refRelation(e, f, false);
+        FieldSpec held = relation == null ? null : entityField(e, relation);
+        if (held == null || held.isBaseType() || held.isList() || embeddable(e, held.typeName())) return null;
+        if (SearchDtoBaseRules.flattensAReferenceById(e, f) || hasCascade(e, relation)) return null;
+        for (FieldSpec key : MembersByKey.keyOf(e, held.typeName())) if (readsTheKey(ref, key.name())) return null;
+        return relation;
+    }
+
+    /** The field a relation is joined on where a request may set it, or null. */
+    private static String joinedOn(SourceCode code, EntitySpec e, String relation) {
+        String field = readOnlyJoinOwner(e, relation);
+        return field == null || entityField(e, field) == null || code.isSystemManaged(field) ? null : field;
+    }
+
+    /**
+     * The answer shows the row the relation points at now, as the next read does: of one joined on a field of its own
+     * (@joinBy) the entity holds the row before, or none on a create, until it is read again.
+     */
+    private void readTheRowJoinedNow(SourceCode code, EntitySpec e) {
+        Syntax s = code.syntax();
+        for (java.util.Map.Entry<String, String> one : relatedKept.entrySet()) {
+            if (!readAgain(code, e, one.getKey())) continue;
+            String joined = joinedOn(code, e, one.getKey());
+            String key = s.getter("to", joined);
+            code.line(REV_TAIL_EM, "        if(!%s && em != null && hasValue(%s))", one.getValue(), key)
+                    .line(
+                            REV_TAIL_EM,
+                            "            %s",
+                            s.statement(s.setter(
+                                    "to",
+                                    one.getKey(),
+                                    String.format(
+                                            "em.find(%s, %s)",
+                                            s.javaClassLiteral(
+                                                    entityField(e, one.getKey()).typeName()),
+                                            key))));
+        }
+    }
+
+    /** Of a relation joined on a field a request sets. A domain model's has no setter: its class reads it alone. */
+    private static boolean readAgain(SourceCode code, EntitySpec e, String relation) {
+        if (!managedByJpa(e) || code.hasRule("ddd-mapper-ref") || joinedOn(code, e, relation) == null) return false;
+        // Kotlin: a reference another aggregate holds by its id is a property with a private setter
+        // (DddReferenceRules),
+        // where the entity does not take the field from a mapped superclass that keeps it open.
+        FieldSpec ref = entityField(e, relation);
+        return !(code.syntax() == Syntax.KOTLIN
+                && !e.isMappedSuperclass()
+                && ref != null
+                && ref.dslValue("idref") != null);
+    }
+
+    /** What the DTO sends for a field at the end of a @ref, as that field takes it. The line asks hasValue() first. */
+    private static String forTheField(EntitySpec e, FieldSpec f, Syntax syntax, String sent) {
+        if (syntax != Syntax.KOTLIN) return sent;
+        java.util.List<io.elasticore.base.model.entity.Entity> through = ServiceAccessRules.refThrough(e, f);
+        String ref = f.dslValue("ref");
+        if (through.isEmpty() || ref == null) return sent;
+        io.elasticore.base.model.entity.Entity last = through.get(through.size() - 1);
+        io.elasticore.base.model.entity.Field held = last.getAllFieldListMap() == null
+                ? null
+                : (io.elasticore.base.model.entity.Field) last.getAllFieldListMap()
+                        .get(ref.substring(ref.lastIndexOf('.') + 1).trim());
+        return held != null && e.specOf(held).neverNull() ? syntax.notNull(sent) : sent;
+    }
+
+    /**
+     * Whether a @ref ends in a whole value object (dot: Dot @ref(keeper.dot)) the DTOs carry as its own DTO. It is read
+     * alone (WriteGuardRules), as ddd and hexagonal read any: what its parts keep from a request is asked of the row's
+     * own value, not of one behind a path.
+     */
+    static boolean endsInItsDto(EntitySpec e, FieldSpec f) {
+        if (f.isBaseType() || String.valueOf(f.dslValue("ref")).indexOf('.') < 0) return false;
+        String declared = f.dslValue("dtype");
+        String named = declared == null || declared.isEmpty() ? f.typeName() : declared;
+        String type = e.dtoTemplateEntity(named.startsWith("List<") ? typeParameterOf(named) : named);
+        return !type.isEmpty() && embeddable(e, type);
+    }
+
+    /** What is read at the end of a @ref, as the DTO carries it: a whole value through its own DTO, as the row's is. */
+    private static String throughItsDto(EntitySpec e, FieldSpec f, String read) {
+        if (ctx(e).compatible() || !endsInItsDto(e, f)) return read;
+        return conversion(e, f, true, false).func.replace("(e,", "(" + read + ",");
+    }
+
+    private static boolean managedByJpa(EntitySpec e) {
+        return io.elasticore.base.model.pub.rules.RulesConfig.persistenceOfMode(e.config("mode"))
+                == io.elasticore.base.model.pub.rules.RulesConfig.Persistence.JPA;
+    }
+
+    /**
+     * A nested DTO of a row this DTO shows more of names the row: the entity holds the row itself, so what is written
+     * reaches it and the answer shows what is stored. Any other conversion as it is.
+     */
+    private Conversion pointing(SourceCode code, EntitySpec e, FieldSpec f, Conversion made) {
+        java.util.List<FieldSpec> key = relatedKept.containsKey(f.name()) && "toEntity".equals(made.method)
+                ? MembersByKey.keyOf(e, f.typeName())
+                : java.util.Collections.<FieldSpec>emptyList();
+        if (key.size() != 1 || !managedByJpa(e)) return made;
+        String sent = code.syntax().getter("e", key.get(0).name());
+        String row = String.format("em.getReference(%s, %s)", code.syntax().javaClassLiteral(f.typeName()), sent);
+        return Conversion.of(
+                made.method,
+                code.syntax() == Syntax.KOTLIN
+                        ? String.format("if (em != null && hasValue(%s)) %s else %s", sent, row, made.func)
+                        : String.format("em != null && hasValue(%s) ? %s : %s", sent, row, made.func));
+    }
+
     /** DTO to entity: walks the entity's fields, once per overload. */
     private void reversePass(SourceCode code, EntitySpec e, java.util.Set<String> dtoNames) {
-        java.util.List<FieldSpec> walk = e.allFields().isEmpty() ? e.fields() : e.allFields();
+        java.util.List<FieldSpec> walk = e.allFields();
         for (FieldSpec f : walk) {
             // Its @ref is the DTO's way to read it - unless the path starts at no field of the
             // entity, which the 3.0 code ignores for the column itself (issue 479).
@@ -176,13 +486,14 @@ public class MapperBaseRules implements CodeRules {
             // So is a @formula column, computed by the database on read. In
             // every output, the 2.x-compatible one too (MapperSrcPublisher).
             if (f.hasDsl("formula")) continue;
+            if (!code.compatible()) WriteGuardRules.taken(code, e, f);
 
             // The identity of a reference marked @updatable(false) (IdReferences
             // carries it over) is written when the row has none - on create -
             // and kept after: a review stays on its item.
             String once = !code.compatible() && f.hasDsl("idof") && "false".equals(f.dslValue("updatable"))
                     ? code.syntax().getter("to", f.name()) + " == null"
-                    : null;
+                    : unset.get(f.name());
             if (once == null) once = code.writeCondition(f.name());
 
             if (oneRowOf(code, e, f)) {
@@ -193,18 +504,104 @@ public class MapperBaseRules implements CodeRules {
 
             // The 2.x-compatible output copies an embedded value toward the DTO only, as 2.x.
             FieldSpec read = code.compatible() ? f : heldAsDto(e, f);
+            boolean checked = !code.compatible() && !f.isList() && hasRequiredPart(e, f.typeName(), 0);
             String merged = once == null && !f.hasDsl("forceupdate") ? mergedInto(code, e, f, read) : null;
             if (merged != null) {
-                emitMerge(code, REV_BODY, f, read, merged, false);
-                emitMerge(code, REV_BODY_EM, f, read, merged, true);
+                emitMerge(code, REV_BODY, f, read, merged, checked, false);
+                emitMerge(code, REV_BODY_EM, f, read, merged, checked, true);
                 continue;
             }
             Conversion plain = conversion(e, read, false, false);
-            if (!plain.skip) emitSetter(code, REV_BODY, f, plain, code.mapperTarget(f.name()), once);
+            if (checked && !plain.skip) {
+                for (String block : new String[] {REV_BODY, REV_BODY_EM}) {
+                    code.line(
+                                    block,
+                                    "        // A value object is written in the place of the one there is: it is checked whole.")
+                            .line(
+                                    block,
+                                    "        if(%s)",
+                                    once == null
+                                            ? String.format(
+                                                    "c==null || c.fd(%s).checkEnable()", RuleText.quote(f.name()))
+                                            : once)
+                            .line(block, "            %s", checkHeld(code.syntax(), f));
+                }
+            }
+            if (!plain.skip)
+                emitSetter(code, REV_BODY, f, keeping(code, e, f, read, plain), code.mapperTarget(f.name()), once);
 
-            Conversion managed = conversion(e, read, false, true);
-            if (!managed.skip) emitSetter(code, REV_BODY_EM, f, managed, code.mapperTarget(f.name()), once);
+            Conversion managed = pointing(code, e, f, conversion(e, read, false, true));
+            if (!managed.skip)
+                emitSetter(
+                        code,
+                        REV_BODY_EM,
+                        f,
+                        existing(code, e, f, keeping(code, e, f, read, managed)),
+                        code.mapperTarget(f.name()),
+                        once);
         }
+    }
+
+    /**
+     * A value made anew from its DTO, or a list of them, takes from the one the row holds what the DTO does not carry: a
+     * part the server sets, one the DTO leaves out. Any other conversion as it is.
+     */
+    private static Conversion keeping(SourceCode code, EntitySpec e, FieldSpec f, FieldSpec read, Conversion made) {
+        if (carriesKeys(code, e, f)) {
+            // The value itself: no answer has shown the key of a hidden row, and the request does not say it.
+            return Conversion.of(
+                    null,
+                    String.format(
+                            "%s.carried(%s, %s)",
+                            HIDDEN_ROWS,
+                            code.syntax().getter(code.mapperTarget(f.name()), f.name()),
+                            made.func == null ? "e" : made.func));
+        }
+        if (code.compatible() || made.func == null || e.isEmbeddableType(e.getName())) return made;
+        String kept = MaskedFields.keepUncarried(
+                code.syntax(),
+                code.syntax().getter("to", f.name()),
+                made.func,
+                f.coreItemType(),
+                read.dslValue("dtype"));
+        return kept == null ? made : Conversion.of(made.method, kept);
+    }
+
+    /**
+     * The check of a value object a request brings to a row that takes it as a new one, each part it has to have
+     * included. The check of an update asks for what is sent alone, as the rest of a row stays (BeanValidation).
+     */
+    private static String checkHeld(Syntax syntax, FieldSpec f) {
+        return syntax.statement(String.format(
+                "io.elasticore.springboot3.validation.BeanValidation.validateHeld(from, %s)",
+                RuleText.quote(f.name())));
+    }
+
+    /** Whether a value object, or one inside it, has a part it cannot be without. */
+    private static boolean hasRequiredPart(EntitySpec e, String type, int depth) {
+        if (depth > 5 || !embeddable(e, type)) return false;
+        if (!requiredParts(e, type).isEmpty()) return true;
+        SourceCode own = e.ownMappingOf(type);
+        if (own == null) return false;
+        for (FieldSpec part : own.getEntity().allFields()) {
+            if (!part.isList() && !part.isBaseType() && hasRequiredPart(e, part.typeName(), depth + 1)) return true;
+        }
+        return false;
+    }
+
+    /** The parts a value object cannot be without that a request sends; none where the run says nothing of the type. */
+    private static java.util.List<FieldSpec> requiredParts(EntitySpec e, String type) {
+        java.util.List<FieldSpec> out = new java.util.ArrayList<FieldSpec>();
+        SourceCode own = e.ownMappingOf(type);
+        if (own == null) return out;
+        // The parts of a value the DTO holds as its own DTO follow the views: a create asks for what it reads.
+        boolean whole = io.elasticore.base.model.pub.rules.verify.SpecFactory.valueObjectsInDto();
+        for (FieldSpec part : own.getEntity().allFields()) {
+            boolean required = part.required() || part.hasDsl("notblank");
+            if (!required || part.hasDsl("primitive") || !own.takes(part.name(), false)) continue;
+            if (whole || JsonViews.in(JsonViews.CREATE, own.getEntity(), part)) out.add(part);
+        }
+        return out;
     }
 
     /**
@@ -240,6 +637,27 @@ public class MapperBaseRules implements CodeRules {
         }
     }
 
+    private static final String HIDDEN_ROWS = "io.elasticore.springboot3.entity.HiddenRows";
+
+    private static String relationType(EntitySpec e, String relation) {
+        FieldSpec f = entityField(e, relation);
+        return f == null ? null : f.coreItemType();
+    }
+
+    private static boolean isKeyOf(EntitySpec e, String relation, String field) {
+        String type = relationType(e, relation);
+        String key = e.pkFieldOf(type);
+        return field.equals(key == null ? globalPkOf(type) : key) || isPartOfKeyOf(e, relation, field);
+    }
+
+    /** Whether the field is one of several that are the key of the row named. */
+    private static boolean isPartOfKeyOf(EntitySpec e, String relation, String field) {
+        java.util.List<FieldSpec> key = MembersByKey.keyFields(e, relationType(e, relation));
+        if (key.size() < 2) return false;
+        for (FieldSpec k : key) if (k.name().equals(field)) return true;
+        return false;
+    }
+
     /**
      * The mapper prefix ("" or "OtherMapper.") of an embedded value the 3.0 layered JPA code writes into the entity's
      * own instance, or null for any other field. The value goes through its embeddable's DTO - one @dtype names, or
@@ -258,10 +676,16 @@ public class MapperBaseRules implements CodeRules {
     /**
      * When the request sends the value, the row's value - made when it has none - takes its sub-values:
      * mapping(from.getAddr(), to.getAddr(), isSkipNull, c), with the EntityManager in its overload. One made here is a
-     * new value: it is given its DTO's defaults, and read as a create reads it (@view).
+     * new value: it is given its DTO's defaults, read as a create reads it (@view), and checked whole.
      */
     private static void emitMerge(
-            SourceCode code, String block, FieldSpec f, FieldSpec read, String mapper, boolean withEntityManager) {
+            SourceCode code,
+            String block,
+            FieldSpec f,
+            FieldSpec read,
+            String mapper,
+            boolean checked,
+            boolean withEntityManager) {
         Syntax syntax = code.syntax();
         String sent = syntax.getter("from", f.name());
         String held = syntax.getter("to", f.name());
@@ -272,7 +696,7 @@ public class MapperBaseRules implements CodeRules {
         boolean defaults = DtoDefaults.hasCreateDefaults(read.dslValue("dtype"), f.typeName());
         code.line(block, "        if(c==null || c.fd(%s).checkEnable()){", RuleText.quote(f.name()))
                 .line(block, "            if(%s != null){", sent);
-        if (readAsNew == null && !defaults) {
+        if (readAsNew == null && !defaults && !checked) {
             code.line(block, "                if(%s == null) %s", held, made);
         } else {
             code.line(block, "                if(%s == null){", held);
@@ -281,6 +705,7 @@ public class MapperBaseRules implements CodeRules {
                 String given = syntax == Syntax.KOTLIN ? sent + "!!" : sent;
                 code.line(block, "                    %s", syntax.statement(mapper + "createDefaults(" + given + ")"));
             }
+            if (checked) code.line(block, "                    %s", checkHeld(syntax, f));
             code.line(block, "                    %s", made).line(block, "                }");
         }
         code.line(
@@ -302,6 +727,41 @@ public class MapperBaseRules implements CodeRules {
     }
 
     /**
+     * The key of a row in a field of the entity's own (@joinBy) names one that is there, or the one it has, as the key sent
+     * for the reference does (attached). The domain rules ask the entity itself (DddReferenceRules).
+     */
+    private static Conversion existing(SourceCode code, EntitySpec e, FieldSpec f, Conversion made) {
+        if (code.compatible() || made.func != null || SpecFactory.domainModel()) return made;
+        String call = existing(code, e, f);
+        return call == null ? made : Conversion.of(null, call);
+    }
+
+    private static String existing(SourceCode code, EntitySpec e, FieldSpec f) {
+        FieldSpec to = HiddenReference.heldBy(e, f);
+        if (to == null) return null;
+        String missing = "reference." + e.getName() + "." + to.name();
+        io.elasticore.base.model.pub.rules.ErrorCatalog.record(missing, to.coreItemType() + " {0} does not exist");
+        return String.format(
+                "%s.existing(em, %s, e, %s, %s, \"%s\")",
+                HIDDEN_ROWS,
+                code.syntax().javaClassLiteral(to.coreItemType()),
+                code.mapperTarget(f.name()),
+                RuleText.quote(f.name()),
+                missing);
+    }
+
+    /** Whether the DTO holds the value object itself, and that may name a hidden row. */
+    private static boolean carriesKeys(SourceCode code, EntitySpec e, FieldSpec f) {
+        return !code.compatible()
+                && !f.isList()
+                && e.valueObjectsInDto()
+                && embeddable(e, f.coreItemType())
+                && !e.isEmbeddableType(e.getName())
+                && HiddenReference.mayNameHidden(e, f.coreItemType(), true)
+                && !SpecFactory.kotlinValues();
+    }
+
+    /**
      * The value made from its DTO, every field through the constructor that takes them all: in the order the class has
      * them, those it inherits last (DddValueObjectRules.values). What the DTO does not say - a field it leaves out, one
      * the server sets, a @default the request gives nothing for - is what an empty value has.
@@ -309,7 +769,7 @@ public class MapperBaseRules implements CodeRules {
     static void makeWhole(SourceCode code, String block, EntitySpec e, boolean withEntityManager) {
         Syntax syntax = code.syntax();
         java.util.Set<String> dtoNames = namesOf(e.dtoFields());
-        java.util.List<FieldSpec> values = e.allFields().isEmpty() ? e.fields() : e.allFields();
+        java.util.List<FieldSpec> values = e.allFields();
         java.util.List<String> args = new java.util.ArrayList<String>();
         for (FieldSpec f : values) {
             String unsaid = syntax.getter("none", f.name());
@@ -366,9 +826,16 @@ public class MapperBaseRules implements CodeRules {
         if (JpaEntityAnnotationRules.inverseOneToOne(e, f) != null) return null;
         for (FieldSpec d : e.dtoFields()) {
             String ref = d.dslValue("ref");
-            if (ref != null && ref.endsWith("." + key) && f.name().equals(refRelation(e, d, false))) return d.name();
+            if (readsTheKey(ref, key) && f.name().equals(refRelation(e, d, false))) return d.name();
         }
         return null;
+    }
+
+    /** Whether a @ref reads that key of the row it starts at: category.catId, and not category.parent.catId. */
+    public static boolean readsTheKey(String ref, String key) {
+        return ref != null
+                && key != null
+                && ref.trim().substring(ref.trim().indexOf('.') + 1).equals(key);
     }
 
     /**
@@ -559,9 +1026,22 @@ public class MapperBaseRules implements CodeRules {
                 if (code.isWrittenByRoot(relField) && code.isSystemManaged(owningField)) continue;
                 if (!owningField.equals(f.name())) {
                     String write = code.syntax().setterRef(code.mapperTarget(owningField), owningField);
+                    FieldSpec owning = entityField(e, owningField);
+                    String call = code.compatible() || SpecFactory.domainModel() || owning == null
+                            ? null
+                            : existing(code, e, owning);
                     for (String block : new String[]{REV_TAIL, REV_TAIL_EM}) {
-                        code.line(block, "        %s", code.syntax().statement(String.format(
-                                "setVal(%s, %s, isSkipNull)", code.syntax().getter("from", f.name()), write)));
+                        code.line(
+                                block,
+                                "        %s",
+                                code.syntax()
+                                        .statement(String.format(
+                                                "setVal(%s, %s, isSkipNull%s)",
+                                                code.syntax().getter("from", f.name()),
+                                                write,
+                                                call == null || REV_TAIL.equals(block)
+                                                        ? ""
+                                                        : ", " + code.syntax().lambda("e", call))));
                     }
                 }
             } else if (pk != null && pk.equals(childField)) {
@@ -573,21 +1053,259 @@ public class MapperBaseRules implements CodeRules {
                 boolean noStub = !code.compatible() && abstractEntityNamed(e, relType);
                 pkRefWriteBack(code, REV_TAIL, f, relField, childField, relType, false, noStub);
                 pkRefWriteBack(code, REV_TAIL_EM, f, relField, childField, relType, true, noStub);
+            } else if (!code.compatible()
+                    && path.length == 2
+                    && io.elasticore.base.model.pub.rules.verify.SpecFactory.keyFieldsOf(relType)
+                            .contains(childField)) {
+                // A part of a key of several fields says which row the relation points at, with the others; it is never
+                // written into the row there is.
+                if (inverseKey || code.isWrittenByRoot(relField)) continue;
+                compositeWriteBack(code, e, f, relField, childField, relType);
             } else {
                 // Not the relation's key, so this would edit the related row
                 // rather than point at it. A rule may decline that; nothing
                 // does unless one asks, so the default output is unchanged.
                 if (code.isRefReadOnly(f.name())) continue;
+                // One field of a key of several: over JPA the row keeps its key, and the build says that a
+                // request cannot point at another. Sent back as it was read, it changes nothing.
+                if (!code.compatible()
+                        && isPartOfKeyOf(e, relField, childField)
+                        && !io.elasticore.base.model.pub.rules.mybatis.MyBatisSql.applies(e)
+                        && !io.elasticore.base.model.pub.rules.mongo.MongoDocs.applies(e)) continue;
+
+                if (!code.compatible() && (path.length > 2 || embeddable(e, relType))) {
+                    writePart(code, e, f, relField, path);
+                    continue;
+                }
 
                 String read = syntax.getter("from", f.name());
                 String shown = code.compatible() || path.length != 2
                         ? ""
                         : MaskedFields.unlessShown(syntax, e, f, syntax.getter(relRead, childField), read);
+                String kept = code.compatible() ? null : relatedKept.get(relField);
+                String write = code.compatible() ? read : forTheField(e, f, syntax, read);
                 for (String block : new String[]{REV_TAIL, REV_TAIL_EM}) {
-                    code.line(block, "        if(hasValue(%s) && hasValue(%s)%s)", read, relRead, shown)
-                            .line(block, "            %s", syntax.statement(syntax.setter(relRead, childField, read)));
+                    code.line(
+                                    block,
+                                    "        if(%shasValue(%s) && hasValue(%s)%s)",
+                                    kept == null ? "" : kept + " && ",
+                                    read,
+                                    relRead,
+                                    shown)
+                            .line(block, "            %s", syntax.statement(syntax.setter(relRead, childField, write)));
                 }
             }
+        }
+        if (!code.compatible()) readTheRowJoinedNow(code, e);
+        for (java.util.List<String> check : madeByParts.values()) {
+            for (String line : check) code.line(REV_TAIL, "%s", line).line(REV_TAIL_EM, "%s", line);
+        }
+    }
+
+    /** What is asked of each value object the parts of the DTO may make, by its path, once they are all written. */
+    private final java.util.Map<String, java.util.List<String>> madeByParts =
+            new java.util.LinkedHashMap<String, java.util.List<String>>();
+
+    /**
+     * A value made of the parts a request sends is stored with each part it has to have, or refused (400) as the value
+     * sent whole is. Whether the row has none is kept before the first of its parts is written, and asked after the last.
+     */
+    private void checkWhatPartsMake(
+            SourceCode code, EntitySpec e, String type, String path, String held, String missing, String there) {
+        if (madeByParts.containsKey(path)) return;
+        java.util.List<FieldSpec> required = requiredParts(e, type);
+        if (required.isEmpty()) return;
+        Syntax syntax = code.syntax();
+        StringBuilder name = new StringBuilder("made");
+        for (String step : path.split("\\.", -1)) name.append(RuleText.capital(step));
+        for (String block : new String[] {REV_TAIL, REV_TAIL_EM}) {
+            code.line(block, "        %s", syntax.localVar("boolean", name.toString(), missing));
+        }
+        java.util.List<String> lines = new java.util.ArrayList<String>();
+        for (FieldSpec part : required) {
+            String said = path + "." + part.name();
+            for (FieldSpec d : e.dtoFields()) {
+                if (said.equals(d.dslValue("ref"))) said = d.name();
+            }
+            lines.add(
+                    String.format("        if(%s && %s && %s == null)", name, there, syntax.getter(held, part.name())));
+            lines.add("            "
+                    + syntax.statement("throw "
+                            + syntax.newInstance(
+                                    "io.elasticore.springboot3.validation.BadRequestException",
+                                    String.format(
+                                            "%s, %s, %s",
+                                            RuleText.quote(PART_REQUIRED),
+                                            RuleText.quote(IS_REQUIRED),
+                                            RuleText.quote(said)))));
+        }
+        io.elasticore.base.model.pub.rules.ErrorCatalog.record(PART_REQUIRED, IS_REQUIRED);
+        madeByParts.put(path, lines);
+    }
+
+    /** The code and the sentence of the refusal of a value object made without a part it has to have. */
+    private static final String PART_REQUIRED = "value.part-required";
+
+    private static final String IS_REQUIRED = "{0} is required";
+
+    /**
+     * A reference to a row whose key has several fields, written at the first of them: the DTO has to have every one.
+     * All given, the row is looked up; none leaves the reference, and some are refused (References.named).
+     */
+    private void compositeWriteBack(
+            SourceCode code, EntitySpec e, FieldSpec first, String relField, String childField, String relType) {
+        java.util.List<String> keys = io.elasticore.base.model.pub.rules.verify.SpecFactory.keyFieldsOf(relType);
+        String keyClass = io.elasticore.base.model.pub.rules.verify.SpecFactory.keyClassOf(relType);
+        if (keyClass == null) return;
+        Syntax syntax = code.syntax();
+        java.util.List<String> parts = new java.util.ArrayList<String>();
+        java.util.List<String> values = new java.util.ArrayList<String>();
+        java.util.List<String> keyed = new java.util.ArrayList<String>();
+        FieldSpec leading = null;
+        for (String key : keys) {
+            FieldSpec sent = null;
+            for (FieldSpec f : e.dtoFields()) {
+                String ref = f.dslValue("ref");
+                if (sent == null
+                        && ref != null
+                        && ref.equals(first.dslValue("ref").replace("." + childField, "." + key))
+                        && !code.isRefHidden(f.name())) sent = f;
+            }
+            if (sent == null) return;
+            if (leading == null) leading = sent;
+            parts.add(RuleText.quote(sent.name()));
+            values.add(syntax.getter("from", sent.name()));
+            parts.add(values.get(values.size() - 1));
+            keyed.add(RuleText.quote(key));
+            keyed.add(values.get(values.size() - 1));
+        }
+        if (!leading.name().equals(first.name())) return;
+
+        String target = code.mapperTarget(relField);
+        String asked = "io.elasticore.springboot3.mapper.References.named(" + RuleText.quote(relField) + ", "
+                + String.join(", ", parts) + ")";
+        // @updatable(false): written when the row has none, and kept after, as an identity is.
+        for (FieldSpec rel : e.allFields()) {
+            if (rel.name().equals(relField) && "false".equals(rel.dslValue("updatable")))
+                asked += " && " + syntax.getter("to", relField) + " == null";
+        }
+        // As for a single key: a member changed where it stands keeps the row it names already.
+        if (!e.aggregateRoot() && !"to".equals(target)) {
+            StringBuilder same = new StringBuilder();
+            String current = syntax.getter("to", relField);
+            for (int i = 0; i < keys.size(); i++) {
+                String named = syntax.getter(current, keys.get(i));
+                same.append(i == 0 ? "" : " || ")
+                        .append(
+                                syntax == Syntax.KOTLIN
+                                        ? named + " != " + values.get(i)
+                                        : "!" + values.get(i) + ".equals(" + named + ")");
+            }
+            asked += syntax == Syntax.KOTLIN ? " && (" + same + ")" : " && (" + current + " == null || " + same + ")";
+        }
+        String row = String.format(
+                "io.elasticore.springboot3.mapper.References.row(em, %s, %s, %s, %s)",
+                syntax.javaClassLiteral(relType),
+                syntax.newInstance(keyClass, String.join(", ", values)),
+                RuleText.quote(e.getName() + "." + relField),
+                String.join(", ", values));
+        io.elasticore.base.model.pub.rules.ErrorCatalog.record(
+                "reference." + e.getName() + "." + relField, relType + " {0} does not exist");
+        boolean noStub = abstractEntityNamed(e, relType);
+        FieldSpec to = entityField(e, relField);
+        // The row it names already may be hidden by now, and is not looked up again.
+        String other = HiddenReference.isLazyToHidden(e, to) || HiddenReference.keepsItsKey(e, to)
+                ? String.format(
+                        " && !%s.names(em, %s, %s, %s)",
+                        HIDDEN_ROWS, target, RuleText.quote(relField), String.join(", ", keyed))
+                : "";
+        for (String block : new String[] {REV_TAIL, REV_TAIL_EM}) {
+            boolean em = block.equals(REV_TAIL_EM);
+            code.line(block, "        ")
+                    .line(block, "        ")
+                    .line(block, "        if(%s%s){", asked, em ? other : "");
+            if (em) {
+                code.line(block, "            if(em != null){")
+                        .line(block, "                %s", syntax.statement(syntax.setter(target, relField, row)))
+                        .line(block, "            }")
+                        .line(block, "            else{");
+            }
+            String in = em ? "                " : "            ";
+            if (noStub) {
+                code.line(
+                        block,
+                        "%s%s",
+                        in,
+                        syntax.statement("throw "
+                                + syntax.newInstance(
+                                        "IllegalStateException",
+                                        RuleText.quote(relField + " is the abstract entity " + relType
+                                                + ": writing it needs an EntityManager"))));
+            } else {
+                code.line(block, "%s%s", in, syntax.localVar(relType, "t", syntax.newInstance(relType, "")));
+                for (int i = 0; i < keys.size(); i++)
+                    code.line(block, "%s%s", in, syntax.statement(syntax.setter("t", keys.get(i), values.get(i))));
+                code.line(block, "%s%s", in, syntax.statement(syntax.setter(target, relField, "t")));
+            }
+            if (em) code.line(block, "            }");
+            code.line(block, "        }");
+        }
+    }
+
+    /**
+     * A part of a value object the DTO holds under a name of its own (homeFee @ref(home.fee), pinTel @ref(box.pin.tel)),
+     * written into the value - made where the row has none, as there is no row to look for. A value of a related row is
+     * written with that row, over JPA, whose update writes every row it changed, and only when the relation points at
+     * one. A part the value is made with (@updatable(false)) is written where it has none. Not written: what no request
+     * writes of the value (WriteGuardRules), and a path through a second row, its own service's to change.
+     */
+    private void writePart(SourceCode code, EntitySpec e, FieldSpec f, String first, String[] path) {
+        java.util.List<io.elasticore.base.model.entity.Entity> through = ServiceAccessRules.refThrough(e, f);
+        if (through.size() != path.length - 1 || code.isSystemManaged(first)) return;
+        boolean jpa = managedByJpa(e);
+        for (int i = 0; i < through.size(); i++) {
+            if (!through.get(i).getMetaInfo().hasMetaAnnotation("embeddable") && (i > 0 || !jpa)) return;
+        }
+        Syntax syntax = code.syntax();
+        String sent = syntax.getter("from", f.name());
+        String kept = relatedKept.get(first);
+        String asked = String.format("%shasValue(%s)", kept == null ? "" : kept + " && ", sent);
+        String holder = "to";
+        // Each getter on the way, asked in turn: whether the last one has nothing, and whether it has something.
+        java.util.List<String> missing = new java.util.ArrayList<String>();
+        java.util.List<String> there = new java.util.ArrayList<String>();
+        java.util.List<String> made = new java.util.ArrayList<String>();
+        for (int i = 0; i < through.size(); i++) {
+            String name = i == 0 ? first : path[i];
+            String held = syntax.getter(holder, name);
+            missing.add(held + " == null");
+            there.add(held + " != null");
+            if (through.get(i).getMetaInfo().hasMetaAnnotation("embeddable")) {
+                String type = through.get(i).getIdentity().getName();
+                StringBuilder at = new StringBuilder(first);
+                for (int step = 1; step <= i; step++) at.append('.').append(path[step]);
+                checkWhatPartsMake(
+                        code, e, type, at.toString(), held, String.join(" || ", missing), String.join(" && ", there));
+                String pkg = RuleText.componentPackage(type);
+                String value =
+                        syntax.newInstance(pkg == null || pkg.equals(e.pkg("entity")) ? type : pkg + "." + type, "");
+                made.add(
+                        String.format("if(%s == null) %s", held, syntax.statement(syntax.setter(holder, name, value))));
+            } else {
+                asked += String.format(" && hasValue(%s)", held);
+            }
+            holder = held;
+        }
+        String part = path[path.length - 1];
+        String stored = syntax.getter(holder, part);
+        String only = code.isRefOnce(f.name()) ? String.format(" && %s == null", stored) : "";
+        only += MaskedFields.unlessShown(syntax, e, f, stored, sent);
+        String write = syntax.statement(syntax.setter(holder, part, forTheField(e, f, syntax, sent)));
+        for (String block : new String[] {REV_TAIL, REV_TAIL_EM}) {
+            code.line(block, "        if(%s){", asked);
+            for (String line : made) code.line(block, "            %s", line);
+            code.line(block, "            %s%s", only.isEmpty() ? "" : "if(" + only.substring(4) + ") ", write)
+                    .line(block, "        }");
         }
     }
 
@@ -628,7 +1346,10 @@ public class MapperBaseRules implements CodeRules {
                         "\"" + relField + " is the abstract entity " + relType
                                 + ": writing it needs an EntityManager\""));
 
-        code.line(block, "        ").line(block, "        ").line(block, "        if(hasValue(%s)%s){", read, another);
+        String once = unset.containsKey(relField) ? unset.get(relField) + " && " : "";
+        code.line(block, "        ")
+                .line(block, "        ")
+                .line(block, "        if(%shasValue(%s)%s){", once, read, another);
 
         if (withEntityManager) {
             code.line(block, "            if(em != null){")
@@ -636,9 +1357,7 @@ public class MapperBaseRules implements CodeRules {
                             block,
                             "                %s",
                             syntax.statement(syntax.setter(
-                                    target,
-                                    relField,
-                                    String.format("em.getReference(%s, %s)", syntax.javaClassLiteral(relType), read))))
+                                    target, relField, attached(code, relField, childField, relType, read))))
                     .line(block, "            }")
                     .line(block, "            else{");
             if (noStub) {
@@ -660,10 +1379,36 @@ public class MapperBaseRules implements CodeRules {
         // @forceupdate: no id takes the relation away - on a full update only, since a PATCH skips what it
         // does not send. As MapperSrcPublisher writes it.
         if (code.compatible() ? f.hasDsl("forceupdate") : forced(code.getEntity(), f)) {
-            code.line(block, "        else if(!isSkipNull%s){", another.isEmpty() ? "" : " && !hasValue(" + read + ")")
-                    .line(block, "            %s", syntax.statement(syntax.setter(target, relField, "null")))
-                    .line(block, "        }");
+            code.line(
+                            block,
+                            "        else if(%s!isSkipNull%s){",
+                            once,
+                            another.isEmpty() ? "" : " && !hasValue(" + read + ")")
+                    .line(block, "            %s", syntax.statement(syntax.setter(target, relField, "null")));
+            // A hidden row is taken away as well: the reference is none already, and its key goes.
+            if (withEntityManager
+                    && !code.compatible()
+                    && HiddenReference.keepsItsKey(code.getEntity(), entityField(code.getEntity(), relField)))
+                code.line(
+                        block,
+                        "            %s",
+                        syntax.statement(
+                                String.format("%s.none(em, %s, %s)", HIDDEN_ROWS, target, RuleText.quote(relField))));
+            code.line(block, "        }");
         }
+    }
+
+    /** A proxy of the row the key names; where it may be a hidden one, the row, which has to be there. */
+    private static String attached(SourceCode code, String relation, String key, String type, String read) {
+        EntitySpec e = code.getEntity();
+        String literal = code.syntax().javaClassLiteral(type);
+        FieldSpec to = entityField(e, relation);
+        if (code.compatible() || !(HiddenReference.isLazyToHidden(e, to) || HiddenReference.keepsItsKey(e, to)))
+            return String.format("em.getReference(%s, %s)", literal, read);
+        String missing = "reference." + e.getName() + "." + relation;
+        io.elasticore.base.model.pub.rules.ErrorCatalog.record(missing, type + " {0} does not exist");
+        return String.format(
+                "%s.named(em, %s, %s, to, \"%s.%s\", \"%s\")", HIDDEN_ROWS, literal, read, relation, key, missing);
     }
 
     /**
@@ -776,7 +1521,7 @@ public class MapperBaseRules implements CodeRules {
      * null. The compatible output keeps writing the relation, as 2.x does.
      */
     private static String readOnlyJoinOwner(EntitySpec e, String relField) {
-        for (FieldSpec rel : e.allFields().isEmpty() ? e.fields() : e.allFields()) {
+        for (FieldSpec rel : e.allFields()) {
             if (!rel.name().equals(relField)) continue;
             String owner = rel.dslValueAny("joinby", "joinfield");
             return owner == null || owner.isEmpty() ? null : owner;
@@ -789,7 +1534,7 @@ public class MapperBaseRules implements CodeRules {
     }
 
     private static boolean hasCascade(EntitySpec e, String fieldName) {
-        for (FieldSpec f : e.fields()) {
+        for (FieldSpec f : e.ownFields()) {
             if (f.name().equals(fieldName)) return f.hasDsl("cascade");
         }
         for (FieldSpec f : e.allFields()) {
@@ -840,7 +1585,7 @@ public class MapperBaseRules implements CodeRules {
             // A @dtype of another base type the 3.0 code honours is converted, both ways (BaseTypeDtype). The DTO's
             // field says it: the way back walks the entity's fields, which may not carry the DTO's @dtype.
             String value = BaseTypeDtype.conversion(ctx(e), toDto ? f : dtoFieldNamed(e, f.name()), toDto);
-            return value == null ? Conversion.PLAIN : Conversion.of(null, value);
+            return value == null ? content(e, f) : Conversion.of(null, value);
         }
 
         // @dtype names the DTO-side type explicitly and may itself be a list.
@@ -864,18 +1609,28 @@ public class MapperBaseRules implements CodeRules {
             if (mapper == null) mapper = "";
             if (isList) {
                 // A list of entity-backed DTOs is not written back: the owning
-                // side of the relation manages it.
-                if (!toDto && mapper.isEmpty()
-                        && !e.dtoTemplateEntity(checkType).isEmpty()) return Conversion.SKIP;
-                String method = String.format("to%sList", checkType);
-                return Conversion.of(method, String.format("%s%s(e,c%s)", mapper, method,
-                        withEntityManager ? ",em" : ""));
+                // side of the relation manages it. Values have no other side: the row holds them (the 3.0 code).
+                String listed = e.dtoTemplateEntity(checkType);
+                if (!toDto && mapper.isEmpty() && !listed.isEmpty() && (ctx(e).compatible() || !embeddable(e, listed)))
+                    return Conversion.SKIP;
+                boolean values = !toDto && !ctx(e).compatible() && embeddable(e, listed);
+                String method = String.format("to%sList", values ? listed : checkType);
+                String made = String.format("%s%s(e,c%s)", mapper, method, withEntityManager ? ",em" : "");
+                return Conversion.of(
+                        method, values && ctx(e).syntax() == Syntax.KOTLIN ? made + "?.toMutableList()" : made);
             }
             String method = toDto ? "toDTO" : "toEntity";
             // A value lies in the columns of its row, and takes no level of the nesting a row does (MappingContext).
             boolean value = !ctx(e).compatible()
                     && (embeddable(e, f.typeName()) || embeddable(e, e.dtoTemplateEntity(checkType)));
             String c = !value ? "c" : ctx(e).syntax() == Syntax.KOTLIN ? "c?.forValue()" : "c!=null?c.forValue():null";
+            if (toDto && !ctx(e).compatible() && HiddenReference.isLazyToHidden(e, entityField(e, f.name()))) {
+                return Conversion.of(
+                        method,
+                        String.format(
+                                "%s.ifShown(e, %s)",
+                                HIDDEN_ROWS, ctx(e).syntax().lambda("r", mapper + "toDTO(r,c)")));
+            }
             return Conversion.of(
                     method,
                     toDto
@@ -888,14 +1643,107 @@ public class MapperBaseRules implements CodeRules {
         // An enum needs no conversion; anything else has no mapper to call.
         // 2.x resolves the type through the global context, so an enum
         // inherited from another domain's base entity still passes through.
-        if (e.isKnownEnum(checkType) || isGlobalEnum(checkType)) return Conversion.PLAIN;
+        if (e.isKnownEnum(checkType) || isGlobalEnum(checkType)) return isList ? listOf(e) : Conversion.PLAIN;
         // A value object is immutable and has no identity: the same instance
         // can sit on both sides, and replacing it is how it changes. v3 and
         // Kotlin carry it in the DTO; 2.x does not, and its output stays as is.
+        // The lists and arrays in one are no less the row's own for that.
         if (!isList && e.valueObjectsInDto() && embeddable(e, checkType) && !ctx(e).compatible()) {
-            return Conversion.PLAIN;
+            // One whose row is hidden would look for it while the answer is written, and find none.
+            boolean shown = toDto && !SpecFactory.kotlinValues() && HiddenReference.mayNameHidden(e, checkType, false);
+            if (!shown && !holdsContent(e, checkType)) return Conversion.PLAIN;
+            String copy = copyOf(e, checkType, COPIES + ".of(e");
+            return Conversion.of(null, shown ? copyOf(e, checkType, HIDDEN_ROWS + ".shown(" + copy) : copy);
         }
+        // A list of values, List<String>, is a value on both sides. 2.x copies none, and neither did the 3.0 code:
+        // what a request sent of one was stored nowhere.
+        if (isList && !ctx(e).compatible() && sameListOfValues(e, f.name())) return listOf(e);
         return Conversion.SKIP;
+    }
+
+    private static final String COPIES = "io.elasticore.springboot3.mapper.Copies";
+
+    /**
+     * A list of values, as a new one: the entity's is Hibernate's own, which is read when the answer is written - after
+     * the transaction, unless spring.jpa.open-in-view holds it open - and the request's stays the request's.
+     */
+    private static Conversion listOf(EntitySpec e) {
+        if (ctx(e).compatible()) return Conversion.PLAIN;
+        return Conversion.of(
+                null, ctx(e).syntax() == Syntax.KOTLIN ? "e.toMutableList()" : "new java.util.ArrayList<>(e)");
+    }
+
+    /** The same of an array, the bytes of a file among them; any other value of a base type cannot change. */
+    private static Conversion content(EntitySpec e, FieldSpec f) {
+        if (ctx(e).compatible() || !isArray(f)) return Conversion.PLAIN;
+        return Conversion.of(null, ctx(e).syntax() == Syntax.KOTLIN ? "e.copyOf()" : "e.clone()");
+    }
+
+    private static boolean isArray(FieldSpec f) {
+        return f.isBaseType() && f.typeName().endsWith("[]");
+    }
+
+    /** The value again, with its lists and arrays, and those of the values in it that hold some, named by their paths. */
+    private static String copyOf(EntitySpec e, String type, String call) {
+        java.util.Set<String> paths = new java.util.TreeSet<String>();
+        valuesWithContent(e, type, "", paths, 0);
+        StringBuilder out = new StringBuilder(call);
+        for (String path : paths) out.append(", ").append(RuleText.quote(path));
+        return out.append(')').toString();
+    }
+
+    private static void valuesWithContent(
+            EntitySpec e, String type, String at, java.util.Set<String> paths, int depth) {
+        for (io.elasticore.base.model.pub.rules.ValuePart part : e.allValueParts(type)) {
+            if (!isContent(part.in(e))) continue;
+            StringBuilder path = new StringBuilder(at);
+            for (FieldSpec inside : part.throughIn(e)) {
+                paths.add(path.append(inside.name()).toString());
+                path.append('.');
+            }
+            // The entries of a list, where they hold some themselves.
+            String entry = part.in(e).coreItemType();
+            if (depth > 5 || !part.in(e).isList() || !embeddable(e, entry) || !holdsContent(e, entry)) continue;
+            paths.add(at + part.path);
+            valuesWithContent(e, entry, at + part.path + ".", paths, depth + 1);
+        }
+    }
+
+    /**
+     * A reference that is read when it is asked for: one that says so, or that the value takes over from an @abstract
+     * class, whose references to other aggregates are lazy (DddReferenceRules) - the value's own are read with the row.
+     */
+    private static boolean isLazyReference(FieldSpec f) {
+        return !f.isBaseType()
+                && f.isEntityRef()
+                && !f.entity().isEmbeddableType(f.coreItemType())
+                && (f.declaringAbstract() || "lazy".equalsIgnoreCase(f.dslValue("fetch")));
+    }
+
+    /** Whether a value object, or one in it, holds a list or an array, or a reference not read yet. */
+    private static boolean holdsContent(EntitySpec e, String type) {
+        for (io.elasticore.base.model.pub.rules.ValuePart part : e.allValueParts(type)) {
+            if (isContent(part.in(e))) return true;
+        }
+        return false;
+    }
+
+    private static boolean isContent(FieldSpec f) {
+        return f.isList()
+                || isLazyReference(f)
+                || isArray(f)
+                || f.typeName().startsWith("Set<")
+                || f.typeName().startsWith("Map<");
+    }
+
+    /** Whether the entity and its DTO both hold a list of the same values under the name. */
+    private static boolean sameListOfValues(EntitySpec e, String name) {
+        FieldSpec sent = dtoFieldNamed(e, name);
+        if (sent == null || !sent.isList() || !sent.isBaseItemType()) return false;
+        for (FieldSpec f : e.allFields()) {
+            if (f.name().equals(name)) return f.isList() && sent.typeName().equals(f.typeName());
+        }
+        return false;
     }
 
     /**

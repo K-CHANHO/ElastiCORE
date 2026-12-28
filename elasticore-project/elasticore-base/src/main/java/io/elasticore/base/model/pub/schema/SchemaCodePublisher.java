@@ -7,6 +7,7 @@ import io.elasticore.base.SourceFileAccessFactory;
 import io.elasticore.base.model.ModelComponent;
 import io.elasticore.base.model.ModelComponentItems;
 import io.elasticore.base.model.entity.Entity;
+import io.elasticore.base.model.entity.EntityAnnotation;
 import io.elasticore.base.model.entity.Field;
 import io.elasticore.base.model.entity.EntityModels;
 import io.elasticore.base.model.entity.TypeInfo;
@@ -49,10 +50,20 @@ public class SchemaCodePublisher implements CodePublisher {
         this.outputPath = "src/main/resources/blueprint/schema.yml";
     }
 
-    /** For the 3.0 code: each line is written so that YAML reads it back, and a @rollup child names its parent's table. */
+    /**
+     * For the 3.0 code: each line is written so that YAML reads it back, a @rollup child names its parent's table, and an
+     * embedded value says the prefix its columns have in the row: {@code @Embedded(prefix = "home")}.
+     */
     public SchemaCodePublisher ofTheThreeZeroCode(boolean threeZero) {
         this.threeZero = threeZero;
         return this;
+    }
+
+    private String embedded(Field field) {
+        String prefix = threeZero ? field.getAnnotationValue(EntityAnnotation.EMBEDDED_PREFIX) : null;
+        return prefix == null || prefix.trim().isEmpty()
+                ? "@Embedded"
+                : "@Embedded(prefix = \"" + prefix.trim() + "\")";
     }
 
     /** One "key: value" line. A field named no is a boolean to YAML 1.1; a label with ": " or " #" breaks its line. */
@@ -222,7 +233,9 @@ public class SchemaCodePublisher implements CodePublisher {
         // the field resolves to - java.math.BigDecimal, java.time.Instant, Money,
         // byte[] - is a column of this table, like a string.
         boolean isList = typeInfo.isList();
-        Entity target = (entity == null || isEnumType) ? null : findReferencedEntity(field);
+        // A field in no column: its type alone.
+        boolean inMemory = threeZero && field.hasAnnotation("transient");
+        Entity target = (entity == null || isEnumType || inMemory) ? null : findReferencedEntity(field);
         boolean embeddedValue = target != null && (field.hasAnnotation("embedded") || isEmbeddableEntity(target));
         boolean relation = target != null && !embeddedValue;
         // A list of enum codes or of an embeddable value is an element collection:
@@ -253,7 +266,9 @@ public class SchemaCodePublisher implements CodePublisher {
         // @Column for every field stored in a column of this table: not a relation,
         // not an embedded value (its own columns), not an element collection, and not
         // a formula, which is computed on read and has no column in the table.
-        if (field.hasAnnotation("formula")) {
+        if (inMemory) {
+            annotations.add("@Transient");
+        } else if (field.hasAnnotation("formula")) {
             annotations.add("@Formula");
         } else if (elementCollection) {
             annotations.add("@ElementCollection");
@@ -279,7 +294,7 @@ public class SchemaCodePublisher implements CodePublisher {
             columnAnnotation.append(")");
             annotations.add(columnAnnotation.toString());
         } else if (embeddedValue) {
-            annotations.add("@Embedded");
+            annotations.add(embedded(field));
         }
 
         // Add other annotations
@@ -305,8 +320,8 @@ public class SchemaCodePublisher implements CodePublisher {
 
                 if ("sequence".equals(annName) || "generated".equals(annName)) {
                     annotations.add("@GeneratedValue");
-                } else if ("embedded".equals(annName)) {
-                    if (!elementCollection && !annotations.contains("@Embedded")) annotations.add("@Embedded");
+                } else if ("embedded".equals(annName) && !inMemory) {
+                    if (!elementCollection && !annotations.contains(embedded(field))) annotations.add(embedded(field));
                 } else if ("cascade".equals(annName)) {
                     annotations.add("@Cascade");
                 } else if ("fk".equals(annName) || "foreignkey".equals(annName)) {

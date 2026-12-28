@@ -531,7 +531,7 @@ config:
 
 | 파일 | 내용 |
 |---|---|
-| `<Entity>.java` | `@Document(collection = "<테이블 이름>")`, `@Id`, `@Version`, `@CreatedDate`..., `@unique` 는 `@Indexed(unique = true, sparse = true)`(`@OneToOne` 의 키에는 붙지 않음), `@index` 는 `@CompoundIndex`, `@Field` 는 이름을 준 `@column` 에만 |
+| `<Entity>.java` | `@Document(collection = "<테이블 이름>")`, `@Id`, `@Version`, `@CreatedDate`..., `@unique` 는 `@Indexed(unique = true, sparse = true)` (`@OneToOne` 의 키에는 붙지 않고, 값 객체나 `@abstract` 클래스의 필드면 문서의 `@CompoundIndex`), `@index` 는 하나마다 `@CompoundIndex`, `@Field` 는 이름을 준 `@column` 에만 |
 | `<Entity>Repository.java` | `extends MongoRepository<Entity, Id>` 와 검색: `criteria(searchDTO, owner)`, `hasCondition`, `sort` (`SORT_FIELDS` 만) |
 | `<Entity>CoreService.java` | JPA 판과 **메서드 이름·시그니처가 같은** 서비스. 저장소와 `MongoTemplate` 위에서 동작(검색은 Criteria 의 `Query`, 페이지) |
 
@@ -557,13 +557,15 @@ allOpen { annotation 'org.springframework.data.mongodb.core.mapping.Document' }
 | `long @sequence` | `elasticore_sequences` 컬렉션의 번호(`MongoSequences`, `$inc`), 1 부터 - 멤버도 |
 
 검색 조건: `eq`, `!=`, `>` `>=` `<` `<=`, `between`, `in`, `isnull`, `@searchFlag` (`isNull` 은 필드가 없는 문서도, `isEmpty` 는 배열이 없는 문서도 찾음), 텍스트(`like`, 접두, 접미, 대소문자 무시)는 값의
-문자를 이스케이프한 정규식. 검색 경로는 문서의 값, 임베디드 값의 값, 참조의 id(`customer.customerId`)까지이고 그보다
+문자를 이스케이프한 정규식. 검색 경로는 문서의 값, 임베디드 값의 값(`home.city`, `box.pin.tel`), 참조의 id(`customer.customerId`)까지이고 그보다
 먼 것(`customer.name`)은 빌드를 멈춥니다.
 문서에 저장하지 않는 관계 - 일대일의 반대쪽(`mappedBy`) - 의 id 는 검색 DTO 가
 여전히 펼치지만(`cardCardId`) 검색에서 빠지고, 그 값을 보낸 요청은 400 으로 거절됩니다.
 그 관계에 `@search` 를 직접 쓴 경우에만 빌드가 경고합니다.
 
 인덱스는 `spring.data.mongodb.auto-index-creation=true` 일 때만 만들어집니다(Spring Data 기본값은 off).
+`@signin` 엔티티의 `@login` 에는 직접 `@unique` 를 붙였을 때만 유일 인덱스가 생깁니다: 같은 값을 가진 문서가 둘이면 MongoDB 가 인덱스를 만들지 못하고, 이 설정을 켠 애플리케이션은 시작하지 못합니다. 인덱스가 없어도 이미
+쓰는 로그인은 서비스가 거절합니다(409). 인덱스는 동시에 들어온 두 가입을 막습니다. 먼저 같은 값을 가진 문서를 찾으세요: `db.member.aggregate([{$group: {_id: "$mail", n: {$sum: 1}}}, {$match: {n: {$gt: 1}}}])`.
 쓰기는 문서 하나 단위이고 여러 문서를 묶는 트랜잭션은 없습니다(일괄 수정은 문서를 하나씩). 아래의 경우만 예외입니다.
 
 **ddd 와 hexagonal** (3.1 부터): `mode: mongo` 에 `architecture = 'ddd'` 또는 `'hexagonal'` 이면 Spring Data MongoDB 위에
@@ -723,7 +725,7 @@ config:
 
 **어노테이션 적용 범위 접두사:**
 - `@entity:` - Entity 클래스 생성 시에만 적용
-- `@dto:` - DTO 클래스 생성 시에만 적용
+- `@dto:` - DTO 클래스 생성 시에만 적용. Jackson 의 `JsonProperty` 와 `JsonIgnore` 는 DSL 표시와 함께 쓸 수 있습니다(3.1.0): 클래스에는 둘을 합친 어노테이션 하나만 붙습니다. `points: int @readonly @dto:com.fasterxml.jackson.annotation.JsonProperty("points_now")` 는 `@JsonProperty(value="points_now", access=JsonProperty.Access.READ_ONLY)` 가 되고, 한쪽이 숨기고 다른 쪽이 요청을 막는 필드는 `@JsonIgnore` 입니다. 이름은 `@json` 이 우선합니다.
 - 접두사 없음 - 모든 생성 코드에 적용
 
 **모델 파일에서의 사용:**
@@ -759,7 +761,7 @@ config:
 - Jackson 모듈은 런타임이 스스로 등록한다(Boot 3 은 Jackson 2, Boot 4 는 Jackson 3). 생성되는 DTO 는 둘 다 같다. 웹 계층의 모든 Jackson 컨버터에 들어간다. 쓰는 형식(JSON, XML, YAML, CBOR, Smile)도, 컨버터를 만든 쪽(Spring Boot, Spring MVC, 직접 만든 컨버터나 `ObjectMapper`/`JsonMapper` 빈, `@EnableWebMvc`)도 가리지 않는다. 직접 만든 매퍼 빈 자체는 그대로 둔다. 그 매퍼로 다른 곳에서 DTO 를 응답과 같은 모양으로 쓰려면 `MaskJackson.module()` 을 등록한다.
 - `MaskType`: `PHONE`(세 묶음 중 가운데를 가림; 다르게 쓴 번호는 앞 세 자리와 끝 네 자리만 보임), `EMAIL`(로컬 부분 앞 두 글자만 보임), `NAME`(첫 글자와 끝 글자만 보임), `PLATE`(끝 숫자 네 개를 가림), `CARD`(앞뒤 네 자리만 보임), `RRN`(앞 일곱 자리만 보임). 공백이나 구분자, 전각 숫자로 써도 가려지는 자리는 같다.
 - 가리는 것은 응답 - REST, 내보내기, GraphQL - 이고 요청은 보낸 그대로 읽는다. 본인과 관리자도 가린 값을 받는다.
-- 읽은 DTO 를 그대로 다시 보내도 된다: 3.0 코드의 수정(`PUT`, `PUT /batch`; JPA, MyBatis, MongoDB, Java, Kotlin)은 가린 필드의 글자를 저장된 값을 가린 것 - `@encrypt` 면 복호화한 값 - 과 비교해 같으면 저장된 값을 그대로 둔다. 그 밖의 글자는 저장하고, 생성은 보낸 그대로 저장한다. 필드는 클래스 이름 `io.elasticore.springboot3.mask.Mask`(또는 `runtimePackages` 가 바꾼 이름)로 찾는다. 지켜지지 않는 곳: 조건 수정(`updateBySpecification`), 매퍼를 직접 부르는 직접 짠 코드. 멤버의 가린 글자(주문 줄의 전화번호)는 매퍼가 쓰는 곳 어디서든 보낸 줄이 키로 가리키는 멤버의 값과 비교한다. 인자가 `MaskType` 상수가 아닌 `@Mask` 는 DSL 경고(`... names no MaskType constant - an update writes the field as sent, masked text included`)를 내고, 수정은 그 필드를 보낸 그대로 저장한다.
+- 읽은 DTO 를 그대로 다시 보내도 된다: 3.0 코드의 수정(`PUT`, `PUT /batch`; JPA, MyBatis, MongoDB, Java, Kotlin)은 가린 필드의 글자를 저장된 값을 가린 것 - `@encrypt` 면 복호화한 값 - 과 비교해 같으면 저장된 값을 그대로 둔다. 그 밖의 글자는 저장하고, 생성은 보낸 그대로 저장한다. 필드는 클래스 이름 `io.elasticore.springboot3.mask.Mask`(또는 `runtimePackages` 가 바꾼 이름)로 찾는다. 조건 수정(`updateBySpecification`)은 행마다 그 행의 값과 비교한다(3.1.0). 지켜지지 않는 곳: 매퍼를 직접 부르는 직접 짠 코드. 멤버의 가린 글자(주문 줄의 전화번호)는 매퍼가 쓰는 곳 어디서든 보낸 줄이 키로 가리키는 멤버의 값과 비교한다. 인자가 `MaskType` 상수가 아닌 `@Mask` 는 DSL 경고(`... names no MaskType constant - an update writes the field as sent, masked text included`)를 내고, 수정은 그 필드를 보낸 그대로 저장한다.
 
 **옵션이 있는 모양, 직접 만든 클래스, 목록에서만 가리기** (3.1 부터; issue 355, 392 - `@Mask` 의 런타임 옵션이며 DSL 단어가 아니다; JPA, MyBatis, MongoDB; Java, Kotlin; 모든 아키텍처):
 ```yaml
@@ -907,6 +909,7 @@ config:
 - 함께 옮겨지는 것: enum 의 DB 변환기 -> `persistence` 네임스페이스의 `XxxConverter`, 조회 메타 클래스
   `Q` -> `persistence` 네임스페이스. 멤버 삭제 검사의 프록시 풀기는 런타임 `Proxies.real()` 로.
 - 개발자 소유 행위 클래스(`SalesOrder`)의 `@Entity`/`@Table`/`@DynamicUpdate` 도 걷어냅니다 (나머지 코드는 그대로).
+- 키 필드가 여럿인 엔티티에는 `@IdClass` 가 남습니다(파일의 `<id-class>` 와 함께). Spring Data 가 키 클래스를 엔티티에서 읽기 때문에, 없으면 API 로 그런 행을 저장할 수 없습니다.
 - Hibernate 전용 기능: `@DynamicUpdate` 는 XML 형태가 없어 빠집니다(모든 컬럼 UPDATE). `@Formula`, Envers
   (`@Audited`) 등은 클래스에 남기고 경고합니다.
 - **남는 의존**(메타데이터 수준): Spring Data 의 감사 어노테이션(`@CreatedDate` 등)과 도메인 이벤트 발행
@@ -1225,6 +1228,7 @@ config:
 - `referenceColumn: field` - 식별자 참조마다 컬럼이 관계 필드 이름 + `_id` 입니다: `author: Member` ->
   `author_id`, `editor: Member` -> `editor_id`, 루트가 자기 종류를 가리키는 참조도 (`parent: Post` -> `parent_id`).
   필드에 직접 쓴 `@db(...)` 가 여전히 우선입니다. 바뀌는 것은 테이블뿐이고 id 필드 이름은 그대로(`authorMemberId`). 역시 새 프로젝트용입니다.
+- `@abstract` 클래스가 선언한 관계는 어느 설정에서도 기본 컬럼(`customer_customer_id`)을 유지합니다: 다른 이름은 `@column` 으로 정합니다.
 - layered 는 `referenceColumn` 을 읽지 않고, 빌드가 그렇게 알립니다: `[shop] referenceColumn: short is read by architecture = 'ddd'
   and 'hexagonal' only - ...` (3.0.261120 부터). DSL 경고이므로 설정을 지울 때까지 `elcoreValidate -Pstrict` 가 실패합니다.
 - `adminRole` - `SessionCurrentUser.signIn(request, id, "ADMIN")` 처럼 로그인 때 넣은 역할 중 이 이름이
@@ -1459,6 +1463,26 @@ config:
   `[shop] ApprovalStatus: with enumInputByName the constant APPROVED is also read by its name, which is the code of PENDING`.
 - 적용되지 않는 것: 숫자인 `@json` 필드, 그리고 `@json` 이나 `@db` 필드 이름이 `json` 인 enumeration.
 - 도메인의 `env.yml` 에, 또는 폴더의 모든 도메인을 위해 `blueprint/env.yml` 에 씁니다(1-1 절). 도메인 자신의 값이 이깁니다. `true`·`false` 가 아닌 값은 `DSL_WARN` 이고 `false` 로 읽습니다.
+
+## 6-9. 걸러지는 행의 키 (`HiddenKeys`, 3.1)
+> **동작:** JPA 의 3.0 코드 - Java, Kotlin, layered, ddd, hexagonal, Spring Boot 3 과 4 · **안 됨:** MyBatis, MongoDB, 2.x 호환 출력 (output = 'v2')
+
+`Card` 에 행 필터(`@jpa:SQLRestriction`)가 있으면 Hibernate 는 걸러지는 카드의 `loan.card` 를 `null` 로 읽습니다. 그래서 생성되는 `Loan` 에는 같은 컬럼이 읽기 전용으로 하나 더 있습니다: `card$cardId`. 이런 참조가 있는 값 객체도 어디에 있든 같습니다. 리스너
+`io.elasticore.springboot3.entity.HiddenKeys` 는 이 필드에 걸러지는 카드의 키만 남기고, 수정할 때 `null` 대신 이 키를 씁니다: 모든 컬럼을 쓰는 수정(`@dynamicupdate(false)`), 값 객체의 필드를 하나라도 바꾸는 수정, 값 목록의 항목을 하나라도 바꾸는 수정이 그렇습니다.
+
+- 켤 것은 없습니다. Hibernate 가 런타임 jar 의 `META-INF/services/org.hibernate.integrator.spi.Integrator` 로 리스너를 찾고, 이런 필드가 있는 클래스가 있을 때만 동작합니다.
+- 직접 만든 세션 팩토리도 같은 방법으로 찾습니다. 클래스패스의 서비스를 읽지 않게 만들었다면 리스너를 직접 넣습니다:
+  `new BootstrapServiceRegistryBuilder().applyIntegrator(new HiddenKeys())`. 넣지 않으면 애플리케이션은 3.1.0-rc6 전처럼 동작하고(걸러지는 카드의 키가 응답에 없음), 시작할 때 한 번 알립니다:
+  `HiddenKeys is not registered with the session factory of Loan`.
+- 쿼리로 하는 수정(`update Loan l set l.name = ...`)은 적힌 컬럼만 쓰므로 키가 남습니다. `StatelessSession` 은 Hibernate 6.6 까지 리스너를 거치지 않습니다: `update` 가 모든 컬럼을 쓰고, 걸러지는 카드는 전처럼 `null` 이 됩니다.
+- 직접 작성한 코드에서 걸러지는 카드를 떼려면 `loan.setCard(null)` 로는 안 됩니다. 이미 `null` 이기 때문입니다: `HiddenRows.none(em, loan, "card")`, 값 객체에서는 `HiddenRows.none(em, visit.getPlace(), "keeper")`.
+- 키가 관계이거나 키에 관계가 든 엔티티(`seat: Seat @id @OneToOne`)를 가리키는 참조에는 이 필드가 없습니다. layered 에서는 그런 참조를 지연 로딩으로 읽고 빌드가 알립니다. `@fetch(LAZY)` 를 쓰면 됩니다.
+- ddd 와 hexagonal 의 API 는 값 객체를 그대로 담습니다. 걸러지는 카드는 응답에 키 없이 `"keeper": null` 로 나오고, keeper 없이 값 객체를 보낸 수정은 키를 남깁니다.
+  클라이언트는 걸러지는 카드와 카드가 없는 경우를 구별할 수 없으므로, `null` 을 보내서 걸러지는 카드를 뗄 수 없습니다. 다른 카드로 바꿀 수는 있습니다. 보이는 카드는 전처럼 `null` 로 뗍니다.
+  직접 작성한 코드에서 `place.withStreet("...")` 는 키를 남깁니다. 생성자로 새로 만든 값 객체에는 키가 없어서 카드 없이 저장됩니다.
+- Kotlin 은 ddd 와 hexagonal 의 값 객체에서 아직 지원하지 않습니다. 값 객체의 필드를 하나라도 바꾸면 걸러지는 카드 자리에 `null` 이 저장되고, 참조가 필수이면(`keeper: Card!`) 그 행은 읽을 수 없습니다(404 나 500). 그런 행이 있는 검색 페이지도
+  실패합니다. 참조를 값 객체를 가진 엔티티로 옮기세요. 빌드가 모델의 줄 번호와 함께 경고합니다: `Place.keeper: Card has a row filter, and a value object of ddd and hexagonal has in Kotlin no field for the key of a hidden one`.
+- `card$cardId` 는 API, 테이블, 클라이언트, 쿼리 클래스 어디에도 나오지 않습니다. JPQL 에서는 `l.card.cardId` 를 씁니다. 걸러지는 카드의 키도 알 수 있습니다.
 
 ## 7. apiPath 설정
 
@@ -2152,9 +2176,9 @@ defaults:                  # 이름이 분류어로 끝나지 않을 때 타입�
 - **단어**는 대문자나 `_` 에서 나뉘고, 이어진 대문자 약자는 한 단어입니다(`customerID` 는 `customer id`). 숫자는 앞 단어에
   붙습니다: `address` 가 `ADDR` 이면 `address1` 은 `ADDR1` 입니다. `address1` 항목이 따로 있으면 그것을 씁니다.
 - **모두 같은 이름을 씁니다**: JPA 어노테이션이나 `orm.xml`, 매퍼 XML, DDL 과 마이그레이션, `schema.yml`, 다이어그램, 시맨틱
-  모델. `@embedded(ship)` 의 접두사, `@ManyToMany` 와 코드 목록의 테이블(소유한 쪽 테이블 이름 뒤에 필드)에도
+  모델. `@embedded(ship)` 의 접두사, `@ManyToMany` 와 코드 목록, 값 객체 목록의 테이블(소유한 쪽 테이블 이름 뒤에 필드)에도
   적용됩니다. 감사 테이블은 원본 테이블의 이름을 따라갑니다(`pl_quot_aud`). 아웃박스와 `revinfo`, 그리고 `@abstract` 클래스나
-  `@rollup` 엔티티에 선언한 컬렉션의 테이블은 원래 이름을 유지합니다. 이런 컬렉션은 DSL 경고로 알려 줍니다.
+  `@rollup` 엔티티에 선언한 컬렉션의 테이블은 원래 이름을 유지합니다. 이런 컬렉션은 DSL 경고로 알려 줍니다. 값 객체의 목록은 참조 목록에만 사전의 이름이 적용됩니다.
 - **`@table` 과 `@column` 이 우선입니다.** `@Index` 에는 필드 이름(`columnList="phoneNumber"`)이나 사전이 없을 때의 컬럼 이름
   (`phone_number`)을 적습니다. 직접 쓰는 SQL(`@formula`, 네이티브 쿼리)에는 데이터베이스의 이름을 써야 합니다.
 - **`unknownWord`**: `fail` 은 빌드를 멈추고, 사전에 없는 단어를 필드마다 한 번에 모두 알려 줍니다. `warn` 이면 그 이름은 전체가 사전이 없을

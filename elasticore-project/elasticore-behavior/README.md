@@ -8,17 +8,24 @@ promise kept in one and broken in another went unseen. Here every combination ru
 blueprint/          the model, with @mode@ for the store
 blueprint-one-row/  one row held by a to-one relation, which layered MyBatis refuses: not in that combination
 blueprint-encrypt/  encrypted columns, which MongoDB refuses: not in its combinations
-blueprint-nested-values/  a value object inside a value object, which MyBatis refuses: not in its combinations
+blueprint-nested-values/  a value object inside a value object, one that refers to a row and a list of them, which MyBatis
+                    refuses: not in its combinations
 blueprint-value-lists/    a list of an enumeration, which MyBatis refuses: not in its combinations
+blueprint-value-reference/  a value object with @dto that refers to a row: not over MyBatis, and in Java layered alone
+blueprint-value-unstored/   a value object that takes from an @abstract class what MyBatis has no column for: over MyBatis in Java
 blueprint-hierarchies/    entities that extend one another, each with rows, which is JPA's: in its combinations alone
 blueprint-many-searches/  a domain with more searched fields than one class can hold the conditions of, and one at the limit: JPA alone
 blueprint-native-query/  a query in SQL, which MongoDB does not run: not in its combinations
+blueprint-hidden-rows/  a row filter in SQL, an entity's own and its parent's: not in MongoDB's combinations
+blueprint-hidden-values/  a value object that refers to a row such a filter hides: layered JPA
+blueprint-hidden-whole-values/  the same where the API holds the value itself: ddd and hexagonal over JPA, in Java
 blueprint-native-page/  a page of what SQL finds, which MyBatis refuses too: in JPA's combinations only
 blueprint-inheritance/  an entity that extends one with rows of its own, and a relation in a composite key: JPA alone
 blueprint-reference-key/  a key that refers to another aggregate, held by its id: ddd and hexagonal
 blueprint-reference-keys/ the same in a key of several fields: JPA
 overrides/          what the application writes itself: the methods its Talk and Paper services override, and the
                     condition of its MyBatis statements - put into the generated files behind each elcore3
+                    (the condition of the two mappers of blueprint-hidden-rows is in behavior.gradle)
 tests/java/         the tests: requests, answers, and what is stored
 tests/sql, mongo/   how "what is stored" is read, and the tests of one of the two alone
 behavior.gradle     what the combinations share

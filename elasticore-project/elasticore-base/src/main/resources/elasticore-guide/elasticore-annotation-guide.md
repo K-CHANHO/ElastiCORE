@@ -171,6 +171,8 @@ Abstract entity. No table is created; for inheritance only.
 AuditEntity:
   meta: entity @abstract
 ```
+An entity that extends it (`@extend(AuditEntity)`) has its fields as its own: in the API, the table, the checks and the documents, relations,
+`@login`, `@stamp` and the field of its `states:` among them (since 3.1.0; a key over MyBatis and MongoDB is the entity's own, see `@extend`).
 
 **`@abstract(entity)` - the root of a hierarchy.**
 > **Works in:** v3 (JPA), Kotlin · **Not in:** MyBatis (mode: mybatis) (stops the build); 2.x-compatible output (output = 'v2') and 2.x generator (read as plain `@abstract`)
@@ -247,6 +249,9 @@ private String creditCardNumber;
 private CreditCard creditCard;
 ```
 
+A field the value object takes over from an `@abstract` class has the same rules as one it declares, and a value object inside it is checked with
+it (3.1.0). A `datetime` in it has the form of the row's own, `2026-12-25 10:11:12`, and a `date` that of its `@format` (3.1.0).
+
 In layered JPA (Java and Kotlin), the DTO holds the value as **its embeddable's DTO**. Give the embeddable `@dto`, and
 `shipTo: Address @Embedded` is `private AddressDTO shipTo;` in the DTO, as `@dtype(AddressDTO)` would declare it: checked with it
 (`@Valid`) and copied both ways by the mapper, so a create or an update stores what it sends (from 3.1.0). An update writes the
@@ -255,6 +260,14 @@ does not send, a `@writeonly` part the response did not show, a `@Mask` part sen
 holds for an embeddable of another domain; a DTO of no entity and an embeddable's own DTO hold it so too. Without `@dto` the DTO cannot hold it: it is
 left out, with a DSL warning (`[shop] Order.shipTo is left out of OrderDTO: Address has no @dto`). The 2.x code
 (`output = 'v2'`) writes what 2.x writes: the entity's own DTO holds it read-only, copied toward the DTO only.
+
+Where the DTO holds the value itself (ddd, hexagonal, MyBatis, MongoDB), an update writes the value it sends whole: a part it leaves out is gone.
+What a client could not send is kept, at any depth (3.1.0): a `@Mask` part sent back as shown, and a part no answer shows or no request sets -
+`@writeonly`, `@nooutput`, `@jsonignore`, `@readonly`, `@noinput`.
+
+**A list of value objects** (`spots: List<Pin>`) is a table of its own over JPA (`place_spots`) and part of the document in MongoDB (3.1.0); MyBatis stops the
+build. `@dtype(List<PinDTO>)`, with `@dto` on the value, puts it in the DTO: an answer shows it, and an update replaces it by the list it sends, in which an
+entry sent back as shown keeps its hidden parts. Without it the list is in no DTO, with a DSL warning; `spots: --` in the DTO says it is meant.
 
 The columns of a value object are created in the table of the entity that holds it. So when an entity holds a value object **optionally**
 (`shipTo: Address @Embedded`, no `!`), the `!` fields of that value object do not get `nullable = false` on the column
@@ -265,11 +278,26 @@ Before, an order sent without a shipping address was not saved, failing with `NU
   if the outer value is missing, the inner columns are empty as well.
 - The marks for holding it as required are `!`, `@required` and `@nn`. A value object that is always held as required (`card: Card! @Embedded`,
   `card: Card @Embedded @required`) is NOT NULL as before.
+- The `!` fields the value object takes over from an `@abstract` class are nullable there too (3.1.0); in the table of an entity that extends the
+  same class they stay NOT NULL.
+- An update is checked too (from 3.1.0): a value it brings to a row without one, or puts in the place of the one there is, comes with each `!` field, or
+  the answer is 400 (`shipTo.zipCode: must not be null`). Layered JPA writes the parts sent into the value the row has, which keeps the rest.
 
 **A prefix.** `hall: Site @embedded(hall)` puts `hall_` before every column of the value, so an entity can hold the same value object
 twice. A column is then named after the field (`hall_zip_code`), whatever its `@column` says; its length, precision and definition stay
 (3.1.0: under JPA they were lost where Hibernate makes the tables). The prefix does not reach into a `@formula`: one that reads a column
-of the value is a DSL warning - put it on the entity.
+of the value is a DSL warning - put it on the entity. The key of a relation in the value has the prefix as well, `hall_clerk` (3.1.0).
+
+**A list in a value object** is a table of its own in each place the value is in (JPA, 3.1.0). Where an entity has the value once, the table has the name JPA
+gives it, `fair_helpers` for `helpers: List<Clerk> @ManyToMany`, and a list of codes that of the value, `site_grades`. Where it has the value twice, or a list of
+that name itself, the prefix is in the name: `fair_hall_helpers`, `fair_annex_helpers`. With migrations the next one renames the table when a second place
+comes, and its rows stay. A value object that holds a list cannot be the entry of a list itself. With `mapping: xml` on Spring Boot 4 a value held twice may have
+one list alone: Hibernate 7 reads one such table of a value from `orm.xml`, and with two the build stops.
+To name the table yourself, write `@jpa:CollectionTable(name="own_grades")` on a list of codes, plain values or value objects, and `@jpa:JoinTable(name="own_helpers")` on
+one of references. On a list of codes it did not compile before 3.1.0-rc6.
+
+**`@unique`** on a field of a value object is a unique index in each place the value is embedded, `uk_fair_hall_zip_code` (3.1.0) - in MongoDB one of
+the document. Rows without the value do not count; a taken value answers 409. In a list of them it is one over the entries of all rows, `uk_place_spots_no`.
 
 **A value object that extends another one**, or an `@abstract` class, has its fields too - stored, prefixed and answered as its own, in JPA,
 MyBatis and MongoDB, Java and Kotlin (3.1.0: before, JPA stored none it inherits from a value object, and MyBatis none at all):
@@ -298,15 +326,19 @@ ddd and hexagonal Java a value object is made whole, `new Site(city, fee)` - its
 **A value object inside a value object** (`geo: Geo @Embedded` in `Site`) is an object inside the object in the JSON, and columns of the same row behind the
 prefixes of both: `hall_lat`, and `hall_pos_lat` for `pos: Geo @embedded(pos)`. JPA and MongoDB; MyBatis stops the build.
 
-> **Note**: A value object is replaced as a whole. If you read a value object that has a `@writeonly` field that is not in the response and
-> save it back unchanged, that field comes back empty - 400 if it is required, saved as null if it is optional.
-> Use it for **values that are received only on creation**, such as a card, and if you need to change it, receive the whole value again.
+> **Note**: A `@writeonly` field of a value object is not in the response, so a value read and sent back has none of it. An optional one keeps
+> what is stored (3.1.0; before, ddd, hexagonal, MyBatis and MongoDB saved it as null). A required one (`!`) has to be sent each time: 400 without it.
+> Use a required one for **values that are received only on creation**, such as a card, and if you need to change it, receive the whole value again.
 
 The v3 mapper does not copy `@writeonly` values from entity -> DTO (same as `@password`). Even if server code passes a DTO
 from `findById` back to `update`, the stored hash does not go in as the "new password".
 
-A value object that a DTO carries must not refer to an entity that keeps something back (`@access`, `@owner`, `@password`, `@writeonly`): the answer would hold that
-entity itself, not its DTO. The build stops there - put the reference on the entity that holds the value object.
+**A value object that refers to an entity** (`clerk: Clerk @ManyToOne` in `Place`): where the DTO holds the value itself (ddd, hexagonal, MongoDB), an answer has of
+`clerk` its key and its plain fields, those that `Clerk`'s own API shows as they are. Left out are a field with a mask, `@encrypt`, `@access(admin)` or any mark that
+keeps it out of the answers, a value object with such a part, relations and lists. Of an entity with `@access` or `@owner` on its meta line only the key is there.
+GraphQL, the export and a port that sends the value have the same fields. A request names the entity by its key and stores nothing else of it; in ddd and hexagonal a key
+of no row is a 404 (`reference.Store.home.clerk`), and one that is not whole a 400. For more in the answer, put the reference
+on the entity that holds the value object. A key that no answer shows stops the build; one that is a relation itself is a DSL warning.
 
 ### @table(name) / @tbl(name)
 Sets the table name explicitly. If not set, the entity name is converted to snake_case.
@@ -373,6 +405,35 @@ Album:
 The discriminator value (`@DiscriminatorValue`) is `@rollup(discriminator=ALB)` (or `value=`, `type=`); if absent, `@rollup(target=...)` (or
 `entity=`); if that is absent too, the entity name (`"Album"`). A value written without a name, as in `@rollup(Item)`, is not the discriminator value - the 2.x and
 all 3.0 bundles behave the same.
+
+### @jpa:SQLRestriction and other annotations of the entity's class
+> **Works in:** v3 (JPA), Kotlin · **Not in:** MyBatis (mode: mybatis), MongoDB (mode: mongo) - nothing is generated for it, and a DSL warning says what to write there
+
+`@jpa:` on `meta:` writes an annotation of Hibernate or JPA above the entity's class as it stands. `@jpa:SQLRestriction("...")` is a row filter: a row
+it leaves out is in no list, search or count, and a read by its key answers 404. Up to Spring Boot 3 there is also `@jpa:Where(clause = "...")`.
+```yaml
+Kept:
+  meta: entity @abstract @jpa:SQLRestriction("gone = 0")
+  fields:
+    gone: int! @column(gone)
+Note:
+  meta: entity @extend(Kept) @expose(20)
+  fields:
+    noteId: long @id @sequence
+```
+- An `@abstract` parent's row filter holds for each entity that extends it, as do its `@Immutable`, `@OptimisticLocking`, `@Cache`, `@Cacheable`,
+  `@Check` and `@Synchronize` (from 3.1.0-rc6). Hibernate takes one filter for a class: the entity's own before its parent's, a near parent's
+  before a farther one's. Where one is left out, a DSL warning gives the clause that has both.
+- An entity that extends one with rows of its own has the filter of that entity. A filter of its own is left out, with a DSL warning.
+- A row that refers to a hidden one is answered with the key and without the row, and can be saved again. Changing a reference to a hidden row is a 404, by the field of its `@joinBy` as well.
+  Where Hibernate reads the reference with its row (layered), it is `null` then, and the class, an entity or a value object, has the key in `card$cardId`, for the generated code alone (env guide 6-9).
+- A delete meets the hidden rows as well: the members of the row go with it, and `@onDelete` counts them (below).
+- Under ddd and hexagonal what counts on the entity's class alone stands above your class (`Note`), not above the generated `NoteBase`; a row filter
+  stands above both. A build merges the line into a class you have edited. While the class lacks it, each build warns with the line to paste (not of
+  a row filter on Spring Boot 4, which holds from `NoteBase`).
+- Over MyBatis, write the filter in `<sql id="from">` of `NoteRepository.xml`: `(SELECT * FROM note WHERE gone = 0) t`. A row that refers to a
+  hidden one reads it in its own mapper (`<sql id="from">` there), where the condition goes into the join.
+  It can be saved again there too, with the reference it has, but not while a `@snapshot` of the hidden row is empty: its value is read then, and the update is a 404.
 
 ### @terms(term, synonym, ...)
 The names the business uses for this entity, and their synonyms. Also used on fields and on the metrics in `metrics:`. It has no effect on code generation;
@@ -470,14 +531,15 @@ email: string(100) @notnull
 ```
 
 #### @updatable(false)
-A field that cannot be changed. Generates `@Column(updatable = false)`.
+A field that cannot be changed. Generates `@Column(updatable = false)`, on a relation `@JoinColumn(updatable = false)`.
 ```yaml
-createdDate: datetime @updatable(false)
+createdDate: datetime @updatable(false)   # in an entry of a list of value objects, which has no key, another value is another entry
 item:        Item @ManyToOne @updatable(false)   # a review stays with the item it was first set to
 ```
 In the DDD and hexagonal bundles, a reference to another root is written as an identifier field (`itemId`), so that identifier field inherits
 `@updatable(false)`: it is `@Column(name = "item_item_id", updatable = false)`, and the mapper writes it only when the row has no value (creation) - even if an update
-request sends a different `itemId`, the stored value and the response stay with the first item.
+request sends a different `itemId`, the stored value and the response stay with the first item. `@editable`, `@behavior` and `@access(admin)` on
+the relation hold for the identifier field too.
 
 #### @readonly / @noinput - a field the server decides
 > **Works in:** v3, Kotlin · **Not in:** 2.x-compatible output (output = 'v2'), 2.x generator - only `READ_ONLY` in the JSON; the mapper still writes the field (not generated)
@@ -650,6 +712,13 @@ that points to the key of the relation still changes the row the relation points
 the DSL gives a warning (`... is left out: @ref(assignee.password) reads a @password ...`). The DDD and hexagonal bundles already keep every `@ref` to
 another aggregate read-only. The 2.x-compatible bundle (`jpa-springboot`) is unchanged.
 
+A part of a value object reads the same way: `homeCity: string(30) @ref(home.city)`, `pinTel: string(20) @ref(box.pin.tel)`, `buyerCity: string(30) @ref(buyer.place.city)`. Since 3.1.0 the path may have more than two parts.
+- Layered: a part a request sends is written into the value, and into a new one where the row has none - with each part the value requires (`!`), or the answer is 400 (`homeSpotNo is required`). In ddd and hexagonal such a field is read-only: a value object is replaced whole, so send `home`.
+- A field that ends in a whole value object (`buyerPlace: Spot @ref(buyer.place)`) is read-only where the value object has `@dto`: send its parts by a `@ref` each, or the row itself.
+- A field of a related row (`buyer.title`, `buyer.place.city`) is written over JPA alone: MyBatis and MongoDB update the one row, and what a request sends for the other is not stored. A path through a second row (`@ref(order.customer.name)`) is read alone in every store. MyBatis reads that second row by its key, so there the build stops for any other field of it.
+- A field of a related row is written only where the row's own API takes it. Read alone are: one its DTO leaves out (`--`), a `@readonly` or `@jsonignore` one (the same said by an annotation of Jackson's, `@dto:...JsonIgnore`), one set when the row is made (`@updatable(false)`, `@view(create,read)`), the state of `states:` and its `@stamp`, an `html` field, and every field of an entity whose API has no update (`@readonly`, `@expose(methods=...)`). To change one, send it to that row's API.
+- And only while the request leaves the relation where it is (3.1.0): it names no row (`buyerNo` is left out or `null`), or the one the relation points at already. A request that points at another row, and a create, say which row is meant and write nothing into it, whatever they send beside the key: a form in which `buyerNo` was changed sends the `buyerTitle` of the buyer before back with it. The same where the DTO names the row by a nested DTO (`buyer: {buyerId: 2}`) or by the field of a `@joinBy`. The answer shows the row the relation points at now. To take another buyer and rename that one, send the name to the buyer's own API.
+
 #### @forceupdate - write a field that comes without a value
 On update (DTO -> entity), the mapper skips a field that comes without a value. With `@forceupdate` it writes it anyway, so `null` empties the column. On a `@ref` onto the relation's key, it takes the relation away:
 ```yaml
@@ -744,7 +813,7 @@ Article:
 | Use case | new object-oriented design | legacy DB migration / analysis |
 
 #### @dtype(ClassName)
-Names the type to use when converting to a DTO.
+Names the type to use when converting to a DTO. For a member of the aggregate that is its DTO: `@dtype(List<Article>)`, the entity itself, is written by no request, and the build says so.
 ```yaml
 articles: List<Article> @dtype(List<ArticleDTO>)
 ```
@@ -770,7 +839,6 @@ Both 2.x code and the v3 bundles (from 3.0.261029-rc4).
 postMan: PostMan @fetchjoin
 category: Category @fetchjoin
 ```
-
 #### @formula(expression)
 > **Works in:** JPA · **Not in:** MyBatis (mode: mybatis) - the value is null and the field is left out of the search (warning)
 Read-only SQL expression mapping. A computed value, not a DB column.
@@ -797,6 +865,18 @@ createdByNm: string(100) @formula("coalesce((select u.name from system_user u wh
 - The expression runs as a subquery inside the SELECT every time that Entity is read (including list reads).
   It is not run separately only when converting to a DTO.
 - In `schema.yml` it is shown as `@Formula` instead of `@Column`.
+
+#### @transient
+> **Works in:** JPA, MyBatis (mode: mybatis), MongoDB (mode: mongo) - the 2.x code (`output = 'v2'`) does not read it and stores the field
+A field in no column and no document: the class and its DTO have it, and no row does (3.1.0; before, JPA and MongoDB stored it).
+```yaml
+couponCode: string(20) @transient   # sent with the order, read by the service, stored nowhere
+```
+- It is a request's to send and the service's to read, with its `!`, `@default` and other checks. A row read back does not have it.
+- Any field can be one: a value, a relation, a value object or a field in it, a field of an `@abstract` class.
+- A search that looks in it stops the build, and so does a word that needs a column: `@id`, `@unique`, `@encrypt`, `@deleted`. In `@sort` it is
+  left out with a warning.
+- In `schema.yml` it is shown as `@Transient`.
 
 ### 2.5 JPA relations
 > **Works in:** JPA, MyBatis (mode: mybatis) · **Not in:** MyBatis (mode: mybatis) for `@ManyToMany`, a collection without `mappedBy`, a collection inside a member or of another domain's entity, and, in layered, a member held by a to-one `@cascade` without a service of its own (stops the build)
@@ -898,6 +978,7 @@ Bookmark:
 - Order per row: its `restrict`s, its `setNull`s, its `cascade`s. A cascaded row's own `@onDelete` comes first (a reply goes with its comment), then it is removed through JPA: its soft delete and delete guards apply. Any refusal on the way undoes the whole delete - unless code of yours catches it inside the same transaction.
 - `restrict` answers 409 `"code": "restricted"`, `detail` `Post 7 is still pointed to by Report rows (Report.post @onDelete(restrict))`. Rows that point to each other (a reply made its parent's parent) answer 409 `"code": "cycle"`: each row is visited once.
 - `setNull` is one JPQL update (a domain entity does not let its reference be set from outside): a `@Version` moves (`update versioned`) - a row this delete then removes is read again first - audit fields and Envers revisions do not. A soft-deleted row is left out of `restrict` and `cascade`, but still holds its foreign key: deleting the target outright then meets it in the database (a cascade into a soft-deleting entity from one deleted outright is a build warning). A soft-deleting target keeps its row, while what pointed to it is already cleared or removed.
+- A row that a row filter hides (`@jpa:SQLRestriction`) still points: `cascade` removes it, `setNull` clears it, and `restrict` counts it - `Post 7 is still pointed to by 3 Report rows, 2 of them hidden (Report.post @onDelete(restrict))`. An entity in several tables (`InheritanceType.JOINED`) is the exception: `cascade` leaves its hidden rows, and the foreign key refuses the delete (409 `referenced`).
 - Generated in the deleted root's CoreService: `onDeletePost(em, row)` (static in Java; a member in Kotlin, beside the class's companion object), JPQL over the reference's id (`x.postId`) or through the relation in layered (`x.post.postId`). One query per reference per row: deleting thousands of rows is thousands of queries.
 - Misuse stops the build: another value; a field that is no single reference to an entity of the domain; `setNull` on a required (`!`) reference; the `mappedBy` side of a one-to-one; a target with a composite key; a target that is a member of an aggregate (point to its root), or a `cascade` from one. Not the cascaded rows' domain events, no `ON DELETE` in the DDL. A generated Kotlin service test you edited needs its entity manager's `createQuery` stubbed. `elasticore-template-ddd` `BoardOnDeleteTest` (HTTP), `CatalogApiTest` (layered, versioned setNull), `elasticore-template-kt` `OnDeleteTest`, `Ticket.agent` (`@access` target).
 
@@ -944,7 +1025,7 @@ private String batchBatchId;         // for save/update input (FK id)
 - **FK id field (`batchBatchId`)**: The input field that sets the relationship on save/update
   (named `field name + referenced entity @id field name`, linked internally with `em.getReference()`).
   If the key of the referenced entity is `id`, the name is `batchId`.
-- A relationship marked `@writeonly` is sent and never answered: neither the nested DTO nor the FK id field is in a response.
+- A relationship marked `@writeonly` is sent and never answered: neither the nested DTO nor the FK id field is in a response. One marked `@jsonignore` is neither answered nor taken, by its row or by its key; what Jackson's own annotations say on the relation (`@dto:...JsonIgnore`, `JsonProperty(access = ...)`) counts the same (3.1.0).
 - To exclude the nested DTO from generation, declare the DTO yourself in `dto.yml` with `@template`
   (relationship fields are excluded automatically; declare only the fields you need, flattened with `@ref(relationField.targetField)` -
   see `EmployeeDTO` in blueprint `hr/model/dto.yml`).
@@ -1183,6 +1264,10 @@ customName: string @search(like,comName)   # like search on the comName field
   DSL warning.
 
 ### 3.3 auto condition behavior
+
+A search request has names of its own for the order and the page: `sortCode`, `sortColumn`, `sortAscending`, `sort`, `pageNumber`, `pageSize`, `maxPageSize`,
+`pageable`. An entity's field called so is not searched by that name (a DSL warning; with a `@search` the build stops, 3.1.0): declare it in the search DTO under
+another, `sheetSize: int @ref(pageSize) @search(eq)`.
 
 In an `@expose` entity, a field without `@search` gets a type-based automatic assignment:
 - **String** -> `auto` (at runtime, like if the value contains `%`, otherwise eq)
@@ -1426,13 +1511,16 @@ return join.in(items);
 ```
 
 ### 3.7 @ref combined with a search condition
-> **Works in:** JPA, MyBatis (mode: mybatis) · **Not in:** MyBatis (mode: mybatis) for a path farther than a joined row (`@ref(shop.region.name)`) (stops the build)
+> **Works in:** JPA, MyBatis (mode: mybatis), MongoDB (mode: mongo) · **Not in:** MyBatis (mode: mybatis) for a path farther than a joined row (`@ref(shop.region.name)`), MongoDB for a value of another document (`@ref(company.name)`) (stops the build)
 
 With `@ref(parentEntity.childField)`, a nested get is generated:
 ```yaml
 companyName: string @search(like) @ref(company.name)
 # -> r.get("company").get("name")
+pinTel: string @search(eq) @ref(box.pin.tel)          # a value object inside a value object (JPA, MongoDB)
+# -> r.get("box").get("pin").get("tel")
 ```
+A part a value object inherits is reached as its own is (`@ref(home.auto)`). Since 3.1.0 the path may have more than two parts over JPA and MongoDB, and a bare `@search` compares the field the path ends at. What a constant of an enumeration says (`@ref(member.grade.label)`) is no column: search by the constant, `grade: Grade @search(eq) @ref(member.grade)`.
 
 ### 3.8 Practical example
 
@@ -1515,7 +1603,9 @@ With pageSize set, it implements the `PageableObject` interface. Generated field
 A request's `pageSize` is at most the entity's `@expose(maxPageSize=N)`, else the domain's `config: maxPageSize`, else 1000 (3.0 code; see [@expose(maxPageSize=N)](#exposemaxpagesizen---the-largest-page-a-search-answers)).
 Declare it in the domain of its entity: a search DTO is searched only there. One whose `entity` is in another domain gets no `toSpec`, and
 the build says so (v3): `[search] OrderSearchDTO @searchable(entity=PurchaseOrder): PurchaseOrder is declared in domain 'shop', ... Declare OrderSearchDTO in domain 'shop'.`
-Which fields it searches (as the search DTO of a `@service` entity does): the fields it declares, its entity's own fields only when they have a `@search` of their own, and the fields the entity inherits through `@extend` when the search DTO of some `@expose` entity, in any domain, has the same field - so `@expose` on another entity with the same parent adds them; the search DTO of an `@expose` entity searches every field. To keep a parent's field out, mark it `@searchBypass` on the parent: it then leaves every search DTO, the `@expose` one's too.
+Which fields it searches (as the search DTO of a `@service` entity does): the fields it declares, its entity's own fields only when they have a `@search` of their own (each field of an entity that says `@dto` counts as having one; not in the 2.x code), and the fields the entity inherits through `@extend` when the search DTO of some `@expose` entity, in any domain, has the same field - so `@expose` on another entity with the same parent adds them; the search DTO of an `@expose` entity searches every field. To keep a parent's field out, mark it `@searchBypass` on the parent: it then leaves every search DTO, the `@expose` one's too.
+A whole relation (`buyer: Buyer`) and a whole value object (`home: Spot`) are searched over JPA only, which compares a row with a row. Under MyBatis and MongoDB a search DTO does not take them over from the entity
+or its parent (3.1.0). One the model asks for - a `@search` on it, or a field of the search DTO - stops the build there. Search by the key or a part instead: `buyerId: long @search(eq) @ref(buyer.buyerId)`, `homeCity: string(30) @search(eq) @ref(home.city)`.
 
 ### 4.2.1 @sort - default order
 > **Works in:** v3, Kotlin · **Not in:** 2.x generator (not generated)
@@ -1563,6 +1653,7 @@ with **400**, code `no-such-property`, before the query is built:
   a value object (`@sort(buyer.phone)`) or by a value object that holds one (`@sort(buyer)`).
 - A property the entity does not have gets the same answer, so the refusal does not tell a hidden property from a missing one.
   JPA answered `no-such-property` for it before; MyBatis and MongoDB answered `bad-request` with `X cannot be sorted by ...`.
+- A value object is sorted by its parts, those it inherits and those of a value object inside it (`box.pin.tel`), never as a whole (`box`, `box.pin`). Layered JPA shows a value object that has `@dto`, and sorts by its parts since 3.1.0.
 - To sort by a joined value the response does not show, show it: `customerEmail: string @ref(customer.email)` in the DTO - then
   `customer.email` sorts. The order is what the response says, and so is the value.
 - Every caller of the search is held to it, since the check is the search DTO's own `getSort()`: `POST .../search`,
@@ -1708,11 +1799,11 @@ fields:
 - A field without `@view`: in all three (default behavior)
 - A DTO without `@jsonview`: generates code 100% identical to before. A `@view` there does nothing, and the build says so (`@jsonview(false)`: it is meant)
 - Without `read`: in no answer - read, search, what a create, an update or a command answers, `/me`, `/signin`, the export, GraphQL
-- Without `create` or `update`: that operation reads the request as if the field were not in it, over REST and GraphQL, in the members it carries (an order's lines) too - one an update adds to the order is read as a create reads it. What an update does not read keeps its value, with `@primitive` and `@forceupdate` too. A create is not refused for a required field it does not read: give it a `@default`, or set it in the service
+- Without `create` or `update`: that operation reads the request as if the field were not in it, over REST and GraphQL, in the members it carries (an order's lines) too - one an update adds to the order is read as a create reads it. What an update does not read keeps its value, with `@primitive` and `@forceupdate` too. A field without both (`@view(read)`) is in no GraphQL input type. A create is not refused for a required field it does not read: give it a `@default`, or set it in the service
 - A value that names no view (`@view(admin)`) stops the build. Who may set a field is `@access(admin)`
 - A DTO field declared over the entity's, a relation's nested DTO and its key (`teamTeamId`) follow the `@view` of the entity's field, unless they say their own
 - The key and the version (`@jpa:Version`) are read by an update whatever they say, since it finds and checks the row by them: `@view(read)` is right for both
-- On a field of a value object (`@embeddable`) with `@jsonview` only `read` counts where the DTO holds the value itself (ddd, hexagonal, MyBatis, MongoDB): it is sent whole. Its DTO, in layered JPA (`AddressDTO`) or where a `@dtype` names one, follows all three. A part no answer shows keeps its stored value when an update leaves it out, and so does one of such a DTO an update does not read
+- On a field of a value object (`@embeddable`) with `@jsonview` only `read` counts where the DTO holds the value itself (ddd, hexagonal, MyBatis, MongoDB): it is sent whole. Its DTO, in layered JPA (`AddressDTO`) or where a `@dtype` names one, follows all three. A part no answer shows keeps its stored value when an update leaves it out (`@writeonly` too, see `@embeddable`), and so does one of such a DTO an update does not read
 - The TypeScript client and `GET /schema/info` (`schemaInfo: model`) say the same: a field no request reads is `readOnly`, and one a create does not read is not `required`
 
 ### Automatic inference rules (@jsonview(auto))
@@ -1983,7 +2074,7 @@ and the controller did not compile. The 3.0 code stops the build there:
 Key it by the value (`orderId: long @id` and `itemSeq: int @id`, a composite key as in the DSL guide's "Composite key"),
 or leave the entity unexposed. The same holds for `@service`, and for a relation that is the whole key (`person: Person @id @OneToOne`), there with `@repository` too: write `personId: long @id` and `person: Person @OneToOne @joinBy(personId)`.
 Without them such a key is written: in `OrderItemIdentity` the relation is its row's key (`Long order`). In ddd and hexagonal a reference to another aggregate in a key is held by its id and stands in its place: `order: Order @id` beside `itemSeq: int @id` gives `/{orderId}/{itemSeq}`, with these annotations too.
-A request cannot point at a row whose key has several fields, or is a relation in the layered code (`item: OrderItem @ManyToOne`): what it sends is not written, and from 3.1.0 a DSL warning says so with the fields to write in its place (`itemOrderId: long, itemItemSeq: int`).
+A request points at a row whose key has several fields by all of them together (from 3.1.0): `item: OrderItem @ManyToOne` takes `itemOrderId` and `itemItemSeq`. A row that is not there is a 404, some of them alone a 400 that names the missing ones, and an update without them keeps the reference. In the layered code a key that holds a relation, or is one, cannot be named: the DTO's fields are read-only there, and a DSL warning has the fields to write in its place.
 
 ### 8.4 @audited entities and relationships
 
@@ -2571,8 +2662,9 @@ sign-in, so there `refresh=password` stops the build.
 - **The login is unique.** If the entity line has `@signin`, `unique = true` is put on the `@login` column - it is put on even when the conditions above stop the sign-in
   API from being generated, so fixing `@access` does not change the table (if it is already `@unique`, or the key, or
   has a unique `@Index` on that one column alone, it stays as it is). Signing up with an existing login or changing the login gives
-  409, like any other constraint violation. If two rows have the same login, `authenticate` refuses both, so the database prevents
+  409; since 3.1.0 the service looks before it writes, so a table without the constraint answers the same. If two rows have the same login, `authenticate` refuses both, so the database prevents
   someone from creating a row with another person's login to lock that person out. For a database already in operation, add the unique constraint with a migration (clean up duplicates first).
+  Over MyBatis the DDL has the unique index since 3.1.0. Over MongoDB write `@unique` on the login yourself, once no two documents share one; the build says so (env guide, MongoDB).
 - **Only one `@signin` entity per application.** The session holds only the bare key, so with two, seller 7 would be read as customer 7. Within one
   generation, entities whose controllers are created in the same application are counted together: in a single-module project all domains are one
   application, and in multi-module (`elasticore.modules`) it is one per module where controllers are created (the module that the `module-name://` of `control` points to,
