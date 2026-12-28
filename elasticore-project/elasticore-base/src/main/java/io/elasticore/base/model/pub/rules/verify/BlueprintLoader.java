@@ -28,6 +28,7 @@ public final class BlueprintLoader {
             new LinkedHashMap<String, ECoreModelContext>();
 
     private BlueprintLoader() {
+        BaseECoreModelContext.forgetDomains();
     }
 
     public static BlueprintLoader load(String blueprintRoot) {
@@ -48,6 +49,7 @@ public final class BlueprintLoader {
             }
         }
         RootEnv.announce(new File(blueprintRoot), "blueprint/env.yml", loader.contexts.size());
+        ownDomainFirst();
         return loader;
     }
 
@@ -150,7 +152,13 @@ public final class BlueprintLoader {
             // One root file per blueprint folder: each module's domains take their own.
             RootEnv.announce(blueprintDir, moduleDir.getName() + "/blueprint/env.yml", loaded);
         }
+        ownDomainFirst();
         return loader;
+    }
+
+    /** From here a name is looked up from the domain that writes it - but for the code 2.x generates, which stays. */
+    private static void ownDomainFirst() {
+        if (io.elasticore.base.model.loader.module.LineText.description()) BaseECoreModelContext.allLoaded();
     }
 
     private static String absolute(File f) {

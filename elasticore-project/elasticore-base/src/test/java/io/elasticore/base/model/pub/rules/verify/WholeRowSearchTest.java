@@ -87,9 +87,11 @@ public class WholeRowSearchTest {
         assertFalse(has(p, "Buyer", "buyer"), at + "\n" + p.file("SaleSrchDTO"));
         assertFalse(has(p, "Spot", "home"), at + "\n" + p.file("SaleSrchDTO"));
         assertTrue(has(p, "String", "name"), at + "\n" + p.file("SaleSrchDTO"));
-        // Nobody wrote anything to change, so nothing is said.
-        assertFalse(p.log.contains("Sale.buyer"), p.log);
-        assertFalse(p.log.contains("Sale.home"), p.log);
+        // Nobody wrote anything to change, so nothing is said - but of the prefix, which a document does not take.
+        String log = p.log.replace("Sale.home: @embedded takes no prefix over MongoDB", "")
+                .replace("Base.home: @embedded takes no prefix over MongoDB", "");
+        assertFalse(log.contains("Sale.buyer"), p.log);
+        assertFalse(log.contains("Sale.home"), p.log);
     }
 
     @ParameterizedTest

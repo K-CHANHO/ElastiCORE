@@ -454,6 +454,93 @@ public class FieldKindsTest {
     }
 
     @Test
+    @DisplayName(
+            "a constant Kotlin takes for a modifier is declared in backticks, and one every enumeration has is refused")
+    public void aConstantCalledByAWordOfKotlin() throws Exception {
+        // KotlinConstantNamesTest compiles them, and every other word.
+        String model =
+                "entity:\n  Loan:\n    meta: entity @root @editable @expose(20)\n    fields:\n      loanId: long @id\n"
+                        + "      state: Phase @s(eq) @default(Phase.open)\nenumeration:\n  Phase:\n    meta: enum @db(code)\n    fields:\n"
+                        + "      code: string(1) @code\n    enum:\n      open: O\n      value: V\n      get: G\n";
+        for (String mode : MODES) {
+            try (GeneratedProject p = GeneratedProject.ok("layered", "kotlin", mode, "", model)) {
+                has(p.file("Phase"), "    `open`(\"O\")\n    ,`value`(\"V\")\n    ,get(\"G\");", mode);
+                has(p.file("Loan"), "= Phase.open", mode);
+            }
+            try (GeneratedProject p = GeneratedProject.ok("layered", "java", mode, "", model)) {
+                has(p.file("Phase"), "    open(\"O\")\n    ,value(\"V\")\n    ,get(\"G\");", mode);
+            }
+        }
+        String ofItsOwn = model + "      name: N\n      ordinal: R\n      entries: E\n";
+        for (String springBoot : new String[] {"3", "4"}) {
+            try (GeneratedProject p = GeneratedProject.of("layered", "java", "jpa", springBoot, "", ofItsOwn)) {
+                assertEquals(0, p.code, p.log);
+            }
+            try (GeneratedProject p = GeneratedProject.of("layered", "kotlin", "jpa", springBoot, "", ofItsOwn)) {
+                assertEquals(1, p.code, p.log);
+                String failures = String.join("\n", p.failures);
+                String said = "[crm] enum Phase.%1$s: every enumeration of Kotlin has a member %1$s of its own, and no"
+                        + " constant can be called that - give it another name";
+                has(failures, ":16: " + String.format(said, "name"), springBoot);
+                has(failures, ":17: " + String.format(said, "ordinal"), springBoot);
+                // Kotlin 1.9 reads a constant called entries.
+                assertEquals("4".equals(springBoot), failures.contains(String.format(said, "entries")), failures);
+                assertEquals("4".equals(springBoot) ? 3 : 2, p.failures.size(), failures);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("a name an enumeration of Java has already is refused, and a field called type is read")
+    public void aNameTheClassOfAnEnumerationHas() throws Exception {
+        // EnumerationMembersTest compiles them, and every other name of the class.
+        String model = "enumeration:\n  Phase:\n    meta: enum @db(type) @json(type)\n    fields:\n"
+                + "      type: string(5) @code\n      declaringClass: string\n      JsonCreator: string\n    enum:\n"
+                + "      type: A,a,b\n      JsonCreator: B,a,b\n      Companion: C,a,b\n"
+                + "  Bare:\n    meta: enum\n    fields:\n      code: string\n      JsonCreator: string\n      allEnumInfo: string\n"
+                + "    enum:\n      ONE: A,b,c\n"
+                + "  Counted:\n    meta: enum @db(allEnumInfo)\n    fields:\n      allEnumInfo: string\n      Counted: string\n"
+                + "    enum:\n      ONE: A,b\n";
+        String refused = " can be called that - give it another name";
+        for (String springBoot : new String[] {"3", "4"}) {
+            try (GeneratedProject p = GeneratedProject.of("layered", "java", "jpa", springBoot, "", model)) {
+                assertEquals(1, p.code, p.log);
+                String failures = String.join("\n", p.failures);
+                has(
+                        failures,
+                        ":6: [crm] Phase.declaringClass: its class has a getDeclaringClass() of its own, and no field"
+                                + refused,
+                        "");
+                has(failures, ":9: [crm] enum Phase.type: it has a field type, and no constant" + refused, "");
+                has(
+                        failures,
+                        ":23: [crm] Counted.allEnumInfo: its class has a getAllEnumInfo() of its own, and no field"
+                                + refused,
+                        "");
+                has(
+                        failures,
+                        ":24: [crm] Counted.Counted: its class uses the type Counted, and no field" + refused,
+                        "");
+                boolean four = "4".equals(springBoot);
+                String type = "Phase.JsonCreator: its class uses the type JsonCreator, and no ";
+                assertEquals(four, failures.contains(type + "field" + refused), failures);
+                assertEquals(
+                        !four,
+                        failures.contains(":10: [crm] enum Phase.JsonCreator: it has a field JsonCreator") && !four,
+                        failures);
+                assertEquals(four ? 6 : 5, p.failures.size(), failures);
+            }
+        }
+        String read =
+                "enumeration:\n  Phase:\n    meta: enum @db(type) @json(type)\n    fields:\n      type: string(5) @code\n"
+                        + "    enum:\n      ONE: A\n";
+        try (GeneratedProject p = GeneratedProject.ok("layered", "java", "jpa", "", read)) {
+            has(p.file("Phase"), "for (Phase each : Phase.values())", "");
+            has(p.file("Phase"), "if (each.type.equals(type)) return each;", "");
+        }
+    }
+
+    @Test
     @DisplayName("a word is free where the build writes nothing of that name, as before")
     public void aWordNothingIsWrittenOf() throws Exception {
         String[][] runs = {

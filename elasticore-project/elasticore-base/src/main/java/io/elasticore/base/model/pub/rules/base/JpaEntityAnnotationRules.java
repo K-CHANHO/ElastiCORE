@@ -44,15 +44,6 @@ public class JpaEntityAnnotationRules implements CodeRules {
         new JpaEntityAnnotationRules().classAnnotations(e);
     }
 
-    /** The entities whose @table was said to be unused: a split entity's annotations are written twice. */
-    private static final java.util.Set<String> SAID_TABLE =
-            java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
-
-    /** Forgets what was said, for the next run of a JVM. */
-    public static void resetWarnings() {
-        SAID_TABLE.clear();
-    }
-
     /** Persistence class annotations by entity kind (entity/abstract/embeddable). */
     @Rule(value = "v3-class-annotations", order = 5)
     void classAnnotations(EntitySpec e) {
@@ -120,7 +111,8 @@ public class JpaEntityAnnotationRules implements CodeRules {
             c.ensureClassAnnotation(AnnoCode.of("jakarta.persistence.DiscriminatorValue").value(value.trim()));
         } else if (e.tableOf() == null) {
             classTable(c, e);
-        } else if (e.metaValue("table") != null && SAID_TABLE.add(e.domainClassName() + "." + e.getName())) {
+        } else if (e.metaValue("table") != null
+                && SourceCode.firstInRun("table", e.domainClassName() + "." + e.getName())) {
             io.elasticore.base.util.ConsoleLog.storeLog(
                     "DSL_WARN",
                     String.format(
@@ -452,7 +444,8 @@ public class JpaEntityAnnotationRules implements CodeRules {
             warnMappedBy(e, f, written, problem);
             return;
         }
-        if (f.required() && WARNED_MAPPED_BY.add(e.domainClassName() + "." + e.getName() + "." + f.name() + "!")) {
+        if (f.required()
+                && SourceCode.firstInRun("mappedBy", e.domainClassName() + "." + e.getName() + "." + f.name() + "!")) {
             io.elasticore.base.util.ConsoleLog.storeLog(
                     "DSL_WARN",
                     String.format(
@@ -493,7 +486,8 @@ public class JpaEntityAnnotationRules implements CodeRules {
     }
 
     private static void warnMappedBy(EntitySpec e, FieldSpec f, String mappedBy, String problem) {
-        if (WARNED_MAPPED_BY.add(e.domainClassName() + "." + e.getName() + "." + f.name() + "=" + mappedBy)) {
+        if (SourceCode.firstInRun(
+                "mappedBy", e.domainClassName() + "." + e.getName() + "." + f.name() + "=" + mappedBy)) {
             io.elasticore.base.util.ConsoleLog.storeLog(
                     "DSL_WARN",
                     String.format(
@@ -509,9 +503,6 @@ public class JpaEntityAnnotationRules implements CodeRules {
                             e.getName()));
         }
     }
-
-    private static final java.util.Set<String> WARNED_MAPPED_BY =
-            java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
 
     /** Why mappedBy names no to-one of the target back to the entity, or null when it does. */
     private static String backReferenceProblem(String entityName, String targetName, String mappedBy) {

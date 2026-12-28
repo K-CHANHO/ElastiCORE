@@ -60,7 +60,31 @@ public class ECoreModel {
 
     private String internalDomainName;
 
+    /** Names that mean another domain's entity here, though this domain has a DTO called so. Null for none. */
+    private Set<String> entitiesOfOthers;
 
+    /** Says which names mean another domain's entity here; every domain has to be loaded to know. */
+    public void entitiesOfOthers(Set<String> names) {
+        this.entitiesOfOthers = names;
+    }
+
+    /** The domain written before a type here (xyz:Grade), by the name, where more than one domain declares it. */
+    private java.util.Map<String, String> writtenDomains;
+
+    /** Says which domain is written before the names more than one domain declares. */
+    public void writtenDomains(java.util.Map<String, String> domains) {
+        this.writtenDomains = domains;
+    }
+
+    /** The domain whose type a name means here because it is written before it; null where none is. */
+    public String writtenDomain(String name) {
+        return writtenDomains == null ? null : writtenDomains.get(name);
+    }
+
+    /** Whether a name means another domain's entity here, though this domain has a DTO called so. */
+    public boolean meansAnothersEntity(String name) {
+        return entitiesOfOthers != null && entitiesOfOthers.contains(name);
+    }
 
     /**
      * Adds a non-null, non-empty entity name to the external entity set.
@@ -176,6 +200,8 @@ public class ECoreModel {
      * @return
      */
     public DataModelComponent findModelByName(String modelName) {
+
+        if (meansAnothersEntity(modelName)) return null;
 
         String[] items = modelName.split(":");
         String targetDomainName = null;

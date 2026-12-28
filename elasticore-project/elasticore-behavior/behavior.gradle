@@ -56,12 +56,16 @@ if (store == 'jpa' && elasticore.architecture.get() != 'layered' && !kotlin) mod
 if (store == 'jpa') models << file("$shared/blueprint-native-page")
 // blueprint-inheritance/ is what JPA alone maps: an entity that extends one with rows of its own, a relation in a key.
 if (store == 'jpa') models << file("$shared/blueprint-inheritance")
+// blueprint-package-names/ is Java's until the Kotlin code does without the packages such a field hides.
+if (!kotlin) models << file("$shared/blueprint-package-names")
 // blueprint-reference-key/ and -keys/ are what ddd and hexagonal hold by its id: a key that refers to another aggregate. One
 // of several fields is JPA's alone.
 if (elasticore.architecture.get() != 'layered') {
 	models << file("$shared/blueprint-reference-key")
 	if (store == 'jpa') models << file("$shared/blueprint-reference-keys")
 }
+// blueprint-shared-query/ is two domains with one Q, which is JPA's. Its relation is a method of Q in Java.
+if (store == 'jpa' && !kotlin) models << file("$shared/blueprint-shared-query")
 def sources = [:]
 def types = [:]
 models.each { model ->
@@ -172,6 +176,7 @@ test {
 	systemProperty 'behavior.store', store
 	systemProperty 'behavior.architecture', elasticore.architecture.get()
 	systemProperty 'behavior.language', elasticore.language.get()
+	systemProperty 'behavior.kotlin', kotlin
 	systemProperty 'behavior.naming', naming
 	systemProperty 'spring.profiles.active', store
 	jvmArgs '-Duser.language=ko', '-Duser.country=KR'

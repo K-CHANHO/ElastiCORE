@@ -345,7 +345,7 @@ public class RepositoryBaseRules implements CodeRules {
         for (String why : all) {
             String said =
                     String.format("[%s] repository %s.%s: %s", e.domainClassName(), e.getName(), method.getName(), why);
-            if (WARNED_PAGES.add(said)) io.elasticore.base.util.ConsoleLog.storeLog("DSL_WARN", said);
+            if (SourceCode.firstInRun("page", said)) io.elasticore.base.util.ConsoleLog.storeLog("DSL_WARN", said);
         }
     }
 
@@ -419,7 +419,7 @@ public class RepositoryBaseRules implements CodeRules {
         boolean grouped = query != null && query.toLowerCase(java.util.Locale.ROOT).matches("(?s).*\\bgroup\\s+by\\b.*");
         if (!m.isNative() && !grouped) return declared;
         String key = e.getName() + "." + m.getName();
-        if (WARNED_PAGES.add(key)) {
+        if (SourceCode.firstInRun("page", key)) {
             io.elasticore.base.util.ConsoleLog.storeLog("DSL_WARN", String.format(
                     "[%s] repository %s.%s: a %s projection cannot be counted for a Page; it is returned as"
                             + " List<%s>. Page it yourself or drop %s.",
@@ -428,9 +428,6 @@ public class RepositoryBaseRules implements CodeRules {
         }
         return "List<" + item.trim() + ">";
     }
-
-    private static final java.util.Set<String> WARNED_PAGES =
-            java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
 
     /**
      * What the repository returns for a declared type. A DTO projection is

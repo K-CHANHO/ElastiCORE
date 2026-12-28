@@ -831,7 +831,8 @@ public final class OssieSemanticModelExporter {
     /** The mark that leaves the field out, for a sentence, or null for a field that is exported. */
     private static String leftOutBy(Field f) {
         if (!leftOut(f)) return null;
-        for (String mark : new String[] {"password", "writeonly", "nooutput"}) {
+        // An alias first: the loader adds @writeonly beside @nooutput, and the word written is said.
+        for (String mark : new String[] {"password", "nooutput", "writeonly"}) {
             if (f.hasAnnotation(mark)) return "@" + mark;
         }
         // An @encrypt field, or the index of one.
@@ -1051,7 +1052,7 @@ public final class OssieSemanticModelExporter {
         String type = stored != null ? stored.datatype : ossieType(f);
         if (type != null) b.append("        datatype: ").append(type).append('\n');
 
-        String label = f.getAnnotationValue("label", "desc");
+        String label = f.getAnnotationValue("label", "desc", "description");
         String description = path != null ? path + (label != null && !label.trim().isEmpty() ? " - " + label.trim() : "") : label;
         if (description != null && !description.trim().isEmpty()) {
             b.append("        description: ").append(yaml(description)).append('\n');

@@ -66,11 +66,25 @@ Written by hand, the same fact is written four times in four places, and the bui
 | A state that can be deleted | One line in the same `states:` | `delete: CANCELLED` |
 | Business metric | One line `name: expression @mark -- description` | `revenue: sum(PurchaseOrder.total) where status != CANCELLED @terms(sales, 매출액) -- Revenue ...` |
 | Access and ownership | A mark on the `meta:` line | `@owner(customerId) @access(read=owner, create=user, cancel=owner)` |
-| Event of another context | `context:RootEvent` | `on: [shop:OrderPlaced]` (a type of another domain is named simply: `Product`) |
+| Event of another context | `context:RootEvent` | `on: [shop:OrderPlaced]` (a type of another domain is named simply: `Product`; `shop:Product` only where two domains declare one) |
 
 When the DSL is wrong, the generator says **in one sentence** what is wrong and how to fix it
 (`... names SHIPED, which OrderStatus does not have (it has PLACED, SHIPPED, CANCELLED)`). A person or an AI reads that sentence
 and fixes it right away.
+
+**A name in front of a colon that nothing reads is said too** (3.0 code, `elcore3`; `elcoreValidate -Pstrict` fails on it; since 3.1.0-rc6):
+a section (`entitys:`), a key of a declaration or of a method (`field:` for `fields:`) and a setting of `env.yml` (`maxPagesize:`). Each is a
+DSL warning with its file, its line and the name it is close to:
+
+```
+src/main/resources/blueprint/shop/model/order.yml:4: [shop] Order: field: is no key of a declaration of entity: - did you mean fields:?; it is ignored
+```
+
+Names of your own are not checked: an entity, a field, a command, what stands below `annotations:`, and a section that starts with `x-` or a dot, for
+the anchors (`&name`) of a file. Nor is a setting in a project that adds rule sets of its own, which may read any.
+
+**A name that names nothing is said as well**, with the nearest one: an entry of `repository:` no entity has, the entity of `@template` or
+`@aggregate`, the field of `mappedBy`, `@joinBy` or `@fk` (`[shop] repository order: no entity has the name - did you mean Order?; its queries are written nowhere`).
 
 - File location: `src/main/resources/blueprint/{domain}/`
 - File extension: `.yml`
@@ -84,6 +98,8 @@ and fixes it right away.
 - **Two names of one source file are said too**: an entity and an enum of one name in one package (the layout of
   `namespace.base`), and names that differ in case only. `Order` and `order` are one file on Windows and macOS, so a build on
   Linux says it as well. The same for a DTO `OrderDto` beside the `OrderDTO` that `Order` is generated with.
+  Two domains with an `Order` each in one package are said once, with every file they both write (a TypeScript client has one folder for all):
+  `.../shop/a.yml:12: [shop] entity Order here and [crm] entity Order in .../crm/a.yml:2 are written as one file, com.acme.domain.model.Order, and only one of them is left; the same goes for OrderService, OrderDTO; rename one - elcoreValidate does not pass with both`
 - **So are two fields of one generated class that differ in case only** (`itemNo`, `itemno`; the 3.0 code): the Java class has one
   getter for the two, so a value is lost or the code does not compile. The constants of an enum may differ in case only.
 - Build command: `./gradlew build` or `./gradlew elcore`
@@ -258,7 +274,6 @@ enumeration:
 | `@embeddable` | JPA Embeddable type |
 | `@table(name)` | Sets the table name directly |
 | `@schema(name)` | Sets the DB schema. Generates `@Table(schema="name")`. Since: 2.1.260409 |
-| `@java(fullClass)` | Sets the FQCN of the generated Java class |
 | `@Index(name="idx", columnList="col1,col2")` | Defines a table index |
 
 #### Meta annotations of the DDD rule sets
@@ -287,7 +302,6 @@ YAML read each of them differently. The annotation guide explains the reasons in
 | `@id` | Primary key |
 | `@sequence` | Auto-increment sequence |
 | `@genid` | Custom ID generator |
-| `@GeneratedValue` | JPA generated value |
 | `@length(n)` | Maximum string length |
 | `@default(value)` | Default value |
 | `@search(like\|eq\|between\|in)` | Search condition (see annotation-guide). `@searchFlag(<name>, isNull)` adds a yes-or-no search property `<name>: Boolean` - also `isNotNull`, `isTrue`, `isFalse`, `isEmpty`, `isNotEmpty` (v3 bundles, annotation-guide 3.4.2; `@search(isnull)` is deprecated). `words:a, b.c` (no space after the colon) - one search box over several fields (annotation-guide 4.2.2) |
@@ -831,7 +845,7 @@ metrics:
   shippedOrders:   count(PurchaseOrder) where status = SHIPPED -- Shipped order count
   customerCount:   count(Customer) where role = USER -- Customer count (administrators excluded)
   ordersPerCustomer: orderCount / customerCount -- Orders per customer (two entities)
-  liveOrders:      count(PurchaseOrder) where status in (PLACED, SHIPPED) -- Orders in a listed status: one added later is not counted until it is listed
+  liveOrders:      count(PurchaseOrder) where status in (PLACED, SHIPPED) -- Orders in a listed status (one added later is not counted until it is listed)
   otherOrders:     count(PurchaseOrder) where status not in (CANCELLED) -- Orders in any other status
   finishedOrders:  count(PurchaseOrder) where status = SHIPPED or status = CANCELLED -- Finished orders
   bigFinished:     count(PurchaseOrder) where (status = SHIPPED or status = CANCELLED) and total > 100 -- Finished orders over 100
@@ -1273,12 +1287,14 @@ A transaction port is an interface definition for integrating with an external s
 ```yaml
 port:
   ServiceName:
-    methodName:
-      "@": "@native @pageable"
-      param1: type
-      "->": ReturnType
-      "--": |
-        SQL or URL definition
+    meta: dbms                  # or http @url("https://..."), proto
+    methods:
+      methodName:
+        params:
+          param1: type
+        return: ReturnType
+        query: |                # dbms; a method of an http port has meta: method @get("/path")
+          SELECT ...
 ```
 
 ### Port types
@@ -1500,7 +1516,7 @@ A request points at a row whose key has several fields by all of them together (
 
 No field, constant, command, method, parameter or class can be called by a word of the language the code is written in: `long`, `default`, `return` ... in Java, `object`, `in`, `when` ... in Kotlin. From 3.1.0 the build stops there
 (before, the code did not compile): `[shop] Notice.default: default is a word of Java, and no field of a class can be called that - give it another name; @column(default) keeps the name of its column`.
-Any other name is free, and so is one nothing is written for (a move of an entity without a service, a namespace without a class). Where a generated method has the name for something of its own (a key called `e`, `row`, `found` ...), its parameter is `e_`; the path, the JSON and the column keep `e`.
+Any other name is free, and so is one nothing is written for (a move of an entity without a service, a namespace without a class). A Kotlin enumeration has a `name` and an `ordinal` of its own (`entries` too with Spring Boot 4), and the build stops at a constant called that. In Java it stops at a constant called as a field of the same enumeration and at a field called `declaringClass`, which an enumeration has already. Where a generated method has the name for something of its own (a key called `e`, `row`, `found` ...), its parameter is `e_`; the path, the JSON and the column keep `e`.
 
 ### 10.4 @audited and relationships (Relationships with Audited Entities)
 

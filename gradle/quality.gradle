@@ -192,7 +192,17 @@ def rangeText = { Collection<Integer> numbers -> ranges(numbers).collect { a, b 
 libraryModules.each { path ->
     project(path) {
         tasks.named('jacocoTestReport') {
-            dependsOn 'test'
+            // -PcoverageData=<folder>: what the tests of other jobs ran (CI shares them out), <module>__<name>.exec -
+            // this library's own and the samples'. No test runs here then.
+            def elsewhere = rootProject.findProperty('coverageData')
+            if (elsewhere) {
+                executionData.setFrom(rootProject.fileTree(elsewhere.toString()) {
+                    include "**/${path.substring(path.lastIndexOf(':') + 1)}__*.exec"
+                    include '**/elasticore-template*__*.exec', '**/elasticore-sample-*__*.exec'
+                })
+            } else {
+                dependsOn 'test'
+            }
             // What the samples' tests ran of this library, when they ran in
             // this build or before it (CI runs them all in 'build'). The report
             // keeps only this module's classes.
@@ -325,10 +335,11 @@ mutatedModules.each { path ->
         apply plugin: 'info.solidsoft.pitest'
         tasks.named('pitest') {
             usesService(pitestSlot)
-            // One unit per class ran PR 388's 104 ServiceStateRules mutations in one minion, serially.
+            // One unit per class ran PR 388's 104 ServiceStateRules mutations in one minion, serially; units of 8 left
+            // one JVM working alone at the end of a large change.
             // PIT takes --mutationUnitSize; gradle-pitest-plugin 1.19 has no setting for it, and its
             // task replaces 'args' when it runs - an argument provider is kept.
-            int mutationUnitSize = (rootProject.findProperty('mutationUnitSize') ?: 8) as int
+            int mutationUnitSize = (rootProject.findProperty('mutationUnitSize') ?: 2) as int
             argumentProviders.add({ ["--mutationUnitSize=${mutationUnitSize}".toString()] } as CommandLineArgumentProvider)
         }
         dependencies {
@@ -347,15 +358,21 @@ mutatedModules.each { path ->
                             'io.elasticore.base.model.pub.rules.verify.ListTable*']
             // As in the module's test task: they need a JVM whose machine language
             // is Korean (springboot3's koreanServerTest task runs them).
-            // The models made at random, the histories of the last release and the model of elasticore-behavior, generated
+            // Every word of the DSL (SilentWords, a minute a mode), the models made at random, the histories of the last
+            // release and the model of elasticore-behavior, generated
             // whole for each combination (KotlinWithoutAGenerationTest, all in elasticore-base), take seconds to
             // minutes each and run nearly every line: as the tests of a mutant they would make the result a matter
             // of time. Without them fewer tests can find a mutation, so the gate asks more of the others, not less.
+            // KotlinConstantNamesTest starts two Kotlin compilers, which the module's test task alone passes, and
+            // EnumerationMembersTest runs javac some thirty times.
             excludedTestClasses = [
                 'io.elasticore.*OnAKoreanServerTest',
+                'io.elasticore.*KotlinConstantNamesTest',
+                'io.elasticore.*EnumerationMembersTest',
                 'io.elasticore.*Random*Test',
                 'io.elasticore.*MigrationHistoriesTest',
-                'io.elasticore.*KotlinWithoutAGenerationTest'
+                'io.elasticore.*KotlinWithoutAGenerationTest',
+                'io.elasticore.*SilentWordsOver*Test'
             ]
             // Each thread is a test JVM of its own (-Xmx2g): four on CI's runner,
             // two on a workstation that runs other things (-PmutationThreads=).
@@ -364,7 +381,13 @@ mutatedModules.each { path ->
             // minion JVM just restarted or a loaded machine; a workstation is slower and noisier than CI.
             timeoutFactor = new BigDecimal(System.getenv('CI') ? '1.5' : '2.0')
             timeoutConstInMillis = System.getenv('CI') ? 10000 : 20000
-            jvmArgs = ['-Xmx2g']
+            // Without the guides in each generated project, as the module's test task.
+            jvmArgs = ['-Xmx2g', '-Delasticore.guides.deploy=false']
+            // At most this many seconds of tests for a mutation, the quickest first (TestsWithinATimeFactory): one they do
+            // not detect counts as survived. 0 runs every test of the line, as the nightly run does.
+            pluginConfiguration = ['elasticoreTestSeconds': (gateSetting(rootProject, 'mutationTestSeconds') ?: '120').toString()]
+            // PIT's own process holds which test runs which line. The JVM's default is a quarter of the machine.
+            mainProcessJvmArgs = ['-Xmx5g']
             outputFormats = ['XML', 'HTML']
             timestampedReports = false
             failWhenNoMutations = false
@@ -392,14 +415,32 @@ def mutationTargets = { ->
         if (!kept) {
             return
         }
-        // The file's package, not its class: a file may hold more than one
-        // top-level class. CHANGEDLINES keeps the mutations of its lines only.
+        // The top-level classes of the file - it may hold more than one - with what is nested in them, not the
+        // file's package: PIT keeps which test runs which line of every class named here, and for the packages of
+        // a change of 60 files that was more than its heap. CHANGEDLINES keeps the mutations of its lines only.
         int slash = c.path.lastIndexOf('/')
-        String pkg = slash < 0 ? '' : c.path.substring(0, slash).replace('/', '.')
-        classes[c.source.mutatedBy] << (pkg ? pkg + '.*' : '*')
+        String pkg = slash < 0 ? '' : c.path.substring(0, slash).replace('/', '.') + '.'
+        def declared = (rootProject.file(c.file).getText('UTF-8') =~
+                /(?m)^(?:(?:public|final|abstract|strictfp)\s+)*(?:class|interface|enum|@interface)\s+(\w+)/).collect { it[1] }
+        if (declared) {
+            declared.each { classes[c.source.mutatedBy].addAll([pkg + it, pkg + it + '$*']) }
+        } else {
+            classes[c.source.mutatedBy] << pkg + '*'
+        }
         kept.each { keys[c.source.mutatedBy] << "${c.path}:${it}".toString() }
     }
-    [classes: classes, keys: keys, all: all, limit: limit, sampled: k > 1]
+    int whole = keys.values().sum { it.size() } ?: 0
+    // -PmutationShard=2/5: the second of five jobs' share of these lines.
+    def shard = project.findProperty('mutationShard')?.toString()?.split('/')?.collect { it as int }
+    if (shard) {
+        keys.keySet().toList().each { module ->
+            keys[module] = keys[module].findAll { Math.floorMod(it.hashCode().intdiv(k), shard[1]) == shard[0] - 1 }
+            if (!keys[module]) {
+                classes.remove(module)
+            }
+        }
+    }
+    [classes: classes, keys: keys, whole: whole, all: all, limit: limit, sampled: k > 1]
 }
 gradle.taskGraph.whenReady { graph ->
     def pitTasks = graph.allTasks.findAll { it.name == 'pitest' }
@@ -412,7 +453,7 @@ gradle.taskGraph.whenReady { graph ->
         }
         // Every mutation of a change up to 300 lines; one per line above that,
         // so a large change still fits in the job (-PmutationsPerLine=, 0 = all).
-        int perLine = (gateSetting(project, 'mutationsPerLine') ?: (lines > 300 ? '1' : '0')) as int
+        int perLine = (gateSetting(project, 'mutationsPerLine') ?: (targets.whole > 300 ? '1' : '0')) as int
         logger.lifecycle("[diffMutation] ${lines} changed library lines, " +
                 (perLine > 0 ? "at most ${perLine} mutation(s) of each" : 'every mutation of each'))
         pitTasks.each { t ->
@@ -436,8 +477,28 @@ tasks.register('diffMutation') {
     group = 'verification'
     description = 'Fails when tests detect less than 70% (-PdiffMutationMinimum) of the mutations on changed library lines they run, ' +
             'or when more than 10% (-PmutationMaxTimeoutShare) of those detected only timed out'
-    dependsOn mutatedModules.collect { it + ':pitest' }
+    // CI shares the lines out among jobs: each runs PIT for its share (-PmutationShard=2/5) and leaves the result in
+    // build/quality/mutation; one more reads those of all of them (-PmutationResults=<folder>) and gives the verdict.
+    def elsewhere = findProperty('mutationResults')
+    if (!elsewhere) {
+        dependsOn mutatedModules.collect { it + ':pitest' }
+    }
     doLast {
+        def resultName = { String path -> "mutations${path.replace(':', '-')}.xml".toString() }
+        if (findProperty('mutationShard')) {
+            def into = layout.buildDirectory.dir('quality/mutation').get().asFile
+            into.mkdirs()
+            mutatedModules.findAll { project(it).tasks.pitest.enabled }.each { path ->
+                def xml = project(path).file('build/reports/pitest/mutations.xml')
+                if (!xml.isFile()) {
+                    throw new GradleException("PIT ran for ${path} and left no ${xml}")
+                }
+                new File(into, resultName(path)).bytes = xml.bytes
+            }
+            new File(into, 'done.txt').text = findProperty('mutationShard').toString()
+            logger.lifecycle("[diffMutation] share ${findProperty('mutationShard')} ran; the verdict is given over all of them")
+            return
+        }
         double minimum = (gateSetting(project, 'diffMutationMinimum') ?: '70') as double
         double maxTimeoutShare = (gateSetting(project, 'mutationMaxTimeoutShare') ?: '10') as double
         // Only the mutations of lines a test runs: a line none runs is the coverage gate's.
@@ -445,16 +506,30 @@ tasks.register('diffMutation') {
         // status are shown, and a score carried by timeouts fails (below).
         def detected = 0, survived = []
         def byStatus = [:].withDefault { 0 }
-        mutatedModules.each { path ->
-            if (!project(path).tasks.pitest.enabled) {
-                return
+        if (elsewhere) {
+            // Every share, or no verdict: "2/5" of each of the five.
+            def done = fileTree(elsewhere.toString()).matching { include '**/done.txt' }.files*.text*.trim()
+            int shares = done ? done[0].split('/')[1] as int : 0
+            if (!shares || done.toSet().size() != shares) {
+                throw new GradleException("The mutation results of ${done.toSet().sort()} are there, not of every share")
             }
-            def xml = project(path).file('build/reports/pitest/mutations.xml')
-            if (!xml.isFile()) {
-                throw new GradleException("PIT ran for ${path} and left no ${xml}")
+        }
+        mutatedModules.each { path ->
+            def results
+            if (elsewhere) {
+                results = fileTree(elsewhere.toString()).matching { include "**/${resultName(path)}" }.files
+            } else {
+                if (!project(path).tasks.pitest.enabled) {
+                    return
+                }
+                def xml = project(path).file('build/reports/pitest/mutations.xml')
+                if (!xml.isFile()) {
+                    throw new GradleException("PIT ran for ${path} and left no ${xml}")
+                }
+                results = [xml]
             }
             def roots = librarySources.findAll { it.mutatedBy == path }*.root
-            readXml(xml).mutation.each { m ->
+            results.collectMany { readXml(it).mutation.collect { m -> m } }.each { m ->
                 String status = m.@status.toString()
                 byStatus[status]++
                 if (status == 'NO_COVERAGE') {

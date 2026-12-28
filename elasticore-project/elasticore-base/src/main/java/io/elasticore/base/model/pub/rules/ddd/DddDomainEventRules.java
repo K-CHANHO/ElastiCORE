@@ -4,6 +4,7 @@ import io.elasticore.base.model.pub.rules.ArtifactContributor;
 import io.elasticore.base.model.pub.rules.CodeRules;
 import io.elasticore.base.model.pub.rules.ContributedArtifact;
 import io.elasticore.base.model.pub.rules.EntitySpec;
+import io.elasticore.base.model.pub.rules.EventClasses;
 import io.elasticore.base.model.pub.rules.FieldSpec;
 import io.elasticore.base.model.pub.rules.Rule;
 import io.elasticore.base.model.pub.rules.SourceCode;
@@ -47,7 +48,7 @@ import static io.elasticore.base.model.pub.rules.Ctx.ctx;
  * Java only: the plumbing is written as class-body lines, which is the same
  * mechanism {@link DddCollectionRules} explains it has no Kotlin form of yet.
  */
-public class DddDomainEventRules implements CodeRules, ArtifactContributor {
+public class DddDomainEventRules implements CodeRules, ArtifactContributor, EventClasses {
 
     private static final String JPA = "jakarta.persistence.%s";
     private static final String SPRING = "org.springframework.data.domain.%s";
@@ -390,9 +391,6 @@ public class DddDomainEventRules implements CodeRules, ArtifactContributor {
         return e.events();
     }
 
-    private static final java.util.Set<String> PAYLOAD_WARNED =
-            java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
-
     /** The declaration split at the commas that separate events, not those inside one's payload. */
     private static List<String> topLevel(String declared) {
         List<String> parts = new ArrayList<String>();
@@ -441,7 +439,8 @@ public class DddDomainEventRules implements CodeRules, ArtifactContributor {
                 }
                 boolean moment = "occurredOn".equals(fn);
                 if (f == null || f.isList() || f.isEntityRef() || f.hasDslAny("id", "pk") || moment) {
-                    if (!PAYLOAD_WARNED.add(e.domainClassName() + "." + e.getName() + "." + name + "." + fn)) continue;
+                    if (!SourceCode.firstInRun(
+                            "event", e.domainClassName() + "." + e.getName() + "." + name + "." + fn)) continue;
                     io.elasticore.base.util.ConsoleLog.storeLog(
                             "DSL_WARN",
                             String.format(
@@ -465,6 +464,15 @@ public class DddDomainEventRules implements CodeRules, ArtifactContributor {
             }
         }
         return out;
+    }
+
+    /** The types an event's constructor takes: the aggregate's key, then what the declaration has it carry. */
+    @Override
+    public String carried(EntitySpec e, String event) {
+        List<String> types = new ArrayList<String>();
+        for (FieldSpec f : e.pkFields()) types.add(f.typeName());
+        for (FieldSpec f : payloadOf(e, event)) types.add(f.typeName());
+        return types.toString();
     }
 
     static String className(EntitySpec e, String event) {

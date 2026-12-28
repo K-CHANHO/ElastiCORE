@@ -1,0 +1,7 @@
+entity:
+  Cargo:
+    meta: entity @root @editable @expose(20) -- refers to a row of the other domain
+    fields:
+      cargoId: long @id @sequence
+      name:     string(30)!
+      kedge:    Kedge @ManyToOne

@@ -4,11 +4,14 @@ area:
   account: AC
   depot: DP
   yard: YD
+  harbour: HB
+  freight: FR
 
 # The parts of a value object keep their words (day, turn, rank): Stored.set names them as they are.
 words:
   active: ACTV
   address: ADDR
+  after: AFTR
   aisle: AISL
   alloy: ALOY
   amount: AMNT
@@ -34,6 +37,7 @@ words:
   buoy: BUOY
   c: C
   cabin: CBN
+  cargo: CRGO
   card: CARD
   card number: CARD_NO
   care: CARE
@@ -112,6 +116,7 @@ words:
   java: JAVA
   jetty: JTTY
   keeper: KPR
+  kedge: KDGE
   kind: KIND
   kit: KIT
   label: LBL
@@ -141,6 +146,7 @@ words:
   motif: MTF
   night: NIGHT
   note: NOTE
+  offer: OFFR
   office: OFC
   open: OPN
   order: ORD
@@ -150,6 +156,7 @@ words:
   p: P
   pamphlet: PMPH
   paper: PPR
+  parcel: PRCL
   part: PRT
   pass: PASS
   passage: PSSG
@@ -225,6 +232,7 @@ words:
   summed: SMD
   tags: TAGS
   talk: TALK
+  tariff: TRFF
   tel: TEL
   tent: TNT
   text: TXT
@@ -245,6 +253,7 @@ words:
   voucher: VCHR
   voyage: VYG
   weight: WGHT
+  wharf: WHRF
   withdrawn: WTHD
   withheld: WHLD
   word: WORD

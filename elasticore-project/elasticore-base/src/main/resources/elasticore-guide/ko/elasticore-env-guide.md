@@ -27,9 +27,17 @@ elasticore:
 **필수 설정 항목:**
 - `domainName`: 도메인 식별자. 생성 코드의 패키지명과 API 경로에 사용.
   도메인마다 달라야 합니다. 두 폴더의 이름과 패키지가 같으면 같은 파일에 덮어씁니다(3.1.0 부터 DSL 경고)
+  `shop-order` 와 `shopOrder` 는 Java 에서 같은 이름입니다(`ShopOrderMapper`). 패키지가 따로면 둘 다 써도 됩니다. 패키지가 같으면
+  도메인 이름을 딴 클래스를 두 도메인이 모두 쓸 때 빌드가 두 줄의 위치를 알려 줍니다(3.1.0). 서비스가 자기 도메인의 `ShopOrderMapper` 나
+  `ShopOrderRepositoryHelper` 에만 있던 메서드를 부르면 컴파일되지 않으므로 빌드가 멈춥니다. 그 밖의 클래스(`ShopOrderApiErrors`, 아웃박스)는
+  DSL 경고입니다. 대소문자만 다른 이름(`shop`, `SHOP`)도 DSL 경고입니다. Windows 와 macOS 에서는 한 파일이고 Linux 에서는 두 파일입니다.
 - `framework`: 대상 프레임워크 (`springboot3`)
 - `mode`: 코드 생성 모드
 - `j2ee`: Jakarta EE 버전 (`17` 이상, javax는 deprecated)
+
+ElastiCORE 가 읽지 않는 설정은 DSL 경고입니다 (3.0 코드, 3.1.0-rc6 부터). `blueprint/env.yml` 에서도 같습니다:
+`src/main/resources/blueprint/shop/env.yml:9: [shop] config.maxPagesize is no setting ElastiCORE reads - did you mean maxPageSize:?; it is ignored`.
+자체 규칙 세트를 더한 프로젝트(7-1절)는 어떤 설정이든 읽을 수 있으므로 검사하지 않습니다.
 
 ---
 
@@ -726,7 +734,7 @@ config:
 **어노테이션 적용 범위 접두사:**
 - `@entity:` - Entity 클래스 생성 시에만 적용
 - `@dto:` - DTO 클래스 생성 시에만 적용. Jackson 의 `JsonProperty` 와 `JsonIgnore` 는 DSL 표시와 함께 쓸 수 있습니다(3.1.0): 클래스에는 둘을 합친 어노테이션 하나만 붙습니다. `points: int @readonly @dto:com.fasterxml.jackson.annotation.JsonProperty("points_now")` 는 `@JsonProperty(value="points_now", access=JsonProperty.Access.READ_ONLY)` 가 되고, 한쪽이 숨기고 다른 쪽이 요청을 막는 필드는 `@JsonIgnore` 입니다. 이름은 `@json` 이 우선합니다.
-- 접두사 없음 - 모든 생성 코드에 적용
+- 둘 중 하나(또는 `@entity:` 와 같은 `@jpa:`)를 꼭 붙입니다. 접두사가 없으면 `genid(...)` 처럼 DSL 단어로 읽고, 그 밖의 것은 어디에도 쓰이지 않으며 DSL 경고가 나옵니다
 
 **모델 파일에서의 사용:**
 ```yaml
@@ -860,6 +868,7 @@ elasticore:
 ## 6. 템플릿/테스트 코드 설정
 
 ### 6.1 커스텀 템플릿
+> **동작:** 2.x generator · **안 됨:** v3, Kotlin (DSL 경고. 3.0 코드는 규칙 세트를 씁니다, 7-1절)
 
 ```yaml
 config:
@@ -1832,27 +1841,18 @@ task elcore(type: JavaExec) {
 
 ## 9. Datasource 설정
 
-```yaml
-config:
-  datasource:
-    name: "orderEntityManagerFactory"   # EntityManagerFactory 빈 이름
-```
-
-- 다중 데이터소스 환경에서 도메인이 사용할 특정 EntityManagerFactory를 지정
-- 풀네임(`orderEntityManagerFactory`) 또는 접미사 제거 약칭(`order`) 모두 사용 가능
-- `DbTransactionGateway`가 빈 이름 매핑 시 `EntityManagerFactory` 접미사를 자동으로 제거하여 약칭도 인식
+`env.yml` 에는 이 설정이 없습니다. 데이터소스가 여러 개인 애플리케이션에서는 `dbms` 포트가 자기 SQL 을 실행할 곳을 `EntityManagerFactory`
+빈 이름으로 적습니다 (포트 가이드 3.9):
 
 ```yaml
-# 풀네임 사용
-datasource:
-  name: "orderEntityManagerFactory"
-
-# 약칭 사용 (동일하게 동작)
-datasource:
-  name: "order"
+port:
+  OrderDbService:
+    meta: dbms @datasource("order")      # orderEntityManagerFactory 빈. 전체 이름을 적어도 됩니다
 ```
 
-단일 데이터소스 환경에서는 설정하지 않으면 기본 `primary` EntityManagerFactory를 사용한다.
+- `DbTransactionGateway` 는 빈을 전체 이름으로도, `EntityManagerFactory` 를 뗀 이름으로도 찾습니다
+- `@datasource` 가 없는 포트는 기본(`primary`) `EntityManagerFactory` 를 씁니다
+- 3.1.0-rc6 전까지 이 절에 있던 `config: datasource: name:` 은 아무도 읽지 않던 설정입니다. 이제 DSL 경고가 나오니 지우세요
 
 ---
 
@@ -2246,9 +2246,6 @@ elasticore:
       genid: "genid(io.example.util.IdGenerator.newId)"
       stringarray: "@entity:Convert(converter = io.example.util.StringArrayConverter.class)"
       audit: "@entity:EntityListeners(AuditingEntityListener.class)"
-
-    datasource:
-      name: "primaryEntityManagerFactory"
 
     resource:
       - "https://shared.example.com/common-models.yml"

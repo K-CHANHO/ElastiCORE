@@ -66,11 +66,25 @@ unitCost:  money(10.2)!  @min(0.01, 'price must be positive')  @terms(price, 가
 | 지울 수 있는 상태 | 같은 `states:` 안의 한 줄 | `delete: CANCELLED` |
 | 업무 지표 | `이름: 식 @표시 -- 설명` 한 줄 | `revenue: sum(PurchaseOrder.total) where status != CANCELLED @terms(sales, 매출액) -- 매출 ...` |
 | 권한·소유 | `meta:` 줄의 표시 | `@owner(customerId) @access(read=owner, create=user, cancel=owner)` |
-| 다른 컨텍스트의 이벤트 | `컨텍스트:루트이벤트` | `on: [shop:OrderPlaced]` (다른 도메인의 타입은 단순 이름: `Product`) |
+| 다른 컨텍스트의 이벤트 | `컨텍스트:루트이벤트` | `on: [shop:OrderPlaced]` (다른 도메인의 타입은 단순 이름: `Product`; `shop:Product` 는 두 도메인이 같은 이름을 선언했을 때만) |
 
 DSL 이 잘못되면 생성기가 **한 문장으로** 무엇이 틀렸고 어떻게 고치는지 말합니다
 (`... names SHIPED, which OrderStatus does not have (it has PLACED, SHIPPED, CANCELLED)`). 사람이든 AI 든 그 문장을
 보고 바로 고칩니다.
+
+**콜론 앞의 이름도 아무도 읽지 않으면 알려 줍니다** (3.0 코드 `elcore3`, `elcoreValidate -Pstrict` 는 실패, 3.1.0-rc6 부터):
+섹션(`entitys:`), 선언이나 메서드의 키(`fields:` 를 `field:` 로), `env.yml` 의 설정(`maxPagesize:`). 하나마다 DSL 경고가 나오고,
+경고에는 파일과 줄, 가장 가까운 이름이 들어 있습니다.
+
+```
+src/main/resources/blueprint/shop/model/order.yml:4: [shop] Order: field: is no key of a declaration of entity: - did you mean fields:?; it is ignored
+```
+
+직접 지은 이름은 검사하지 않습니다: 엔티티, 필드, 명령, `annotations:` 아래의 이름, 그리고 앵커(`&name`)를 두려고 `x-` 나 점으로 시작하게 쓴
+섹션. 자체 규칙 세트를 더한 프로젝트는 어떤 설정이든 읽을 수 있으므로 설정도 검사하지 않습니다.
+
+**가리키는 대상이 없는 이름도** 가장 가까운 이름과 함께 알려 줍니다: 같은 이름의 엔티티가 없는 `repository:` 항목, `@template` 이나
+`@aggregate` 의 엔티티, `mappedBy`, `@joinBy`, `@fk` 의 필드 (`[shop] repository order: no entity has the name - did you mean Order?; its queries are written nowhere`).
 
 - 파일 위치: `src/main/resources/blueprint/{domain}/`
 - 파일 확장자: `.yml`
@@ -84,6 +98,8 @@ DSL 이 잘못되면 생성기가 **한 문장으로** 무엇이 틀렸고 어�
 - **두 이름이 소스 파일 하나가 될 때도 경고합니다.** 한 패키지(`namespace.base` 의 구성)에 있는 같은 이름의 엔티티와 enum,
   그리고 대소문자만 다른 이름입니다. `Order` 와 `order` 는 Windows 와 macOS 에서 같은 파일이므로 Linux 에서 빌드해도 경고합니다.
   `Order` 엔티티에서 생성되는 `OrderDTO` 가 있는데 DTO `OrderDto` 를 선언한 경우도 같습니다.
+  두 도메인이 한 패키지에 `Order` 를 하나씩 두면, 함께 쓰는 파일을 모두 적어 한 번 경고합니다 (TypeScript 클라이언트는 폴더가 하나입니다):
+  `.../shop/a.yml:12: [shop] entity Order here and [crm] entity Order in .../crm/a.yml:2 are written as one file, com.acme.domain.model.Order, and only one of them is left; the same goes for OrderService, OrderDTO; rename one - elcoreValidate does not pass with both`
 - **생성된 한 클래스에 대소문자만 다른 두 필드가 있어도 경고합니다**(`itemNo`, `itemno`, 3.0 코드). Java 클래스에 getter 가 하나만
   생겨서 값 하나를 잃거나 컴파일이 되지 않습니다. enum 의 상수는 대소문자만 달라도 됩니다.
 - 빌드 명령: `./gradlew build` 또는 `./gradlew elcore`
@@ -258,7 +274,6 @@ enumeration:
 | `@embeddable` | JPA Embeddable 타입 |
 | `@table(name)` | 테이블명 직접 지정 |
 | `@schema(name)` | DB 스키마 지정. `@Table(schema="name")` 생성. Since: 2.1.260409 |
-| `@java(fullClass)` | 생성될 Java 클래스 FQCN 지정 |
 | `@Index(name="idx", columnList="col1,col2")` | 테이블 인덱스 정의 |
 
 #### DDD 룰셋의 meta 어노테이션
@@ -287,7 +302,6 @@ YAML 이 다르게 읽기 때문입니다. 자세한 이유는 annotation guide 
 | `@id` | 기본키 |
 | `@sequence` | 자동 증가 시퀀스 |
 | `@genid` | 사용자 정의 ID 생성기 |
-| `@GeneratedValue` | JPA 자동 생성값 |
 | `@length(n)` | 문자열 최대 길이 |
 | `@default(value)` | 기본값 |
 | `@search(like\|eq\|between\|in)` | 검색 조건 (annotation-guide 참조). `@searchFlag(<이름>, isNull)` 은 예/아니오 검색 속성 `<이름>: Boolean` 을 더함 - `isNotNull`, `isTrue`, `isFalse`, `isEmpty`, `isNotEmpty` 도 (v3 번들, annotation-guide 3.4.2. `@search(isnull)` 은 폐기 예정). `words:a, b.c` (콜론 뒤 공백 없이) - 여러 필드를 찾는 검색창 하나 (annotation-guide 4.2.2) |
@@ -831,7 +845,7 @@ metrics:
   shippedOrders:   count(PurchaseOrder) where status = SHIPPED -- 배송된 주문 수
   customerCount:   count(Customer) where role = USER -- 고객 수 (관리자 제외)
   ordersPerCustomer: orderCount / customerCount -- 고객 1명당 주문 수 (두 엔티티)
-  liveOrders:      count(PurchaseOrder) where status in (PLACED, SHIPPED) -- 적은 상태의 주문 수: 나중에 추가된 상태는 적기 전까지 세지 않음
+  liveOrders:      count(PurchaseOrder) where status in (PLACED, SHIPPED) -- 적은 상태의 주문 수 (나중에 추가된 상태는 적기 전까지 세지 않음)
   otherOrders:     count(PurchaseOrder) where status not in (CANCELLED) -- 그 밖의 상태인 주문 수
   finishedOrders:  count(PurchaseOrder) where status = SHIPPED or status = CANCELLED -- 끝난 주문 수
   bigFinished:     count(PurchaseOrder) where (status = SHIPPED or status = CANCELLED) and total > 100 -- 100 을 넘는 끝난 주문 수
@@ -1273,12 +1287,14 @@ Transaction Port는 외부 시스템 연동을 위한 인터페이스 정의입�
 ```yaml
 port:
   ServiceName:
-    methodName:
-      "@": "@native @pageable"
-      param1: type
-      "->": ReturnType
-      "--": |
-        SQL or URL definition
+    meta: dbms                  # 또는 http @url("https://..."), proto
+    methods:
+      methodName:
+        params:
+          param1: type
+        return: ReturnType
+        query: |                # dbms. http 포트의 메서드는 meta: method @get("/path")
+          SELECT ...
 ```
 
 ### 포트 타입
@@ -1500,7 +1516,7 @@ entity:
 
 생성되는 코드의 언어가 쓰는 단어는 필드, enum 상수, 명령, 메서드, 매개변수, 클래스의 이름이 될 수 없습니다. Java 는 `long`, `default`, `return` 등, Kotlin 은 `object`, `in`, `when` 등입니다. 3.1.0 부터 여기서 빌드를 멈춥니다
 (그전에는 생성된 코드가 컴파일되지 않았습니다): `[shop] Notice.default: default is a word of Java, and no field of a class can be called that - give it another name; @column(default) keeps the name of its column`.
-다른 이름은 모두 쓸 수 있고, 그 이름으로 생성되는 코드가 없는 경우(서비스가 없는 엔티티의 상태 이동, 클래스가 없는 namespace)도 쓸 수 있습니다. 생성된 메서드가 이미 쓰는 이름이면 (키 이름이 `e`, `row`, `found` 등일 때) 매개변수 이름만 `e_` 가 됩니다. 경로, JSON, 컬럼은 `e` 그대로입니다.
+다른 이름은 모두 쓸 수 있고, 그 이름으로 생성되는 코드가 없는 경우(서비스가 없는 엔티티의 상태 이동, 클래스가 없는 namespace)도 쓸 수 있습니다. Kotlin enum 에는 `name` 과 `ordinal` 이 이미 있어서(Spring Boot 4 는 `entries` 도) 이 이름의 상수에서도 빌드를 멈춥니다. Java 에서는 같은 enum 의 필드와 이름이 같은 상수, enum 에 이미 있는 이름인 `declaringClass` 필드에서 빌드를 멈춥니다. 생성된 메서드가 이미 쓰는 이름이면 (키 이름이 `e`, `row`, `found` 등일 때) 매개변수 이름만 `e_` 가 됩니다. 경로, JSON, 컬럼은 `e` 그대로입니다.
 
 ### 10.4 @audited와 연관관계 (Relationships with Audited Entities)
 

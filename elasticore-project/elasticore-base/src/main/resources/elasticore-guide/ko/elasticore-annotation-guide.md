@@ -5,6 +5,14 @@
 
 필드나 `meta:` 줄에서 `@` 뒤의 단어를 ElastiCORE 가 읽지 않으면 3.0 코드(`elcore3`)에서 DSL 경고이고(`elcoreValidate -Pstrict` 는 실패), 경고는 필드와 가장 가까운 어노테이션을 짚어 줍니다(`[petstore] Category.description: @requird is not an annotation ElastiCORE reads - did you mean @required?`) - 단 `:` 나 `.` 가 든 이름(`@jpa:Version`, `@dto:...Mask(...)`), env.yml `annotations:` 가 선언한 이름, 자체 규칙 세트를 더한 프로젝트의 모든 단어(그 팀의 마커)는 예외입니다. `(` 를 닫지 않은 어노테이션도 DSL 경고입니다 - 그 인자는 읽히지 않습니다(`[shop] Product.name: @length( is not closed - its arguments are not read`). 따옴표 안의 괄호(`@pattern("^(A|B)$")`)는 해당하지 않습니다. 두 경고 모두 파일과 줄로 시작하고(`src/main/resources/blueprint/petstore/model.yml:12: [petstore] ...`), 읽지 않는 단어의 경고 끝에는 지금 쓰는 버전이 나옵니다(`this is ElastiCORE 3.1.0; a word of a newer release needs that release`). 새 릴리스에 생긴 단어는 그 릴리스로 올려야 읽힙니다 (3.1).
 
+읽는 단어라도 그 자리에서는 읽지 않으면 알려 줍니다(3.0 코드, 3.1.0-rc6 부터). 선언 하나에서 원인마다 한 번입니다:
+- 다른 자리에 쓴 단어: `[shop] Order.memo: @expose is read on the meta line of an entity ..., not on a value of an entity`;
+- 필요한 값이 없거나, 받지 않는 값을 적은 단어: `@min needs a value, as in @min(1)`, `@length does not take minimum=; it takes min, max`;
+- 그 저장소나 아키텍처에서 읽지 않는 단어: `@columnDef is not read over MyBatis`, `@event is read by architecture = 'ddd' and 'hexagonal' only`;
+- 어디에도 쓰이지 않는 직접 만든 어노테이션 이름: `@env:stringaray names no annotation of env.yml`, `@acme:Marked is written nowhere`; 그리고 2.x 의 단어: `@tbl is not read by the 3.0 code; write @table(name)`.
+
+엔티티 필드에 있는 단어를 DTO 에 그대로 옮겨 적은 줄은 알리지 않습니다. 그 일은 엔티티 필드가 합니다. 관계의 `@ManyToOne` 처럼 적지 않아도 결과가 같은 단어도 알리지 않습니다.
+
 ## 1. Entity Meta Annotations
 
 엔티티 선언부(`meta:`)에 사용하는 어노테이션. 복수 조합 가능.
@@ -340,7 +348,7 @@ GraphQL, 내보내기, 값을 보내는 포트도 같습니다. 요청에서는 
 없는 행의 키면 404(`reference.Store.home.clerk`), 키가 빠졌으면 400 입니다. 응답에 더 실으려면 값 객체를 가진 엔티티에
 참조를 두세요. 응답에 나오지 않는 키라면 빌드가 멈춥니다. 키 자체가 관계라면 DSL 경고가 나옵니다.
 
-### @table(name) / @tbl(name)
+### @table(name) (2.x 에서는 @tbl(name) 도)
 테이블명 명시적 지정. 미지정시 엔티티명을 snake_case 변환.
 ```yaml
 UserProfile:
@@ -371,7 +379,7 @@ tableSchema: schema_a
 
 우선순위: 엔티티 `@schema` > env.yml `tableSchema`
 
-### @Index(name, columnList, unique)  / @idx
+### @Index(name, columnList, unique) (2.x 에서는 @idx 도)
 데이터베이스 인덱스 정의. `@Table(indexes=...)` 생성.
 ```yaml
 Message:
@@ -1175,6 +1183,8 @@ v3 번들에서는 이 네 필드와 `@jpa:Version` 을 매퍼가 DTO 에서 엔
 createdBy: string(20) @jpa:org.springframework.data.annotation.CreatedBy @readonly
 ```
 
+MyBatis 와 MongoDB 에서는 `@createdDate`, `@createdBy`, `@lastModifiedDate`, `@lastModifiedBy` 로 써도 같습니다. JPA 에서는 읽지 않으며 DSL 경고가 나옵니다.
+
 ### 2.9 기타
 
 ```yaml
@@ -1206,6 +1216,26 @@ Member:
   (자기 컬럼이 없음 - 상대 엔티티의 필드에 붙이세요).
 - `ossie-export` 룰셋을 쓸 때만 의미가 있습니다 (룰 가이드 "Apache Ossie 시맨틱 모델 내보내기"). 2.x 코드(`output = 'v2'`)에
   `ossie-export` 를 쓰는 빌드에서도 똑같이 적용됩니다.
+
+### 2.10 작은 단어와 다른 표기
+
+| 단어 | 하는 일 | 읽는 곳 |
+|---|---|---|
+| `customer: Customer @fetch(EAGER)` | 관계를 그 행과 함께 읽음 (`fetch = FetchType.EAGER`). layered 에서는 컬렉션도 | JPA |
+| `customer: Customer @joinField(customerId)` | `@joinBy(customerId)` 와 같음 (2.5) | JPA, MyBatis |
+| `body: string @lob` | 최대 길이가 없는 문자열 (`SqlTypes.LONG32VARCHAR`) | JPA, MyBatis |
+| `meta: entity @DynamicInsert` | 값이 있는 컬럼만 insert 에 적음 (Hibernate) | JPA |
+| `meta: dto @template(Order) @implements(java.lang.Cloneable)` | DTO 클래스가 그 인터페이스를 구현 | 모든 저장소 |
+| `meta: dto @template(Order) @includeNull` | 값이 없는 필드도 `null` 로 내보냄. 없으면 그 필드를 뺌 | 모든 저장소 |
+
+다르게 써도 같은 단어 (3.0 코드에서는 그 단어를 읽는 모든 곳에서 같음, 3.1.0-rc6 부터): 필드에서는 `@pk` (`@id`), `@s` `@srch` `@filter`
+`@searchable` (`@search`), `@len` `@size` (`@length`), `@col` `@db` (`@column`, MongoDB 제외), `@foreignKey` (`@fk`), `@joinField` (`@joinBy`), `@nn` `@required` (`@notnull`),
+`@minval` `@minvalue` (`@min`), `@maxval` `@maxvalue` (`@max`), `@longtext` (`@text`), `@prim` (`@primitive`), `@dtoType` `@dto` (`@dtype`), `@noinput` (`@readonly`),
+`@nooutput` (`@writeonly`), `@ignore` (`@jsonIgnore`), `@jsonProperty` (`@json`), `@comment` `@description` (`@desc`). 포트에서는 `@authorization` (`@auth`),
+`@getMapping`, `@postMapping`, `@putMapping`, `@deleteMapping` (`@get`, `@post`, `@put`, `@delete`).
+
+한 줄에 같은 단어는 한 번만 씁니다. 두 번 쓰면 첫 번째만 읽고 DSL 경고가 나옵니다(3.0 코드, 3.1.0-rc6 부터). `@Index`, `@invariant`, `@searchFlag`,
+`@label(en=...)` 은 여러 번 써도 됩니다.
 
 ---
 
@@ -1477,6 +1507,7 @@ Kotlin 은 `var notReturned: Boolean? = null` 과 같은 `toSpec` (`c.isEmpty(r.
 - **2.x:** 2.x 생성기와 2.x 호환 출력(`output = 'v2'`)은 플래그를 빼고 DSL 경고로 알립니다 - `elcore3` (v3) 로 생성합니다.
 
 ### 3.5 List 필드 + eq = Join 생성
+> **동작:** 2.x generator, 2.x-compatible output (output = 'v2') · **안 됨:** v3, Kotlin (DSL 경고. 멤버는 `@search(words:drivers.name)` 으로 찾습니다)
 
 `List<Entity>` 타입 필드에 `@search(eq)` 적용시:
 - SearchDTO에 `fieldNameItem` 필드 생성 (리스트 요소 타입)
@@ -1527,7 +1558,7 @@ pinTel: string @search(eq) @ref(box.pin.tel)          # 값 객체 안의 값 �
 ```yaml
 entity:
   RentCompany:
-    "@": "@expose @pageable @audited"
+    meta: entity @expose @pageable @audited
     fields:
       comId: string @id @search(eq)
       comName: string @search(like) @length(100)
@@ -1547,7 +1578,7 @@ entity:
 - `registDateFrom: LocalDate`, `registDateTo: LocalDate` (between)
 - `closeDateFrom`, `closeDateTo: LocalDate` (`@expose` 가 날짜에 주는 `between`, 3.3) 와 `closeDateEmpty: Boolean` (@searchFlag - `true` 영업 중, `false` 폐업, 생략 모두. v3 번들 전용)
 - `score: Integer` (>=)
-- `driversItem: RentDriver` (Join eq)
+- `driversItem: RentDriver` (Join eq. 2.x 전용, 3.5)
 - `sortCode: String`, `pageNumber: int`, `pageSize: int` (자동 생성)
 - 요청이 `sortCode` 를 보내지 않을 때의 순서는 엔티티(또는 검색 DTO)의 `@sort` 로 정합니다 (아래)
 - `sortCode` 는 검색의 응답이 보여 주는 속성만 적을 수 있고, 그 밖의 것은 400 `no-such-property` 입니다 (4.2 "검색이 정렬할 수 있는 것", v3)
@@ -1587,7 +1618,7 @@ dto:
 - 모델이 자기 `@extend` 로 물려받은 필드도 적을 수 있습니다. 관계 이름은 그 id 를 담는 필드를 남깁니다. DDD 참조의 `customer` 는 `customerId` 를 남기고, `customerId` 를 직접 적으면 거부됩니다. 목록을 참조 변환 전에 검사하기 때문입니다.
 - DTO 에 아무 필드도 만들지 못하는 이름은 거부됩니다. id 를 담는 필드가 없는 관계(대신 id 를 선언합니다. `orderId: long @ref(order.orderId)`), 컬렉션, 그리고 DTO 가 값 객체를 담지 않는 경우의 값 객체입니다(`ddd`·`hexagonal` 과 layered MyBatis 는 값 객체를 통째로 담고, layered JPA·호환 출력·2.x 는 담지 않습니다).
 - 모델에 없는 이름, 어느 도메인에도 없는 모델, 같은 모델을 두 번 적은 경우(`Order[note], Order[total]` 또는 `Order, Order[note]`), 같은 필드를 두 번 적은 경우(`Order[note, note]`), 빈 괄호(`Order[]`), 적은 필드에 `--`, `@extend` 와 함께 쓴 목록, 엔티티에 쓴 목록은 생성을 멈춥니다.
-- 타입 이름은 모든 도메인에서 하나뿐이므로, 이름은 어느 도메인에 있든 그 모델을 찾습니다. 목록을 쓸 때 두 도메인이 선언한 이름은 빌드를 멈춥니다 (`... both have Order - a type name is unique across domains: rename one`).
+- 타입 이름은 모든 도메인에서 하나뿐이므로, 이름은 어느 도메인에 있든 그 모델을 찾습니다. 두 도메인이 같은 이름을 선언하면 각 도메인은 자기 것을 쓰고, 빌드가 경고합니다 (`duplicate type 'Order' is defined in multiple domains`): 하나의 이름을 바꾸세요. 그 이름을 선언하지 않은 도메인은 도메인 이름 순으로 첫 번째 것을 쓰며, 경고에 그 도메인이 나옵니다. 다른 쪽을 쓰려면 타입 앞에 도메인을 적습니다: `grade: xyz:Grade`, `client: xyz:Client`, `@extend(xyz:Kept)`. 한 곳에 적으면 그 도메인 전체에서 그 타입에 적용됩니다. 도메인을 적은 `@template`(`@template(xyz:Order[note])`) 은 이 도메인에 그 이름의 타입이 있어도 적은 도메인의 모델을 복사합니다. 복사한 필드의 타입을 두 도메인이 모두 선언하면 이 도메인의 타입이 되며, 빌드가 알려 줍니다. 이름이 같은 JPA 엔티티가 둘이거나 `@expose` 한 엔티티가 둘이면 한 애플리케이션으로 시작하지 않고, 이때 경고에 그 내용이 나옵니다. 두 도메인의 패키지까지 같으면 같은 파일을 쓰게 되어 한 도메인의 것만 남고, 경고에 그 파일들이 나옵니다 (`... are written as one file, ...`). 목록을 쓸 때 그런 이름은 빌드를 멈춥니다 (`... both have Order - a type name is unique across domains: rename one`).
 - 다른 도메인 엔티티의 키 DTO 는 그 도메인에만 있습니다(3.0.261126 부터): `agency` 의 `@template(Office)` 는 생성 코드가 쓴 적 없는 사본 `agency.dto.OfficeKeyDTO` 를 더 이상 쓰지 않습니다. 올릴 때: 그 사본을 import 하는 직접 쓴 코드는 `common.dto.OfficeKeyDTO` 를 import 하도록 바꿉니다. 그러면 빌드가 고치지 않은 사본을 지우고, 고친 사본은 경고와 함께 남으니 지우세요.
 - `@searchable`, `@searchResult` 에는 목록을 쓸 수 없고, 쓰면 생성을 멈춥니다. 검색 DTO 는 이미 검색 조건이 있는 필드만 받습니다.
 - 키를 뺀 목록은 먼저 선언해도 엔티티의 서비스와 컨트롤러가 쓰는 DTO 가 되지 않습니다. 키를 포함한 목록은 될 수 있으므로, 서비스가 쓸 DTO 를 먼저 선언합니다.
@@ -1717,10 +1748,10 @@ internalId: string @searchBypass
 
 ```yaml
 userName: string @json("user_name")            # @JsonProperty("user_name")
-amount: BigDecimal @jsonSerialize(using=com.example.MoneySerializer)   # 아직 생성 안 됨: 어떤 출력도 @JsonSerialize 를 쓰지 않음
-optionalField: string @jsoninclude             # @JsonInclude
+amount: BigDecimal @dto:com.fasterxml.jackson.databind.annotation.JsonSerialize(using = com.example.MoneySerializer.class)
+optionalField: string @dto:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
 ```
-별칭: `@json` = `@jsonproperty`, `@jsoninclude` = `@includejson`
+`@jsonproperty` 로도 씁니다. DTO 는 null 을 내보내지 않습니다. meta 줄에 `@includeNull` 을 적으면 null 도 나옵니다. `@jsonSerialize`, `@jsonDeserialize`, `@jsoninclude`, `@includejson` 은 3.0 의 어떤 출력도 읽지 않으며 DSL 경고가 나옵니다.
 
 ### 4.5 Bean Validation
 
@@ -1922,9 +1953,9 @@ enumeration:
     fields:
       code: string(2)
       name: string(20)
-    values:
-      NOTICE: { code: "NT", name: "Notice" }
-      FREE: { code: "FR", name: "Free" }
+    enum:
+      NOTICE: NT, Notice
+      FREE: FR, Free
 ```
 
 ---
@@ -1944,7 +1975,7 @@ port:
       createUser:
         meta: method @post("/users")
 ```
-지원 메서드: `@get`, `@post`, `@put`, `@delete`, `@patch`
+지원 메서드: `@get`, `@post`, `@put`, `@delete`. PATCH 는 `@HttpEndpoint(url="/users/{userId}", method="PATCH")`
 
 ### DBMS Port
 ```yaml
@@ -1953,9 +1984,9 @@ port:
     meta: dbms @datasource("main")
     methods:
       findByStatus:
-        meta: method @query("SELECT b FROM Board b WHERE b.status = :status") @pageable
+        query: SELECT * FROM board WHERE status = :status
       deleteOld:
-        meta: method @native("DELETE FROM board WHERE created < :date")
+        query: DELETE FROM board WHERE created < :date
 ```
 
 ---
@@ -3140,6 +3171,7 @@ Customer:
   `phone: string(20) @encrypt(digits, policy=phone) @s(eq)`. 정책마다 작은 클래스가 하나씩 생성되고 컬럼이 그 클래스를 가리킵니다:
   엔티티 옆의 `NamePolicyEncryptConverter`, MyBatis 는 매퍼 옆의 `NamePolicyEncryptTypeHandler`. 그 이름의 빈이 없으면
   애플리케이션이 시작하지 않습니다: `@encrypt(policy=name): no TextEncryptor bean is named "name"`.
+  이름은 다르지만 클래스 이름이 같아지는 두 정책(`kms-pii`, `kmsPii`)은 빌드가 멈춥니다. 패키지가 같은 두 도메인에 있어도 같습니다.
 - `@encrypt(length=400)` (3.1.0): 컬럼 길이. 암호문이 내장 암호화보다 긴 제품을 쓸 때 적습니다. 적지 않으면 위의 길이입니다.
   엔티티와 DDL, 마이그레이션에 모두 반영되고, DTO 는 여전히 선언한 길이로 검사합니다. 정책과 길이는
   값 객체의 필드에도, 그 값을 담은 자리마다 똑같이 적용됩니다.
@@ -3250,7 +3282,7 @@ public interface ProductRepository extends JpaRepository<Product, Long>, JpaSpec
   (Hibernate 7) 에서는 됩니다: orm.xml 을 Hibernate 스키마(`mapping-7.0`)로 쓰고 `<sql-delete>`, `<sql-restriction>` 을 넣습니다.
 - 지운 행 되살리기(복구)는 생성되지 않습니다. `UPDATE <테이블> SET <컬럼> = NULL WHERE <키> = ?` 를 선언 쿼리
   (`repository.yml`)로 두면 됩니다.
-- 직접 선언한 쿼리(`repository.yml` 의 `@query` 나 파생 finder, dbms 포트, 네이티브 SQL)는 바뀌지 않습니다: 거기에 `<컬럼> IS NULL` 을 넣으세요.
+- 직접 선언한 쿼리(`repository.yml` 의 `query:` 나 파생 finder, dbms 포트, 네이티브 SQL)는 바뀌지 않습니다: 거기에 `<컬럼> IS NULL` 을 넣으세요.
 - unique 컬럼은 지운 행의 값을 그대로 가지므로 새 행이 그 값을 쓸 수 없습니다.
 - 복합 키, `@rollup` 엔티티, 단일 테이블 상속(`@discriminator`), `@abstract(entity)` 의 하위 클래스에만 둔 `@deleted`, 테이블을 가진 부모(`@abstract(entity)` 루트 말고)에서 물려받은 `@deleted` 는
   빌드가 멈춥니다. JPA 에서 요청이 키를 주는 엔티티는 버전(`@jpa:Version`)이 있어야 합니다 - 없으면 빌드가 멈춥니다.
@@ -3359,6 +3391,8 @@ orderRepository.save(order);   // 여기서 발행됩니다
 - 받는 쪽(리스너, Outbox 소비자)이 수주를 다시 조회하지 않아도 됩니다.
 - 실을 수 있는 것: 컬럼, enum, 값 객체. 다른 애그리거트 참조와 컬렉션은 DSL 경고 후 제외됩니다
   (다른 애그리거트는 식별자 컬럼으로 실으세요). `occurredOn` 이라는 필드도 제외됩니다. 이벤트마다 발생 시각이 이 이름으로 이미 있습니다.
+- `SaleLine @event(Placed)` 와 `Sale @event(LinePlaced)` 는 둘 다 `SaleLinePlacedEvent` 입니다. 패키지가 같으면 빌드가 두 줄의
+  위치를 알려 줍니다(3.1.0). 싣는 값의 타입이 같으면 리스너가 구별할 수 없으므로 DSL 경고, 다르면 빌드가 멈춥니다.
 
 ### 밖으로 내보내기 - Outbox
 

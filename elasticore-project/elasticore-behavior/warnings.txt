@@ -66,3 +66,75 @@ quay.yml: TightHitch.cleat: Cleat has no single key that is a value
 quay.yml: Barge.cleat: Cleat has no single key that is a value
 quay.yml: Barge.mustCleat: Cleat has no single key that is a value
 leaflet.yml: Pamphlet: PUT sets withheld of the @abstract class above
+
+# What the silent layer says of the behaviour model: a word a store, an architecture or a language does not read.
+album.yml: Album.tags, years: @jpa:ElementCollection is written on a JPA entity alone, not over MongoDB
+album.yml: Leaf.clip: @embedded takes no prefix over MongoDB: a document nests the value
+charter.yml: Charter.resort: @OneToOne keeps no other document from the same row over MongoDB; where every document has one, @Index(columnList=..., unique="true") on its id does
+crate.yml: CrateLine.marks: @jpa:CollectionTable is written on a JPA entity alone, not over MongoDB
+crew.yml: Crew: @invariant is read by architecture = 'ddd' and 'hexagonal' only
+deed.yml: Clause: @behavior (score) is read by architecture = 'ddd' and 'hexagonal' only
+deed.yml: Deed.guide: @OneToOne keeps no other document from the same row over MongoDB; @unique beside it does
+deed.yml: Deed.guide: @OneToOne keeps no other document from the same row over MongoDB; where every document has one, @Index(columnList=..., unique="true") on its id does
+deed.yml: Papers.guide: @OneToOne keeps no other document from the same row over MongoDB; @unique beside it does
+deed.yml: Papers.guide: @OneToOne keeps no other document from the same row over MongoDB; where every document has one, @Index(columnList=..., unique="true") on its id does
+dock.yml: Dock.crane: @OneToOne keeps no other document from the same row over MongoDB; @unique beside it does
+duty.yml: Duty.stand, watch, spare: @embedded takes no prefix over MongoDB: a document nests the value
+duty.yml: Warden.medal, cabinet: @embedded takes no prefix over MongoDB: a document nests the value
+duty.yml: Watch.stand: @embedded takes no prefix over MongoDB: a document nests the value
+fair.yml: Fair.hall, kiosk: @embedded takes no prefix over MongoDB: a document nests the value
+fair.yml: Venue.yard: @embedded takes no prefix over MongoDB: a document nests the value
+harbor.yml: Harbor.office, licence: @OneToOne keeps no other document from the same row over MongoDB; @unique beside it does
+hinge.yml: Clasp.ig, igro: @env:jsonhide is written on a field of a DTO, not on a relation to one entity
+hinge.yml: Clasp.rx, rxwo: @env:jsonshow is written on a field of a DTO, not on a relation to one entity
+hinge.yml: Clasp.wx, wxro: @env:jsontake is written on a field of a DTO, not on a relation to one entity
+hinge.yml: Hinge.ig, igro: @env:jsonhide is written on a field of a DTO, not on a relation to one entity
+hinge.yml: Hinge.rx, rxwo: @env:jsonshow is written on a field of a DTO, not on a relation to one entity
+hinge.yml: Hinge.wx, wxro: @env:jsontake is written on a field of a DTO, not on a relation to one entity
+hood.yml: Hood.rim, brim: @embedded takes no prefix over MongoDB: a document nests the value
+hood.yml: Rim.igfx: @updatable is not read over MongoDB on a field of a value object or a member; write it on a field of the document's entity
+hood.yml: Rim.rxfx: @updatable is not read over MongoDB on a field of a value object or a member; write it on a field of the document's entity
+hood.yml: Rim.wxfx: @updatable is not read over MongoDB on a field of a value object or a member; write it on a field of the document's entity
+kinds.yml: Coin.mint: @embedded takes no prefix over MongoDB: a document nests the value
+kinds.yml: Coin: @event is read by architecture = 'ddd' and 'hexagonal' only
+kinds.yml: Ingot: @s (alloy) is read by architecture = 'ddd' and 'hexagonal' only
+kinds.yml: Purse: @s (favorite) is read by architecture = 'ddd' and 'hexagonal' only
+kinds.yml: Sample.active: @primitive is not read in Kotlin
+parcel.yml: Parcel.site: @embedded takes no prefix over MongoDB: a document nests the value
+pendulum.yml: Dial.made: @embedded takes no prefix over MongoDB: a document nests the value
+pendulum.yml: Dial: @search (org) is read by architecture = 'ddd' and 'hexagonal' only
+pendulum.yml: Pendulum: @event is read by architecture = 'ddd' and 'hexagonal' only
+pier.yml: Pier.permit, mooring, spare: @OneToOne keeps no other document from the same row over MongoDB; @unique beside it does
+pitch.yml: Tent: @s (pitch) is read by architecture = 'ddd' and 'hexagonal' only
+pupil.yml: Pupil.desk: @OneToOne keeps no other document from the same row over MongoDB; @unique beside it does
+pupil.yml: Pupil.desk: @OneToOne keeps no other document from the same row over MongoDB; where every document has one, @Index(columnList=..., unique="true") on its id does
+route.yml: Halt.exit: @embedded takes no prefix over MongoDB: a document nests the value
+route.yml: Route.first, last: @embedded takes no prefix over MongoDB: a document nests the value
+screen.yml: Case.pane: @embedded takes no prefix over MongoDB: a document nests the value
+screen.yml: Rack.bar: @embedded takes no prefix over MongoDB: a document nests the value
+screen.yml: Screen.box: @embedded takes no prefix over MongoDB: a document nests the value
+shift.yml: Shift.coupon: @transient is stored in the document over MongoDB all the same
+shift.yml: Shift.coupon: @transient keeps its column over JPA; write @jpa:Transient
+shift.yml: Shift.day, night: @embedded takes no prefix over MongoDB: a document nests the value
+shift.yml: Turn.turnNo: @unique is not read in a value object over MyBatis; write @Index(columnList=..., unique="true") on the entity that holds it
+ship.yml: Ship.cabin: @OneToOne keeps no other document from the same row over MongoDB; @unique beside it does
+shop.yml: Badge.size: @primitive is not read in Kotlin
+shop.yml: KitPart.turns: @primitive is not read in Kotlin
+shop.yml: Stall.goodsNo: @primitive is not read in Kotlin
+trip.yml: Trip.halt: @embedded takes no prefix over MongoDB: a document nests the value
+trunk.yml: Box.turn: @embedded takes no prefix over MongoDB: a document nests the value
+trunk.yml: Trunk.box, care: @embedded takes no prefix over MongoDB: a document nests the value
+veil.yml: Pane.fx: @updatable is not read over MongoDB on a field of a value object or a member; write it on a field of the document's entity
+veil.yml: Pane.jifx: @updatable is not read over MongoDB on a field of a value object or a member; write it on a field of the document's entity
+veil.yml: Pane.mkfx: @updatable is not read over MongoDB on a field of a value object or a member; write it on a field of the document's entity
+veil.yml: Pane.mlfx: @updatable is not read over MongoDB on a field of a value object or a member; write it on a field of the document's entity
+veil.yml: Pane.ntfx: @updatable is not read over MongoDB on a field of a value object or a member; write it on a field of the document's entity
+veil.yml: Pane.vwfx: @updatable is not read over MongoDB on a field of a value object or a member; write it on a field of the document's entity
+veil.yml: Pane.wofx: @updatable is not read over MongoDB on a field of a value object or a member; write it on a field of the document's entity
+veil.yml: Veil.pane, shade: @embedded takes no prefix over MongoDB: a document nests the value
+veil.yml: VeilLine.pane: @embedded takes no prefix over MongoDB: a document nests the value
+voyage.yml: Fare: @s (toll) is read by architecture = 'ddd' and 'hexagonal' only
+wharf.yml: Wharf.buoy: @embedded takes no prefix over MongoDB: a document nests the value
+whole.yml: Lot.part: @embedded takes no prefix over MongoDB: a document nests the value
+whole.yml: Whole.wNook: @embedded takes no prefix over MongoDB: a document nests the value
+whole.yml: Whole.wTags: @jpa:ElementCollection is written on a JPA entity alone, not over MongoDB
